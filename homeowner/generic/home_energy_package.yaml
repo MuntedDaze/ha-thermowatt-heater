@@ -32,40 +32,41 @@ template:
 - sensor:
   - name: Home solar power kW
     unique_id: home_solar_power_kw
-    state: '{{ ([states(''sensor.goodwe_inverter_pv_power'') | float, 0] | max / 1000) | round(3)
-      }}'
+    state: '{% set v = states(''sensor.goodwe_inverter_pv_power'') | float(none) %}{{ (([v, 0] |
+      max / 1000) | round(3)) if v is not none else none }}'
     availability: '{{ is_number(states(''sensor.goodwe_inverter_pv_power'')) }}'
     unit_of_measurement: kW
     device_class: power
     state_class: measurement
   - name: Home house power kW
     unique_id: home_house_power_kw
-    state: '{{ ([states(''sensor.goodwe_inverter_house_consumption'') | float, 0] | max / 1000) |
-      round(3) }}'
+    state: '{% set v = states(''sensor.goodwe_inverter_house_consumption'') | float(none) %}{{ (([v,
+      0] | max / 1000) | round(3)) if v is not none else none }}'
     availability: '{{ is_number(states(''sensor.goodwe_inverter_house_consumption'')) }}'
     unit_of_measurement: kW
     device_class: power
     state_class: measurement
   - name: Home grid import kW
     unique_id: home_grid_import_kw
-    state: '{{ (([0 - (states(''sensor.goodwe_inverter_meter_active_power'') | float), 0] | max)
-      / 1000) | round(3) }}'
+    state: '{% set raw = states(''sensor.goodwe_inverter_meter_active_power'') | float(none) %}{{
+      ((([0 - raw, 0] | max) / 1000) | round(3)) if raw is not none else none }}'
     availability: '{{ is_number(states(''sensor.goodwe_inverter_meter_active_power'')) }}'
     unit_of_measurement: kW
     device_class: power
     state_class: measurement
   - name: Home grid export kW
     unique_id: home_grid_export_kw
-    state: '{{ (([(states(''sensor.goodwe_inverter_meter_active_power'') | float), 0] | max) / 1000)
-      | round(3) }}'
+    state: '{% set raw = states(''sensor.goodwe_inverter_meter_active_power'') | float(none) %}{{
+      ((([raw, 0] | max) / 1000) | round(3)) if raw is not none else none }}'
     availability: '{{ is_number(states(''sensor.goodwe_inverter_meter_active_power'')) }}'
     unit_of_measurement: kW
     device_class: power
     state_class: measurement
   - name: Home grid state
     unique_id: home_grid_state
-    state: '{% set g = (states(''sensor.goodwe_inverter_meter_active_power'') | float) %}{% if g
-      > 5.0 %}Grid Export{% elif g < -5.0 %}Grid Import{% else %}Grid Idle{% endif %}'
+    state: '{% set raw = states(''sensor.goodwe_inverter_meter_active_power'') | float(none) %}{%
+      if raw is none %}{{ none }}{% else %}{% set g = raw %}{% if g > 5.0 %}Grid Export{% elif g
+      < -5.0 %}Grid Import{% else %}Grid Idle{% endif %}{% endif %}'
     availability: '{{ is_number(states(''sensor.goodwe_inverter_meter_active_power'')) }}'
     icon: mdi:transmission-tower
   - name: Home energy status
@@ -113,7 +114,8 @@ template:
         midnight: if it was offline, its gap lands in the first reading after it returns.'
   - name: Home grid import today
     unique_id: home_grid_import_today
-    state: '{{ states(''sensor.home_grid_import_meter'') | float | round(3) }}'
+    state: '{% set v = states(''sensor.home_grid_import_meter'') | float(none) %}{{ (v | round(3))
+      if v is not none else none }}'
     availability: '{{ is_state(''sensor.home_energy_status'', ''ready'') }}'
     unit_of_measurement: kWh
     device_class: energy
@@ -123,7 +125,8 @@ template:
         overnight, the gap is added to the day its counter returns.
   - name: Home grid export today
     unique_id: home_grid_export_today
-    state: '{{ states(''sensor.home_grid_export_meter'') | float | round(3) }}'
+    state: '{% set v = states(''sensor.home_grid_export_meter'') | float(none) %}{{ (v | round(3))
+      if v is not none else none }}'
     availability: '{{ is_state(''sensor.home_energy_status'', ''ready'') }}'
     unit_of_measurement: kWh
     device_class: energy
@@ -133,8 +136,10 @@ template:
         overnight, the gap is added to the day its counter returns.
   - name: Home consumption today
     unique_id: home_consumption_today
-    state: '{{ (states(''sensor.goodwe_inverter_today_s_pv_generation'') | float + states(''sensor.home_grid_import_meter'')
-      | float - states(''sensor.home_grid_export_meter'') | float) | round(3) }}'
+    state: '{% set s = states(''sensor.goodwe_inverter_today_s_pv_generation'') | float(none) %}{%
+      set i = states(''sensor.home_grid_import_meter'') | float(none) %}{% set x = states(''sensor.home_grid_export_meter'')
+      | float(none) %}{{ ((s + i - x) | round(3)) if s is not none and i is not none and x is not
+      none else none }}'
     availability: '{{ is_state(''sensor.home_energy_status'', ''ready'') }}'
     unit_of_measurement: kWh
     device_class: energy
@@ -143,7 +148,8 @@ template:
       basis: 'energy balance: solar + import - export (battery-free), all inverter counters'
   - name: Home consumption estimate today
     unique_id: home_consumption_estimate_today
-    state: '{{ states(''sensor.home_consumption_meter'') | float | round(3) }}'
+    state: '{% set v = states(''sensor.home_consumption_meter'') | float(none) %}{{ (v | round(3))
+      if v is not none else none }}'
     availability: '{{ (is_number(states(''sensor.home_consumption_meter'')) and states(''sensor.home_consumption_meter'')
       | float >= 0 and states(''sensor.home_consumption_meter'') | float < 500 and state_attr(''sensor.home_consumption_meter'',
       ''last_valid_state'') not in [none, ''None'']) and ((state_attr(''sensor.home_consumption_meter'',
@@ -160,8 +166,9 @@ template:
       basis: integrated estimate from sampled house power; outages leave gaps (not a measured total)
   - name: Home solar used directly today
     unique_id: home_solar_used_directly_today
-    state: '{{ (states(''sensor.goodwe_inverter_today_s_pv_generation'') | float - states(''sensor.home_grid_export_meter'')
-      | float) | round(3) }}'
+    state: '{% set s = states(''sensor.goodwe_inverter_today_s_pv_generation'') | float(none) %}{%
+      set x = states(''sensor.home_grid_export_meter'') | float(none) %}{{ ((s - x) | round(3)) if
+      s is not none and x is not none else none }}'
     availability: '{{ is_state(''sensor.home_energy_status'', ''ready'') }}'
     unit_of_measurement: kWh
     device_class: energy
@@ -170,9 +177,9 @@ template:
       basis: solar generated minus exported (battery-free)
   - name: Home self-consumption today
     unique_id: home_self_consumption_today
-    state: '{{ (((states(''sensor.goodwe_inverter_today_s_pv_generation'') | float - states(''sensor.home_grid_export_meter'')
-      | float) / states(''sensor.goodwe_inverter_today_s_pv_generation'') | float * 100) | round(0))
-      }}'
+    state: '{% set s = states(''sensor.goodwe_inverter_today_s_pv_generation'') | float(none) %}{%
+      set x = states(''sensor.home_grid_export_meter'') | float(none) %}{{ ((((s - x) / s * 100)
+      | round(0)) if s > 0 else none) if s is not none and x is not none else none }}'
     availability: '{{ is_state(''sensor.home_energy_status'', ''ready'') and states(''sensor.goodwe_inverter_today_s_pv_generation'')
       | float >= 1.0 }}'
     unit_of_measurement: '%'

@@ -1296,6 +1296,19 @@ DOORS_PANEL_TEMPLATE = (
 )
 
 
+def guarded(names, body):
+    """A state template that renders ``body`` only when every named entity is numeric.
+
+    ``names`` is ``[(variable, entity_id), ...]``. With any input unavailable or unknown the result is ``none``
+    (state unknown), which is never a template error and never a substituted zero. ``float`` without a default
+    raises on an unavailable input even when an ``availability`` template already hides the sensor, so every
+    conversion here uses ``float(none)`` and is tested for none before it is used.
+    """
+    sets = "".join(f"{{% set {n} = states('{eid}') | float(none) %}}" for n, eid in names)
+    condition = " and ".join(f"{n} is not none" for n, _ in names)
+    return f"{sets}{{{{ ({body}) if {condition} else none }}}}"
+
+
 def doors_panel(ent, detailed=False, columns=12):
     template = (
         DOORS_PANEL_TEMPLATE.replace("@@BAD@@", BAD)
@@ -2039,8 +2052,7 @@ def build_package(mapping=None):
         if isinstance(mapping["energy"][key], dict)
     }
     export_positive = bool(mapping["energy"]["grid_export_positive"])
-    grid_expr = f"(states('{e['grid_power']}') | float)"
-    toward_grid = grid_expr if export_positive else f"(0 - {grid_expr})"
+    toward_grid = "raw" if export_positive else "(0 - raw)"  # `raw` is bound by guarded()
     idle_w = IDLE_KW * 1000
 
     def tmpl(
@@ -2074,7 +2086,7 @@ def build_package(mapping=None):
         tmpl(
             "Home solar power kW",
             "home_solar_power_kw",
-            f"{{{{ ([states('{e['solar_power']}') | float, 0] | max / 1000) | round(3) }}}}",
+            guarded([("v", e["solar_power"])], "([v, 0] | max / 1000) | round(3)"),
             "{{ " + _numeric(e["solar_power"]) + " }}",
             "kW",
             "power",
@@ -2083,7 +2095,7 @@ def build_package(mapping=None):
         tmpl(
             "Home house power kW",
             "home_house_power_kw",
-            f"{{{{ ([states('{e['house_power']}') | float, 0] | max / 1000) | round(3) }}}}",
+            guarded([("v", e["house_power"])], "([v, 0] | max / 1000) | round(3)"),
             "{{ " + _numeric(e["house_power"]) + " }}",
             "kW",
             "power",
@@ -2092,7 +2104,9 @@ def build_package(mapping=None):
         tmpl(
             "Home grid import kW",
             "home_grid_import_kw",
-            f"{{{{ (([0 - {toward_grid}, 0] | max) / 1000) | round(3) }}}}",
+            guarded(
+                [("raw", e["grid_power"])], f"(([0 - {toward_grid}, 0] | max) / 1000) | round(3)"
+            ),
             grid_ok,
             "kW",
             "power",
@@ -2101,7 +2115,7 @@ def build_package(mapping=None):
         tmpl(
             "Home grid export kW",
             "home_grid_export_kw",
-            f"{{{{ (([{toward_grid}, 0] | max) / 1000) | round(3) }}}}",
+            guarded([("raw", e["grid_power"])], f"(([{toward_grid}, 0] | max) / 1000) | round(3)"),
             grid_ok,
             "kW",
             "power",
@@ -2110,7 +2124,10 @@ def build_package(mapping=None):
         tmpl(
             "Home grid state",
             "home_grid_state",
-            f"{{% set g = {toward_grid} %}}{{% if g > {idle_w} %}}Grid Export{{% elif g < -{idle_w} %}}Grid Import{{% else %}}Grid Idle{{% endif %}}",
+            f"{{% set raw = states('{e['grid_power']}') | float(none) %}}"
+            f"{{% if raw is none %}}{{{{ none }}}}{{% else %}}{{% set g = {toward_grid} %}}"
+            f"{{% if g > {idle_w} %}}Grid Export{{% elif g < -{idle_w} %}}Grid Import{{% else %}}Grid Idle{{% endif %}}"
+            "{% endif %}",
             grid_ok,
             icon="mdi:transmission-tower",
         ),
@@ -2217,7 +2234,7 @@ def build_package(mapping=None):
         tmpl(
             "Home grid import today",
             "home_grid_import_today",
-            f"{{{{ states('{meter_id['import']}') | float | round(3) }}}}",
+            guarded([("v", meter_id["import"])], "v | round(3)"),
             "{{ " + ready + " }}",
             "kWh",
             "energy",
@@ -2229,7 +2246,7 @@ def build_package(mapping=None):
         tmpl(
             "Home grid export today",
             "home_grid_export_today",
-            f"{{{{ states('{meter_id['export']}') | float | round(3) }}}}",
+            guarded([("v", meter_id["export"])], "v | round(3)"),
             "{{ " + ready + " }}",
             "kWh",
             "energy",
@@ -2241,7 +2258,10 @@ def build_package(mapping=None):
         tmpl(
             "Home consumption today",
             "home_consumption_today",
-            f"{{{{ (states('{solar_today}') | float + states('{meter_id['import']}') | float - states('{meter_id['export']}') | float) | round(3) }}}}",
+            guarded(
+                [("s", solar_today), ("i", meter_id["import"]), ("x", meter_id["export"])],
+                "(s + i - x) | round(3)",
+            ),
             "{{ " + ready + " }}",
             "kWh",
             "energy",
@@ -2253,7 +2273,7 @@ def build_package(mapping=None):
         tmpl(
             "Home consumption estimate today",
             "home_consumption_estimate_today",
-            f"{{{{ states('{meter_id['consumption']}') | float | round(3) }}}}",
+            guarded([("v", meter_id["consumption"])], "v | round(3)"),
             "{{ "
             + " and ".join(
                 [
@@ -2273,7 +2293,7 @@ def build_package(mapping=None):
         tmpl(
             "Home solar used directly today",
             "home_solar_used_directly_today",
-            f"{{{{ (states('{solar_today}') | float - states('{meter_id['export']}') | float) | round(3) }}}}",
+            guarded([("s", solar_today), ("x", meter_id["export"])], "(s - x) | round(3)"),
             "{{ " + ready + " }}",
             "kWh",
             "energy",
@@ -2283,7 +2303,10 @@ def build_package(mapping=None):
         tmpl(
             "Home self-consumption today",
             "home_self_consumption_today",
-            f"{{{{ (((states('{solar_today}') | float - states('{meter_id['export']}') | float) / states('{solar_today}') | float * 100) | round(0)) }}}}",
+            guarded(
+                [("s", solar_today), ("x", meter_id["export"])],
+                "(((s - x) / s * 100) | round(0)) if s > 0 else none",
+            ),
             "{{ " + ready + f" and states('{solar_today}') | float >= 1.0 }}}}",
             "%",
             None,
