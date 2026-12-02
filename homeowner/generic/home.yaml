@@ -194,6 +194,7 @@ views:
           export: sensor.goodwe_inverter_meter_total_energy_export
           used: sensor.home_solar_used_directly_today
           status: sensor.home_energy_status
+        diagram_max_width: 365
       power:
         type: custom:thermowatt-chart-card
         title: Power · last 24 hours

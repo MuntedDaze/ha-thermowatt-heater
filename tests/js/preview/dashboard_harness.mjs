@@ -96,7 +96,7 @@ export function buildHass(data, { onCall, missingImport = true } = {}) {
   states["sensor.shelly_3em_total_energy"] = { entity_id: "sensor.shelly_3em_total_energy", state: "123.4", attributes: { device_class: "energy", unit_of_measurement: "kWh", state_class: "total_increasing" }, last_changed: new Date(now).toISOString(), last_updated: new Date(now).toISOString(), last_reported: new Date(now).toISOString() };
   for (const [key, name, platform, watts, hours, startedDays] of DEVICES) {
     addDevice(key, name, platform, platform === "shelly" ? { via_device_id: "shelly_3em" } : {});
-    const energyId = `sensor.${key}_total_energy`;
+    const energyId = platform === "shelly" ? `sensor.${key}_meter_energy` : `sensor.${key}_total_energy`;
     const powerId = `sensor.${key}_power`;
     entities[energyId] = { platform, device_id: key, entity_category: platform === "tplink" ? "diagnostic" : undefined };
     entities[powerId] = { platform, device_id: key };

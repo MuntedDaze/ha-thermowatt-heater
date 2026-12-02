@@ -21,8 +21,8 @@
   #bar .row { height:56px; display:flex; align-items:center; gap:12px; padding:0 8px; }
   #bar .title { font-size:20px; font-weight:400; white-space:nowrap; margin-right:12px; }
   #tabs { display:flex; align-items:stretch; height:100%; overflow-x:auto; scrollbar-width:none; }
-  #tabs div { display:flex; align-items:center; padding:0 16px; font-size:14px; font-weight:500; white-space:nowrap; color:#ddd; border-bottom:2px solid transparent; }
-  #tabs div.on { color:var(--primary-color); border-bottom-color:var(--primary-color); }
+  #tabs a { display:flex; align-items:center; padding:0 16px; font-size:14px; font-weight:500; white-space:nowrap; color:#ddd; text-decoration:none; border-bottom:2px solid transparent; }
+  #tabs a.on { color:var(--primary-color); border-bottom-color:var(--primary-color); }
   #bar.two #tabrow { height:48px; border-top:1px solid var(--divider-color); display:flex; }
   #view { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; position:relative; }
   ha-card { display:block; background:var(--card-background-color); border-radius:var(--ha-card-border-radius); border:1px solid var(--divider-color); color:var(--primary-text-color); box-sizing:border-box; }
@@ -53,9 +53,9 @@
   side.style.width = mode === "open" ? "256px" : "56px";
   const items = ["Overview", "Map", "Home Control", "Energy", "Activity", "History", "EMHASS"];
   side.innerHTML = items.map((n, i) => `<div class="item${n === "Home Control" ? " on" : ""}"><span class="dot"></span>${mode === "open" ? n : ""}</div>`).join("");
-  const views = dashboard.views.filter((v) => v.visible !== false);
+  const views = dashboard.views.filter((v) => !v.subview && v.visible !== false);
   const bar = document.getElementById("bar");
-  const tabs = `<div id="tabs">${views.map((v) => `<div class="${v.path === page ? "on" : ""}">${v.title}</div>`).join("")}</div>`;
+  const tabs = `<div id="tabs">${views.map((v) => `<a href="?page=${v.path}&scenario=${scenario}&sidebar=${mode}" class="${v.path === page ? "on" : ""}">${v.title}</a>`).join("")}</div>`;
   if (narrow) { bar.classList.add("two"); bar.innerHTML = `<div class="row"><span class="dot" style="width:24px;height:24px;border-radius:6px;background:#bbb;display:inline-block"></span><span class="title">Home Control</span></div><div id="tabrow">${tabs}</div>`; }
   else bar.innerHTML = `<div class="row"><span class="title">Home Assistant</span>${tabs}</div>`;
 
@@ -70,6 +70,7 @@
   document.getElementById("view").appendChild(el);
   el.hass = hass;
   window.__card = el;
+  document.querySelector("#tabs a.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   // Home Assistant pushes a fresh hass object about once a second; do the same so live code paths run
   setInterval(() => { el.hass = { ...hass, states: { ...hass.states } }; }, 1000);
   window.__idle = () => hass.__idle();

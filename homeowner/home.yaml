@@ -272,6 +272,7 @@ views:
           used: sensor.home_solar_used_directly_today
           status: sensor.home_energy_status
         timezone: Australia/Hobart
+        diagram_max_width: 365
       power:
         type: custom:thermowatt-chart-card
         title: Power · last 24 hours
@@ -409,6 +410,42 @@ views:
         timezone: Australia/Hobart
         part: energycost
         view: energy
+      loads:
+        type: custom:thermowatt-device-energy-card
+        tariff:
+          clock: standard
+          utc_offset_hours: 10
+          peak_windows:
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '07:00'
+            end: '10:00'
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '16:00'
+            end: '21:00'
+        rates:
+        - effective_from: null
+          offpeak: 0.1419
+          peak: 0.1907
+        platforms: auto
+        history_months: 6
+        house:
+          solar: sensor.goodwe_inverter_today_s_pv_generation
+          import: sensor.goodwe_inverter_meter_total_energy_import
+          export: sensor.goodwe_inverter_meter_total_energy_export
+          battery_present: false
+        timezone: Australia/Hobart
+        part: energyloads
+        view: energy
       forecast:
         type: custom:thermowatt-chart-card
         title: Solar today · actual and forecast
@@ -442,6 +479,7 @@ views:
         - cards:
           - flow
           - power
+          - loads
           - forecast
           flex: 1
         - cards:
@@ -455,6 +493,7 @@ views:
         columns:
         - - flow
           - power
+          - loads
           - forecast
         - - balance
           - daily
@@ -466,8 +505,9 @@ views:
         - - flow
           - balance
           - power
-          - daily
           - cost
+          - daily
+          - loads
           - forecast
 - title: Device energy
   path: device-energy
@@ -1101,7 +1141,7 @@ views:
           min: 0
           series:
           - entity: sensor.hot_water_meter_power
-            label: Element power (measured)
+            label: Element
             color: '#ffb300'
             type: step
         timezone: Australia/Hobart
@@ -1243,6 +1283,10 @@ views:
           detail: Hot-water heating, tariff and cloud settings
           icon: mdi:water-boiler
           path: /config/integrations/integration/thermann_shadow
+      daily_energy:
+        type: custom:thermowatt-daily-meter-card
+        entity: sensor.hot_water_meter_energy
+        timezone: Australia/Hobart
     layouts:
       wide:
         columns:
@@ -1253,6 +1297,7 @@ views:
           - boost
           - settings
         - - chart
+          - daily_energy
           - diag
       mid:
         columns:
@@ -1262,6 +1307,7 @@ views:
           - advanced
         - - plan
           - chart
+          - daily_energy
           - diag
           - settings
       narrow:
@@ -1271,6 +1317,7 @@ views:
           - plan
           - boost
           - chart
+          - daily_energy
           - diag
           - advanced
           - settings

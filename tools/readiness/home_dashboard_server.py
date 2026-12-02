@@ -337,6 +337,7 @@ async def seed_device_energy(hass):
     for entity_id, per_hour in (
         ("sensor.dryer_total_consumption", 0.15),
         ("sensor.fridge_total_energy", 0.05),
+        ("sensor.hot_water_meter_energy", 0.2),
     ):
         hourly_start = last_hour - timedelta(hours=24 * 70 - 1)
         async_import_statistics(

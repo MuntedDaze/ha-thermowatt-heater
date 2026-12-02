@@ -2350,7 +2350,7 @@ def build_views_designed(ent):
     """
     mapping = ent.mapping
     names = [b["name"] for b in mapping["bathrooms"]]
-    flow = bare(power_flow_card(ent, True))
+    flow = {**bare(power_flow_card(ent, True)), "diagram_max_width": 365}
 
     # Home: ONE card in a panel view; it fits the tablet in landscape without scrolling.
     home = {"title": "Home", "path": "home", "type": "panel", "cards": [home_page_card(ent)]}
@@ -2375,6 +2375,7 @@ def build_views_designed(ent):
             "balance": part("energybalance", "energy"),
             "daily": part("energydaily", "energy"),
             "cost": part("energycost", "energy"),
+            "loads": part("energyloads", "energy"),
             **({"forecast": forecast} if forecast else {}),
         }
         fc = ["forecast"] if forecast else []
@@ -2386,17 +2387,17 @@ def build_views_designed(ent):
                 "wide": {
                     "top": ["periods"],
                     "columns": [
-                        {"cards": ["flow", "power", *fc], "flex": 1},
+                        {"cards": ["flow", "power", "loads", *fc], "flex": 1},
                         {"cards": ["balance", "daily", "cost"], "flex": 1.3},
                     ],
                 },
                 "mid": {
                     "top": ["periods"],
-                    "columns": [["flow", "power", *fc], ["balance", "daily", "cost"]],
+                    "columns": [["flow", "power", "loads", *fc], ["balance", "daily", "cost"]],
                 },
                 "narrow": {
                     "top": ["periods"],
-                    "columns": [["flow", "balance", "power", "daily", "cost", *fc]],
+                    "columns": [["flow", "balance", "power", "cost", "daily", "loads", *fc]],
                 },
             },
         )
@@ -2479,7 +2480,7 @@ def build_views_designed(ent):
                 "series": [
                     {
                         "entity": meter["element_power"],
-                        "label": "Element power (measured)",
+                        "label": "Element",
                         "color": "#ffb300",
                         "type": "step",
                     }
@@ -2543,6 +2544,15 @@ def build_views_designed(ent):
             )
         ),
     }
+    meter_history = []
+    if energy_id := (mapping.get("hot_water_meter") or {}).get("energy"):
+        ent.used[energy_id] = "home_mapping"
+        hot_cards["daily_energy"] = {
+            "type": "custom:thermowatt-daily-meter-card",
+            "entity": energy_id,
+            **_timezone(ent),
+        }
+        meter_history = ["daily_energy"]
     ent.used[ent.thermowatt("sensor", "Automatic control state")] = "thermann_shadow"
     hot_water = page_view(
         "Hot water",
@@ -2553,18 +2563,28 @@ def build_views_designed(ent):
                 "columns": [
                     ["status", "controls", "advanced"],
                     ["plan", "boost", "settings"],
-                    ["chart", "diag"],
+                    ["chart", *meter_history, "diag"],
                 ]
             },
             "mid": {
                 "columns": [
                     ["status", "controls", "boost", "advanced"],
-                    ["plan", "chart", "diag", "settings"],
+                    ["plan", "chart", *meter_history, "diag", "settings"],
                 ]
             },
             "narrow": {
                 "columns": [
-                    ["status", "controls", "plan", "boost", "chart", "diag", "advanced", "settings"]
+                    [
+                        "status",
+                        "controls",
+                        "plan",
+                        "boost",
+                        "chart",
+                        *meter_history,
+                        "diag",
+                        "advanced",
+                        "settings",
+                    ]
                 ]
             },
         },

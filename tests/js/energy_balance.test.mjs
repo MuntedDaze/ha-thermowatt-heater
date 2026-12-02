@@ -123,8 +123,8 @@ test("incomplete or missing device statistics give a lower bound and an upper bo
   assert.equal(b.deviceIncomplete, true);
   assert.equal(b.devicesWithData, 1);
   assert.equal(b.devicesTotal, 2);
-  near(b.M, 4.5, 1e-9); // only what was measured: a lower bound
-  near(b.U, 14 - 4.5, 1e-9);
+  near(b.M, 4, 1e-9); // only what was measured: a lower bound
+  near(b.U, 14 - 4, 1e-9);
   const none = balance({ devices: [] });
   assert.equal(none.M, null);
   assert.equal(none.uStatus, "none");
@@ -299,7 +299,7 @@ test("the newest hour is only used once its hourly row can exist, so latency nev
   spec.solar.hour = (t) => (t === Date.parse("2026-11-22T02:00:00Z") ? undefined : 0.5);
   const gap = await atTime(NOW, () => mod.computeState(hassFor(spec, { now: NOW }), withHouse()));
   assert.equal(gap.balance.day.status, "withheld");
-  assert.match(gap.balance.day.reason, /solar generation statistics are incomplete \(1 h without data\)/);
+  assert.match(gap.balance.day.reason, /solar generation statistics are incomplete \(2 h without attributable data\)/);
   // just after local midnight on the 1st: nothing is complete yet
   const midnight = Date.parse("2026-11-30T13:30:00Z"); // 1 Dec 00:30 Hobart
   const fresh = hassFor({ ...inverter() }, { now: midnight });
@@ -366,10 +366,12 @@ test("the balance section: ten figures for today and the month, a Sankey diagram
   assert.match(card.sr.innerHTML, /<svg class="sankey"/);
   assert.equal((card.sr.innerHTML.match(/<path /g) || []).length, 5); // solar->export, solar->house, import->house, house->devices, house->unmeasured
   assert.match(card.sr.innerHTML, /Solar 9\.00 kWh/);
-  click(card, "data-balance", { balance: "month" });
-  assert.match(card.sr.innerHTML, /Solar 261\.0 kWh/); // the diagram follows the toggle
-  click(card, "data-balance", { balance: "day" });
-  assert.match(card.sr.innerHTML, /Solar 9\.00 kWh/);
+  await atTime(NOW, () => {
+    click(card, "data-balance", { balance: "month" });
+    assert.match(card.sr.innerHTML, /Solar 261\.0 kWh/); // the diagram follows the toggle
+    click(card, "data-balance", { balance: "day" });
+    assert.match(card.sr.innerHTML, /Solar 9\.00 kWh/);
+  });
   assert.equal(html.includes("NaN"), false);
 });
 
@@ -522,6 +524,12 @@ test("the compact balance for the Energy page has the three numbers and the diag
   assert.match(card.sr.innerHTML, /<svg class="sankey"/);
   assert.equal(card.sr.innerHTML.includes("<table"), false);
   assert.match(html, /Device energy page/);
-  click(card, "data-balance", { balance: "month" });
-  assert.match(text(card), /261\.0 kWh|417\.6|208\.8/);
+  await atTime(NOW, () => {
+    click(card, "data-balance", { balance: "month" });
+    assert.match(text(card), /261\.0 kWh|417\.6|208\.8/);
+  });
+  await atTime(NOW + 24 * HOUR, () => {
+    click(card, "data-balance", { balance: "day" });
+    assert.match(text(card), /Loading device energy/); // stale cache cannot supply the new local day
+  });
 });

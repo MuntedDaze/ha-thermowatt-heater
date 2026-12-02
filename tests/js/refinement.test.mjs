@@ -89,7 +89,7 @@ const OVERRIDE = {
 };
 
 test("a control picks the first matching rule; an inert rule has no action; unknown state is inert", () => {
-  const view = (s) => mod.controlView({ states: { "sensor.mode": st(s) } }, OVERRIDE);
+  const view = (s) => mod.controlView({ states: { "sensor.mode": st(s), "button.start": st("unknown"), "button.cancel": st("2026-11-01") } }, OVERRIDE);
   assert.equal(view("guest").value, "ON");
   assert.equal(view("guest").action.entity_id, "button.cancel");
   assert.equal(view("automatic").action.entity_id, "button.start");
@@ -121,7 +121,7 @@ function fakeDialogDocument() {
 
 test("runAction asks first when the native tile asked, calls the one service only on yes, and never without a document", async () => {
   const calls = [];
-  const hass = { callService: (d, s, p) => { calls.push([d, s, p]); return Promise.resolve(); } };
+  const hass = { states: { "button.start": st("2026-11-01"), "switch.x": st("on") }, callService: (d, s, p) => { calls.push([d, s, p]); return Promise.resolve(); } };
   const action = { domain: "button", service: "press", entity_id: "button.start", confirm: "Start?" };
   const saved = globalThis.document;
   // no UI available: never act
@@ -368,16 +368,15 @@ test("houseCost values only the hours the balance covers, never invents a feed-i
 });
 
 // ------------------------------------------------------------------ source contracts of the new cards
-test("the refinement layer only calls the history API, only through the shared fetch, and never polls on a timer", async () => {
+test("the refinement layer uses targeted recorder and history requests and never polls on a timer", async () => {
   const fs = await import("node:fs");
   const js = fs.readFileSync(new URL("../../homeowner/www/thermowatt-power-flow-card.js", import.meta.url), "utf8");
   const layer = js.slice(js.indexOf("Dashboard refinement layer"));
   assert.ok(!layer.includes("setInterval") && !layer.includes("fetch("));
-  assert.deepEqual([...new Set([...layer.matchAll(/type: "((?:history|weather|recorder)\/[a-z_]+)"/g)].map((m) => m[1]))].sort(), ["history/history_during_period", "weather/subscribe_forecast"]);
+  assert.deepEqual([...new Set([...layer.matchAll(/type: "((?:history|weather|recorder)\/[a-z_]+)"/g)].map((m) => m[1]))].sort(), ["history/history_during_period", "recorder/statistics_during_period", "weather/subscribe_forecast"]);
   assert.ok(layer.includes('type: "render_template"')); // read only: the same template subscription the markdown card uses
-  // every service call in the layer is a bathroom switch, one runAction, or the lights/controls through runAction
   const services = [...layer.matchAll(/callService\(([^,]+), ([^,]+),/g)].map((m) => `${m[1]}|${m[2]}`);
-  assert.deepEqual([...new Set(services)].sort(), ['"switch"|mdl.fanButton.kind === "cancel" ? "turn_off" : "turn_on"', '"switch"|"turn_off"', 'action.domain|action.service'].sort());
+  assert.deepEqual(services, ["domain|service"]);
   // the doors card has no control of any kind
   const doors = layer.slice(layer.indexOf("class ThermowattDoorsCard"), layer.indexOf("class ThermowattWeatherCard"));
   assert.ok(!doors.includes("callService") && !doors.includes("runAction"));
@@ -390,4 +389,75 @@ test("the Home page changes nothing by itself: its only direct action is the con
   assert.ok(!page.includes("callService("), "the Home page card makes no direct service call");
   assert.equal(page.split("runAction(").length - 1, 1);
   for (const forbidden of ["callWS", "fetch(", "setInterval", "towel_rail_manual_override"]) assert.ok(!page.includes(forbidden), forbidden);
+});
+
+test("a confirmation cannot submit twice or after the control changes or disconnects", async () => {
+  const saved = globalThis.document;
+  const hosts = fakeDialogDocument();
+  const calls = [];
+  const hass = { states: { "switch.example": st("off") }, callService: (...args) => calls.push(args) };
+  const action = { domain: "switch", service: "turn_on", entity_id: "switch.example", confirm: "Start?" };
+  const card = { isConnected: true, _hass: hass };
+  let eligible = true;
+  const open = () => mod.runAction(hass, action, { card, stillAllowed: () => eligible });
+  try {
+    const first = open();
+    assert.equal(await open(), false);
+    assert.equal(hosts.length, 1);
+    eligible = false;
+    hosts[0].__tw.finish(true);
+    assert.equal(await first, false);
+    eligible = true;
+    const second = open();
+    card.isConnected = false;
+    hosts[1].__tw.finish(true);
+    assert.equal(await second, false);
+    card.isConnected = true;
+    const third = open();
+    hass.states["switch.example"] = st("unavailable");
+    hosts[2].__tw.finish(true);
+    assert.equal(await third, false);
+    assert.deepEqual(calls, []);
+  } finally {
+    globalThis.document = saved;
+  }
+});
+
+test("exact-window history is shared within a connection and isolated between connections", async () => {
+  mod.clearHistoryCache();
+  let calls = 0;
+  const connection = {};
+  const first = { connection, callWS: async () => { calls += 1; return {}; } };
+  const second = { ...first, connection: {} };
+  const from = T0;
+  const to = from + HOUR;
+  await Promise.all([mod.fetchHistory(first, ["a", "b"], from, to), mod.fetchHistory({ ...first }, ["b", "a"], from, to)]);
+  assert.equal(calls, 1);
+  await mod.fetchHistory(first, ["a", "b"], from, to + 60e3);
+  await mod.fetchHistory(second, ["a", "b"], from, to);
+  assert.equal(calls, 3);
+});
+
+test("cumulative meter changes spanning missing hours or query baselines are unallocated", () => {
+  const buckets = mod.toBuckets([
+    { start: T0, end: T0 + HOUR, change: 90 },
+    { start: T0 + HOUR, end: T0 + 2 * HOUR, change: 0 },
+    { start: T0 + 3 * HOUR, end: T0 + 4 * HOUR, change: 12 },
+    { start: T0 + 4 * HOUR, end: T0 + 5 * HOUR, change: 2 },
+  ], { kind: "energy", factor: 1 }, true);
+  assert.deepEqual(buckets.map((bucket) => bucket.unallocated), [true, false, true, false]);
+  assert.deepEqual(mod.sumKwh(buckets, T0, T0 + 5 * HOUR), { kwh: 2, count: 2 });
+  const daily = mod.dailyMeterEnergy(buckets, T0 + 6 * HOUR);
+  assert.equal(daily.at(-1).kwh, 2);
+  assert.equal(daily.at(-1).partial, true);
+  assert.equal(daily.at(-2).kwh, null);
+});
+
+test("duplicate fine buckets cannot fill a missing interval", () => {
+  const fine = Array.from({ length: 11 }, (_, i) => ({ start: T0 + i * 300e3, end: T0 + (i + 1) * 300e3, kwh: 0.1 }));
+  assert.equal(mod.coverage([...fine, fine[0]], T0, T0 + HOUR, T0 + HOUR).present, 0);
+});
+
+test("resolved wall clock dates cannot silently roll over", () => {
+  assert.equal(mod.periodBounds("custom", T0, "Australia/Hobart", { from: "2026-11-31", to: "2026-12-01" }), null);
 });

@@ -27,7 +27,10 @@ const server = createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   const rel = decodeURIComponent(url.pathname);
   const file = rel.startsWith("/__data/") ? path.join(dataDir, rel.slice(8)) : path.join(root, rel);
-  if (!file.startsWith(dataDir) && !file.startsWith(root)) { res.writeHead(403).end(); return; }
+  const allowed = rel.startsWith("/__data/") ? dataDir : path.join(root, "tests/js/preview");
+  // Expose only generated fixtures, this harness and the dashboard module.
+  if (file !== path.join(root, "homeowner/www/thermowatt-power-flow-card.js") &&
+      !file.startsWith(allowed + path.sep)) { res.writeHead(403).end(); return; }
   try {
     const body = readFileSync(file);
     res.writeHead(200, { "content-type": types[path.extname(file)] || "application/octet-stream", "cache-control": "no-store" });
@@ -78,6 +81,7 @@ const results = [];
 for (const job of jobs) {
   const { name, page = "home", scenario = "night", width = 1920, height = 1080, sidebar = "open", dpr = 1, full = false, wait = 900 } = job;
   logs.length = 0;
+  await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: job.reducedMotion ? "reduce" : "no-preference" }] });
   await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: dpr, mobile: width < 700 });
   await send("Page.navigate", { url: `${base}/tests/js/preview/dashboard_harness.html?page=${page}&scenario=${scenario}&sidebar=${sidebar}` });
   for (let i = 0; i < 80; i += 1) {
@@ -88,6 +92,7 @@ for (const job of jobs) {
     await sleep(200);
     if (await evaluate("window.__idle ? window.__idle() : false").catch(() => false)) break;
   }
+  if (!await evaluate("Boolean(window.__ready)").catch(() => false)) throw new Error(`${name}: dashboard harness did not initialise`);
   await sleep(wait);
   if (job.eval) { // a job body that has no `return` of its own returns its last statement
     const body = /return/.test(job.eval) ? job.eval : job.eval.replace(/([^;]*)$/, "return $1");

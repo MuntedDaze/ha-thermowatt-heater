@@ -29,6 +29,7 @@ NOWS = {
     "faults": datetime(2026, 12, 2, 19, 15, tzinfo=HOBART),
     "unknown": datetime(2026, 12, 2, 19, 15, tzinfo=HOBART),
     "long": datetime(2026, 12, 2, 12, 40, tzinfo=HOBART),
+    "deferred": datetime(2026, 12, 2, 19, 15, tzinfo=HOBART),
 }
 
 
@@ -42,6 +43,9 @@ def build_states(ids, scenario):
     sun = scenario in ("midday", "long")
     s = {}
     tw = lambda name: ids[name]  # noqa: E731
+    for entity in ids.values():
+        if entity.startswith("button."):
+            s[entity] = A("unknown")  # no previous press, as in Home Assistant
     # energy (shared Home Energy selector; grid is import-positive)
     solar, house, grid = (0, 659, 659) if night else (4210, 1420, -2790) if sun else (0, 980, 980)
     s["sensor.home_energy_solar_power"] = A(str(solar), unit_of_measurement="W")
@@ -227,6 +231,13 @@ def build_states(ids, scenario):
         s[f"binary_sensor.{tapo}_front_door_open"] = A("on")
         s[f"binary_sensor.{tapo}_main_bathroom_towel_rail_heating"] = A("unavailable")
         s[f"sensor.{tapo}_main_bathroom_humidity"] = A("unavailable")
+    if scenario == "deferred":
+        prefix = "tapo_smart_controller_main_bathroom"
+        s[f"switch.{prefix}_towel_rail_manual_override"] = A("on")
+        s[f"binary_sensor.{prefix}_towel_rail_heating"] = A("off")
+        s[f"sensor.{prefix}_towel_rail_remaining_time"] = A(
+            "3h 10m", waiting_for_off_peak=True, remaining_seconds=11400
+        )
     if scenario == "unknown":
         for key in list(s):
             if key.startswith(

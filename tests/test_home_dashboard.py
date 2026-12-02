@@ -170,6 +170,7 @@ SUPPORTED = {
     "custom:thermowatt-bathroom-card",
     "custom:thermowatt-doors-card",
     "custom:thermowatt-redirect-card",
+    "custom:thermowatt-daily-meter-card",
     "custom:thermowatt-attention-strip",
     "logbook",
 }
@@ -1128,7 +1129,7 @@ def test_energy_page_has_the_distribution_graph_charts_and_honest_parts(home):
         for c in p["cards"].values()
         if c["type"] == "custom:thermowatt-device-energy-card"
     }
-    assert parts == {"periods", "energybalance", "energydaily", "energycost"}
+    assert parts == {"periods", "energybalance", "energydaily", "energycost", "energyloads"}
     assert all(c["view"] == "energy" for c in p["cards"].values() if "part" in c)
     assert p["cards"]["flow"]["type"] == "custom:thermowatt-power-flow-card"
     power = p["cards"]["power"]
@@ -1714,6 +1715,16 @@ def test_system_panel_uses_plain_english_and_tones_without_hiding_faults(home):
     }
 
 
+def test_hot_water_daily_history_uses_only_the_dedicated_energy_meter(home, generic):
+    card = page(home[0], "hot-water")["cards"]["daily_energy"]
+    assert card == {
+        "type": "custom:thermowatt-daily-meter-card",
+        "entity": "sensor.hot_water_meter_energy",
+        "timezone": "Australia/Hobart",
+    }
+    assert "daily_energy" not in page(generic[0], "hot-water")["cards"]
+
+
 def test_settings_panel_only_navigates(home):
     data, _ = home
     panel = next(
@@ -1738,7 +1749,9 @@ def test_display_cards_never_call_services_or_poll():
             'if (typeof customElements !== "undefined") {\n  if (!customElements.get("thermowatt-panel-card"))'
         )
     ]
-    assert set(re.findall(r'callService\(([^,]+), "(\w+)"', lights)) == {
+    assert set(
+        re.findall(r'sendDashboardService\(this, this\._hass, ([^,]+), "(\w+)"', lights)
+    ) == {
         ('id.startsWith("light.") ? "light" : "homeassistant"', "toggle"),
         (
             'domain === "light" ? "light" : "homeassistant"',

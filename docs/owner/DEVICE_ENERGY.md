@@ -274,3 +274,9 @@ only ever summed over whole hours.
 * **Costs** are variable energy only. Import cost uses the peak/off-peak rates (≈ marks an assumed start date).
   Export credit appears **only** when a feed-in rate is configured (`device_energy.export_rates` in the mapping, same
   shape as `rates`); otherwise it says so. Net = import cost minus export credit, only when both exist. None of it is a bill.
+
+Custom date ranges use the hourly history configured by `device_energy.history_months`. The device detail still
+shows Recorder lifetime energy when available. A disagreement where the Recorder lifetime result falls below known
+monthly consumption suppresses the lifetime figure and keeps the recorded start date. The dashboard uses the Recorder's
+normalised cumulative sums and requests kWh (energy) and W (mean power) explicitly so a display-unit change cannot
+rescale history incorrectly.
