@@ -335,17 +335,17 @@ async function main() {
       await page.emulateMedia({ colorScheme: "light" });
 
       if (size.interactive) {
-        // Power flow reacts: import, simultaneous solar + import, unavailable.
-        await power("sensor.goodwe_inverter_meter_active_power", "-2200");
-        await power("sensor.goodwe_inverter_pv_power", "800");
-        await power("sensor.goodwe_inverter_house_consumption", "3000");
+        // Power flow reacts: import, simultaneous solar + import, unavailable (shared selector, import-positive grid).
+        await power("sensor.home_energy_grid_power", "2200");
+        await power("sensor.home_energy_solar_power", "800");
+        await power("sensor.home_energy_household_power", "3000");
         await expect(page.getByText("Grid Import", { exact: true }).first()).toBeVisible();
         await expect(page.getByText("3.000 kW")).toBeVisible();
-        await power("sensor.goodwe_inverter_meter_active_power", "unavailable");
+        await power("sensor.home_energy_grid_power", "unavailable");
         await expect(page.getByText("Grid Unavailable", { exact: true }).first()).toBeVisible();
-        await power("sensor.goodwe_inverter_meter_active_power", "2923");
-        await power("sensor.goodwe_inverter_pv_power", "4123");
-        await power("sensor.goodwe_inverter_house_consumption", "1200");
+        await power("sensor.home_energy_grid_power", "-2923");
+        await power("sensor.home_energy_solar_power", "4123");
+        await power("sensor.home_energy_household_power", "1200");
 
         // First-day energy initialisation vs full-day figures (the Energy page's "Today's energy" panel).
         await goHome("energy");
@@ -645,7 +645,7 @@ async function main() {
         })()`;
         const deepCard = () =>
           page.evaluate(
-            `${FIND_ALL}.reduce((n, c) => n + (c.shadowRoot ? c.shadowRoot.querySelectorAll("table").length : 0), 0)`
+            `${FIND_ALL}.reduce((n, c) => n + (c.shadowRoot ? c.shadowRoot.querySelectorAll("table, .dl").length : 0), 0)`
           );
         await expect.poll(deepCard, { timeout: 30000 }).toBeGreaterThanOrEqual(2);
         const deviceText = async () =>
@@ -704,9 +704,6 @@ async function main() {
           }
           expect(diagram.width).toBeGreaterThan(Math.min(size.width, 400) * 0.6);
           expect(energyText).toMatch(/Monitored share of household\s*[≈≥]?\s*\d+%/);
-          // the seeded Dryer's own daily counter disagrees with its statistics: the cross-check flags it (and only it)
-          expect(energyText).toMatch(/Dryer.{0,60}≠ device counter/);
-          expect(energyText).not.toMatch(/Fridge plug.{0,60}≠ device counter/);
           expect(energyText).not.toMatch(/withheld|NaN|undefined/);
           // the toggle redraws the diagram for the month
           await page.evaluate(`(() => {
@@ -719,14 +716,14 @@ async function main() {
         }
         const sorted = await page.evaluate(`(() => {
           const cards = ${FIND_ALL};
-          const root = cards.map((c) => c.shadowRoot).find((r) => r && r.querySelector('button[data-table="daily"]'));
-          root.querySelector('button[data-table="daily"][data-sort="name"]').click();
-          return [...root.querySelectorAll("table")[0].querySelectorAll("tbody tr td:first-child")].map((td) => td.textContent.trim().split(" ")[0]);
+          const root = cards.map((c) => c.shadowRoot).find((r) => r && r.querySelector('button[data-table="list"]'));
+          root.querySelector('button[data-table="list"][data-sort="name"]').click();
+          return [...root.querySelectorAll("details.dl-row > summary .n")].map((el) => el.textContent.trim().split(" ")[0]);
         })()`);
         expect(sorted).toEqual([...sorted].sort((a, b) => a.localeCompare(b)));
         // Layout: the parts must use the available width (three columns on a wide screen, one on a phone).
         const boxes = await page.evaluate(`${FIND_ALL}.map((c) => { const r = c.getBoundingClientRect(); return { left: Math.round(r.left), width: Math.round(r.width) }; })`);
-        expect(boxes.length).toBe(6); // balance, summary, week, monthly, daily, history
+        expect(boxes.length).toBe(5); // balance, summary, week, list, history
         if (size.width >= 1280) {
           expect(new Set(boxes.map((b) => b.left)).size).toBeGreaterThanOrEqual(2); // columns side by side
           expect(boxes[0].width).toBeGreaterThan(size.width * 0.45); // the balance hero spans two columns

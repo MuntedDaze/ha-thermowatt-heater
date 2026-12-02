@@ -54,6 +54,14 @@ def seed(hass):
         "sensor.goodwe_inverter_pv_power": ("4123", power),
         "sensor.goodwe_inverter_house_consumption": ("1200", power),
         "sensor.goodwe_inverter_meter_active_power": ("2923", power),
+        "sensor.home_energy_solar_power": ("4123", power),
+        "sensor.home_energy_household_power": ("1200", power),
+        "sensor.home_energy_grid_power": (
+            "-2923",
+            power,
+        ),  # import-positive: -2923 W = 2.923 kW export
+        "sensor.home_energy_source": ("inverter", {}),
+        "binary_sensor.home_energy_data_valid": ("on", {}),
         "sensor.goodwe_inverter_today_s_pv_generation": (
             "12.4",
             {"unit_of_measurement": "kWh", "device_class": "energy"},
