@@ -1289,8 +1289,11 @@ def test_device_energy_is_one_full_width_page_card_in_a_panel_view(home):
     assert "part" not in v["cards"][0] and "grid_options" not in v["cards"][0]
     js = (ROOT / "homeowner/www/thermowatt-power-flow-card.js").read_text(encoding="utf-8")
     page = js[js.index("class ThermowattDeviceEnergyPage") :]
-    for part in ("balance", "summary", "week", "monthly", "daily", "history"):
+    # The compact device list replaces the separate Today and month-to-date tables, which it duplicates.
+    for part in ("balance", "summary", "week", "list", "history"):
         assert f'["{part}"' in page  # every part is placed on the page
+    for retired in ("monthly", "daily"):
+        assert f'["{retired}"' not in page
     assert "@container" in page  # responsive by container query, not by the sections grid
 
 

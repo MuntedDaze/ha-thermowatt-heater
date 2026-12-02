@@ -89,7 +89,8 @@ export function hassFor(spec, { now = Date.now(), retainMs = 10 * 24 * HOUR, log
       const from = Date.parse(message.start_time);
       const to = Date.parse(message.end_time);
       const fine = message.period === "5minute";
-      const step = fine ? 300e3 : HOUR;
+      const daily = message.period === "day";
+      const step = fine ? 300e3 : daily ? 24 * HOUR : HOUR;
       const out = {};
       for (const id of message.statistic_ids) {
         const d = byId[id];
@@ -97,7 +98,13 @@ export function hassFor(spec, { now = Date.now(), retainMs = 10 * 24 * HOUR, log
         for (let t = Math.ceil(from / step) * step; t < to; t += step) {
           if (fine ? t + step > now || t < now - retainMs : t + step + 300e3 > now) continue;
           const hourStart = Math.floor(t / HOUR) * HOUR;
-          const value = d.hour(hourStart);
+          let value;
+          if (daily) {
+            for (let h = 0; h < 24; h += 1) {
+              const part = d.hour(hourStart + h * HOUR);
+              if (part !== undefined) value = (value || 0) + part;
+            }
+          } else value = d.hour(hourStart);
           if (value === undefined) continue;
           const scaled = fine && d.kind === "energy" ? value / 12 : value;
           rows.push({ start: t, end: t + step, [d.kind === "energy" ? "change" : "mean"]: scaled });

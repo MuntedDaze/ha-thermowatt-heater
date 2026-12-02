@@ -1383,9 +1383,14 @@ export function discoverDevices(hass, config = {}) {
     if (!state) continue;
     const attrs = state.attributes || {};
     const unit = String(attrs.unit_of_measurement || "").toLowerCase();
-    const group = byDevice.get(deviceId) || { energy: [], power: [], labels: new Set(), entities: [], native: {} };
+    const group = byDevice.get(deviceId) || { energy: [], power: [], labels: new Set(), entities: [], native: {}, electrical: {} };
     byDevice.set(deviceId, group);
     group.entities.push(entityId);
+    // Other electrical measurements, shown only in a device's expanded details (never a source).
+    const measuredKind = attrs.device_class;
+    if (["voltage", "current", "frequency", "power_factor"].includes(measuredKind) && !/returned|export/.test(entityId) && !group.electrical[measuredKind]) {
+      group.electrical[measuredKind] = { kind: measuredKind, entityId, unit: String(attrs.unit_of_measurement || "") };
+    }
     for (const l of entry.labels || entry.lb || []) group.labels.add(l);
     // Note: entity_category is NOT a filter. The TP-Link/Tapo consumption sensors are registered with an
     // entity category yet are the device's real energy counters (verified against the live registry).
@@ -1419,7 +1424,7 @@ export function discoverDevices(hass, config = {}) {
   const aggregates = [];
   let withoutMonitoring = 0;
   for (const deviceId of monitoredPlatform) {
-    const group = byDevice.get(deviceId) || { energy: [], power: [], labels: new Set(), entities: [], native: {} };
+    const group = byDevice.get(deviceId) || { energy: [], power: [], labels: new Set(), entities: [], native: {}, electrical: {} };
     const device = (hass.devices || {})[deviceId] || {};
     const name = device.name_by_user || device.name || (group.entities[0] || deviceId);
     const keys = [name, ...group.entities].map((x) => String(x).toLowerCase());
@@ -1435,9 +1440,9 @@ export function discoverDevices(hass, config = {}) {
     const live = power ? Number(((hass.states || {})[power.entityId] || {}).state) * power.factor : NaN;
     const powerKw = Number.isFinite(live) && live >= 0 ? live : null;
     if (energy) {
-      devices.push({ deviceId, name, source: { kind: "energy", entityId: energy.entityId, factor: energy.factor }, estimated: false, native: group.native, powerKw });
+      devices.push({ deviceId, name, source: { kind: "energy", entityId: energy.entityId, factor: energy.factor }, estimated: false, native: group.native, powerKw, powerEntityId: power ? power.entityId : null, electrical: Object.values(group.electrical || {}) });
     } else if (power) {
-      devices.push({ deviceId, name, source: { kind: "power", entityId: power.entityId, factor: power.factor }, estimated: true, native: group.native, powerKw });
+      devices.push({ deviceId, name, source: { kind: "power", entityId: power.entityId, factor: power.factor }, estimated: true, native: group.native, powerKw, powerEntityId: power.entityId, electrical: Object.values(group.electrical || {}) });
     } else if (platforms || platformsWithMetering.has(platformOf.get(deviceId))) {
       // No energy capability: never shown as zero consumption. In capability mode only integrations that meter
       // something are counted, so hubs, phones and add-ons are not reported as "without energy monitoring".
@@ -1833,6 +1838,147 @@ export function sortRows(rows, key, direction) {
   });
 }
 
+/**
+ * The compact device list: one model row per discovered device. Missing is never zero: a value that could not be
+ * measured is `null` and shown as an em dash. `lifetimeKwh` is the energy RECORDED since the device joined Home
+ * Assistant (long-term statistics from `lifetimeFrom`), not the device's own lifetime counter.
+ */
+export function buildListRows({ devices, daily, monthly, weekRows, past, buckets, lifetime, lifetimeLoaded = false, now, states }) {
+  const endHour = Math.floor(now / HOUR_MS) * HOUR_MS;
+  const find = (rows, id) => (rows || []).find((r) => r.deviceId === id) || null;
+  return devices.map((d) => {
+    const own = buckets.get(d.deviceId) || [];
+    const today = find(daily, d.deviceId);
+    const month = find(monthly, d.deviceId);
+    let life = lifetime.get(d.deviceId) || null;
+    if (!life && lifetimeLoaded && own.length) {
+      // the lifetime query succeeded but the device has no completed day yet (monitoring began today): use what is recorded
+      life = { kwh: own.reduce((sum, b) => sum + b.kwh, 0), from: Math.min(...own.map((b) => b.start)) };
+    }
+    if (life && month && month.data && life.kwh < month.data.kwh) life = { ...life, kwh: month.data.kwh }; // never less than this month
+    const hours = [];
+    for (let k = 24; k >= 1; k -= 1) {
+      const from = endHour - k * HOUR_MS;
+      const sum = sumKwh(own, from, from + HOUR_MS);
+      hours.push({ from, kwh: sum ? sum.kwh : null });
+    }
+    const electrical = (d.electrical || [])
+      .map((e) => {
+        const state = states[e.entityId];
+        const value = state ? Number(state.state) : NaN;
+        return Number.isFinite(value) ? { kind: e.kind, value, unit: e.unit } : null;
+      })
+      .filter(Boolean);
+    return {
+      deviceId: d.deviceId,
+      name: d.name,
+      estimated: d.estimated,
+      powerKw: d.powerKw === undefined ? null : d.powerKw,
+      today: today && today.data ? today.data : null,
+      todayFrom: today ? today.partialFrom : null,
+      month: month && month.data ? month.data : null,
+      monthFrom: month ? month.partialFrom : null,
+      lifetimeKwh: life ? life.kwh : null,
+      lifetimeFrom: life ? life.from : null,
+      hours,
+      days: (weekRows || []).map((w) => {
+        const r = find(w.rows, d.deviceId);
+        return { label: w.label, kwh: r && r.data ? r.data.kwh : null, partial: Boolean(r && (r.partialFrom || r.missingHours)) };
+      }),
+      months: (past || []).map((m) => {
+        const r = find(m.rows, d.deviceId);
+        return { label: m.label, kwh: r && r.data ? r.data.kwh : null, cost: r && r.data ? r.data.cost : null, partial: Boolean(r && r.partialFrom) };
+      }),
+      electrical,
+    };
+  });
+}
+
+/** Sort list rows by name, current power, today, month or since-monitoring-began energy. No data is always last. */
+export function sortList(rows, key, direction) {
+  const pick = {
+    name: (r) => r.name.toLowerCase(),
+    power: (r) => r.powerKw,
+    today: (r) => (r.today ? r.today.kwh : null),
+    month: (r) => (r.month ? r.month.kwh : null),
+    lifetime: (r) => r.lifetimeKwh,
+  }[key] || ((r) => r.name.toLowerCase());
+  return [...rows].sort((a, b) => {
+    const x = pick(a);
+    const y = pick(b);
+    if (x === null && y === null) return a.name.localeCompare(b.name);
+    if (x === null) return 1;
+    if (y === null) return -1;
+    const order = x < y ? -1 : x > y ? 1 : a.name.localeCompare(b.name);
+    return direction === "asc" ? order : -order;
+  });
+}
+
+/** A compact 24-hour bar chart: hour labels every 6 hours, a faint tick (never a zero bar) for an hour with no data. */
+export function hoursSvg(hours, timeZone) {
+  const W = 640;
+  const H = 104;
+  const padB = 20;
+  const top = 16;
+  const known = hours.filter((h) => h.kwh !== null).map((h) => h.kwh);
+  const max = Math.max(0.001, ...known);
+  const slot = W / hours.length;
+  const hourOf = (ms) => Number(new Date(ms).toLocaleTimeString("en-AU", { timeZone, hour: "numeric", hour12: false })) % 24;
+  let svg = `<svg class="bars" viewBox="0 0 ${W} ${H}" role="img" aria-label="Energy used in each of the last 24 hours">`;
+  hours.forEach((h, i) => {
+    const x = i * slot + slot * 0.15;
+    const w = slot * 0.7;
+    const label = `${String(hourOf(h.from)).padStart(2, "0")}:00`;
+    if (h.kwh === null) {
+      svg += `<rect x="${x.toFixed(1)}" y="${H - padB - 2}" width="${w.toFixed(1)}" height="2" rx="1" fill="var(--divider-color,#666)"><title>${label}: no data</title></rect>`;
+    } else {
+      const bar = Math.max(1, (h.kwh / max) * (H - padB - top));
+      svg += `<rect x="${x.toFixed(1)}" y="${(H - padB - bar).toFixed(1)}" width="${w.toFixed(1)}" height="${bar.toFixed(1)}" rx="2" fill="var(--primary-color,#03a9f4)"${h.kwh === 0 ? ' opacity=".4"' : ""}><title>${label}: ${fmtKwh(h.kwh)}</title></rect>`;
+    }
+    if (hourOf(h.from) % 6 === 0) svg += `<text x="${(i * slot + slot / 2).toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="12">${String(hourOf(h.from)).padStart(2, "0")}</text>`;
+  });
+  svg += `<text x="4" y="11" font-size="12">${known.length ? `peak ${fmtKwh(max)}/h` : "no data in the last 24 hours"}</text></svg>`;
+  return svg;
+}
+
+export function fmtPowerKw(kw) {
+  if (kw === null || kw === undefined || !Number.isFinite(kw)) return "—";
+  return kw < 1 ? `${Math.round(kw * 1000)} W` : `${kw.toFixed(2)} kW`;
+}
+
+const ELECTRICAL_LABELS = { voltage: "Voltage", current: "Current", frequency: "Frequency", power_factor: "Power factor" };
+
+function listHtml(rows, sort, tz, narrow, openIds) {
+  const arrow = (key) => (sort.key === key ? (sort.direction === "asc" ? " ▲" : " ▼") : "");
+  const sinceLabel = (ms) => new Date(ms).toLocaleDateString("en-AU", { timeZone: tz, day: "numeric", month: "short", year: "numeric" });
+  const button = (key, text) => `<button data-table="list" data-sort="${key}" aria-label="Sort by ${text}">${text}${arrow(key)}</button>`;
+  const head = `<div class="dl-head" role="row"><span>${button("name", "Device")}</span><span>${button("power", "Now")}</span><span>${button("today", "Today")}</span><span>${button("month", "Month")}</span><span>${button("lifetime", narrow ? "Total" : "Since monitoring began")}</span></div>`;
+  const kwh = (v) => (v === null || v === undefined ? "—" : fmtKwh(v));
+  const body = sortList(rows, sort.key, sort.direction)
+    .map((r) => {
+      const open = openIds.has(r.deviceId) ? " open" : "";
+      const flags = (r.estimated ? ' <span class="est" title="No energy counter: estimated from measured power">est.</span>' : "") + (r.todayFrom ? ' <span class="part" title="Today starts later than midnight for this device">partial</span>' : "");
+      const detail = [];
+      detail.push(
+        `<div class="dl-facts"><div><span>Cost today</span><b>${r.today ? fmtMoney(r.today.cost, r.today.assumed) : "—"}</b></div><div><span>Cost this month</span><b>${r.month ? fmtMoney(r.month.cost, r.month.assumed) : "—"}</b></div><div><span>Monitoring began</span><b>${r.lifetimeFrom ? escapeHtml(sinceLabel(r.lifetimeFrom)) : "unknown"}</b></div>${r.electrical.map((e) => `<div><span>${ELECTRICAL_LABELS[e.kind] || e.kind}</span><b>${escapeHtml(String(Math.round(e.value * 100) / 100))} ${escapeHtml(e.unit)}</b></div>`).join("")}</div>`
+      );
+      detail.push("<h3>Last 24 hours (kWh per hour)</h3>" + hoursSvg(r.hours, tz));
+      detail.push("<h3>Last 7 days (kWh)</h3>" + barsSvg(r.days.map((d) => ({ label: d.label, kwh: d.kwh, partial: d.partial })), "kwh", "kWh", narrow));
+      if (r.months.some((m) => m.kwh !== null)) {
+        detail.push("<h3>Previous months</h3>" + barsSvg(r.months.map((m) => ({ label: m.label, kwh: m.kwh, partial: m.partial })), "kwh", "kWh", narrow));
+      }
+      const notes = [];
+      if (r.estimated) notes.push("Energy is estimated from measured power (this device has no energy counter).");
+      if (r.todayFrom) notes.push(`Statistics for today start at ${escapeHtml(r.todayFrom)}; earlier hours are not recorded, not zero.`);
+      if (r.monthFrom) notes.push(`Statistics for this month start at ${escapeHtml(r.monthFrom)}; the month total covers the recorded part only.`);
+      if (r.lifetimeKwh !== null) notes.push("Since monitoring began is the energy recorded by Home Assistant, not the device's own lifetime counter. Costs are tariff-valued estimates, not grid spending.");
+      if (notes.length) detail.push(`<p class="note">${notes.join(" ")}</p>`);
+      return `<details class="dl-row" data-id="${escapeHtml(r.deviceId)}"${open}><summary><span class="n">${escapeHtml(r.name)}${flags}</span><span>${fmtPowerKw(r.powerKw)}</span><span>${kwh(r.today && r.today.kwh)}</span><span>${kwh(r.month && r.month.kwh)}</span><span>${kwh(r.lifetimeKwh)}</span></summary><div class="dl-body">${detail.join("")}</div></details>`;
+    })
+    .join("");
+  return `<div class="dl" role="table">${head}${body}</div>`;
+}
+
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 export function monthLabel(ms, timeZone = DEFAULT_TIMEZONE) {
@@ -1877,6 +2023,27 @@ const DE_CSS = `
   details summary{cursor:pointer;font-size:14px;color:var(--secondary-text-color)}
   details p{margin:8px 0 0}
   h3{margin:6px 0 -4px;font-size:15px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color)}
+  .dl{display:flex;flex-direction:column}
+  .dl-head,.dl-row>summary{display:grid;grid-template-columns:minmax(0,1.7fr) repeat(4,minmax(0,1fr));gap:8px;align-items:center;text-align:right}
+  .dl-head{padding:6px 12px;font-size:12.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--secondary-text-color)}
+  .dl-head span:first-child,.dl-row>summary .n{text-align:left}
+  .dl-head button{all:unset;cursor:pointer;font:inherit;letter-spacing:inherit;text-transform:inherit;color:inherit;padding:8px 0;min-height:24px}
+  .dl-head button:focus-visible,.dl-row>summary:focus-visible{outline:2px solid var(--primary-color)}
+  .dl-row{border-top:1px solid var(--divider-color,#444)}
+  .dl-row>summary{list-style:none;cursor:pointer;min-height:52px;padding:6px 12px;font-size:16px;color:var(--primary-text-color)}
+  .dl-row>summary::-webkit-details-marker{display:none}
+  .dl-row>summary .n{font-weight:500;white-space:normal;overflow-wrap:anywhere}
+  .dl-row>summary .n::before{content:"▸";display:inline-block;width:1.1em;color:var(--secondary-text-color)}
+  .dl-row[open]>summary .n::before{content:"▾"}
+  .dl-row[open]{background:color-mix(in srgb,var(--primary-text-color) 4%,transparent)}
+  .dl-body{padding:4px 14px 14px}
+  .dl-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px 14px;margin:6px 0 4px}
+  .dl-facts span{display:block;font-size:12.5px;color:var(--secondary-text-color)}
+  .dl-facts b{font-size:16px;font-weight:500}
+  @container (max-width:520px){
+    .dl-head,.dl-row>summary{grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(0,1fr))}
+    .dl-head span:nth-child(5),.dl-row>summary span:nth-child(5){display:none}
+  }
   @container (max-width:520px){
     .c-off,.c-peak{display:none}
     table{font-size:14.5px}
@@ -2246,6 +2413,22 @@ export async function computeState(hass, c) {
     }
   }
 
+  // Total measured since monitoring began: every daily statistic ever recorded for a device's energy counter.
+  // This is energy recorded since the device joined Home Assistant, NOT the device's own lifetime counter.
+  const lifetime = new Map();
+  let lifetimeLoaded = false;
+  try {
+    const energyItems = fetchItems.filter((item) => item.source.kind === "energy" && !String(item.id).startsWith("house:"));
+    const lifetimeRows = await query(energyItems.map((item) => item.source.entityId), "energy", Date.UTC(2000, 0, 1), hourEnd, "day");
+    for (const item of energyItems) {
+      const days = toBuckets((lifetimeRows || {})[item.source.entityId], item.source);
+      if (days.length) lifetime.set(item.id, { kwh: days.reduce((sum, b) => sum + b.kwh, 0), from: Math.min(...days.map((b) => b.start)) });
+    }
+    lifetimeLoaded = true;
+  } catch {
+    // a failing lifetime query leaves "since monitoring began" blank; it never breaks the rest of the page
+  }
+
   const ctx = { tariff: c.tariff, rates: c.rates, timeZone: tz };
   const dateLabel = (ms) => new Date(ms).toLocaleString("en-AU", { timeZone: tz, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
   const rowsFor = (from, to) =>
@@ -2282,10 +2465,12 @@ export async function computeState(hass, c) {
   }
   past.reverse();
   const week = [];
+  const weekRows = [];
   for (let delta = -6; delta <= 0; delta += 1) {
     const from = shiftDay(now, delta, tz);
     const rows = rowsFor(from, shiftDay(now, delta + 1, tz));
     const total = combine(rows);
+    weekRows.push({ label: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][zonedParts(from, tz).weekday], rows });
     week.push({
       label: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][zonedParts(from, tz).weekday],
       kwh: total ? total.kwh : null,
@@ -2307,6 +2492,18 @@ export async function computeState(hass, c) {
     devices,
     withoutMonitoring: found.withoutMonitoring,
     aggregates: found.aggregates || [],
+    list: buildListRows({
+      devices,
+      daily,
+      monthly,
+      weekRows,
+      past,
+      buckets,
+      lifetime,
+      lifetimeLoaded,
+      now,
+      states: hass.states || {},
+    }),
     unsupported,
     daily,
     monthly,
@@ -2358,7 +2555,8 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
     const { house, problem } = normalizeHouse(config.house);
     this._config = { timezone: DEFAULT_TIMEZONE, refresh_minutes: 5, part: "all", ...config, house, house_problem: problem };
     this._renderKey = null;
-    this._sort = { daily: { key: "kwh", direction: "desc" }, monthly: { key: "kwh", direction: "desc" } };
+    this._sort = { daily: { key: "kwh", direction: "desc" }, monthly: { key: "kwh", direction: "desc" }, list: { key: "today", direction: "desc" } };
+    this._open = new Set(); // device rows the owner has expanded; kept across refreshes
     this._balanceView = "day";
   }
 
@@ -2391,6 +2589,17 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
         });
         this._resize.observe(this);
       }
+      // remember which device rows are expanded (the toggle event does not bubble, so capture it)
+      this._root.addEventListener(
+        "toggle",
+        (event) => {
+          const row = event.target;
+          if (!row || !row.matches || !row.matches("details.dl-row")) return;
+          if (row.open) this._open.add(row.dataset.id);
+          else this._open.delete(row.dataset.id);
+        },
+        true
+      );
       this._root.addEventListener("click", (event) => {
         const toggle = event.target.closest("button[data-balance]");
         if (toggle) {
@@ -2416,7 +2625,7 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
   }
 
   getCardSize() {
-    return { summary: 4, balance: 12, balancemini: 7, week: 4, daily: 7, monthly: 9, history: 9 }[this._config && this._config.part] || 14;
+    return { summary: 4, balance: 12, balancemini: 7, week: 4, list: 14, daily: 7, monthly: 9, history: 9 }[this._config && this._config.part] || 14;
   }
 
   async _load(shared) {
@@ -2491,6 +2700,14 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
     if (want("balance")) sections.push(balanceHtml(s, this._balanceView, compact));
     if (part === "balancemini") sections.push(balanceMiniHtml(s, this._balanceView));
     if (want("week")) sections.push(head("mdi:chart-bar", "Last seven days (kWh)") + barsSvg(s.week, "kwh", "kWh", narrow));
+    if (want("list")) {
+      const note = s.list && s.list.length ? "" : '<p class="note">No energy-monitoring devices found yet.</p>';
+      sections.push(
+        head("mdi:format-list-bulleted", "Devices", `<span class="chip t-idle">${s.list ? s.list.length : 0} monitored</span>`) +
+          note +
+          (s.list && s.list.length ? listHtml(s.list, this._sort.list, s.tz, narrow, this._open) : "")
+      );
+    }
     if (want("daily")) {
       sections.push(head("mdi:calendar-today", `Today (midnight ${s.tz.split("/")[1] || s.tz} time)`) + tableHtml("daily", s.daily, dailyTotal, this._sort.daily, ""));
     }
@@ -2570,16 +2787,18 @@ class ThermowattDeviceEnergyPage extends BaseUi {
       .daily{grid-area:daily}.history{grid-area:history}
       .page>*{min-width:0}
       @container (max-width:1180px){
-        .page{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"balance balance" "stack daily" "history history"}
+        .page{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"balance balance" "stack stack" "daily daily" "history history"}
+        .stack{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
       }
       @container (max-width:760px){
         .page{grid-template-columns:minmax(0,1fr);grid-template-areas:"balance" "stack" "daily" "history"}
+        .stack{display:flex}
       }
     </style><div class="wrap"><div class="page">
       <div class="balance"></div><div class="stack"></div><div class="daily"></div><div class="history"></div>
     </div></div>`;
     const slots = { balance: root.querySelector(".balance"), stack: root.querySelector(".stack"), daily: root.querySelector(".daily"), history: root.querySelector(".history") };
-    const layout = [["balance", "balance"], ["summary", "stack"], ["week", "stack"], ["monthly", "stack"], ["daily", "daily"], ["history", "history"]];
+    const layout = [["balance", "balance"], ["summary", "stack"], ["week", "stack"], ["list", "daily"], ["history", "history"]];
     this._children = [];
     for (const [part, slot] of layout) {
       const child = document.createElement("thermowatt-device-energy-card");

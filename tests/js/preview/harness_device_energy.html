@@ -1,0 +1,103 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Device Energy page harness</title>
+<!-- Serve the repo root and open /tests/js/preview/harness_device_energy.html (?theme=dark, ?width=1280).
+     It instantiates the REAL custom element with deterministic mock registries and statistics:
+     twelve Tapo devices since October, a Shelly Pro 3EM (parent + three circuits) that began on 2 December,
+     and a hub without energy monitoring. Nothing is read from or sent to a Home Assistant. -->
+<style>
+  :root { --card-background-color:#1c1c1c; --primary-text-color:#e1e1e1; --secondary-text-color:#9b9b9b; --divider-color:#3a3a3a; --primary-color:#03a9f4; }
+  :root[data-theme="light"] { --card-background-color:#fff; --primary-text-color:#212121; --secondary-text-color:#727272; --divider-color:#e0e0e0; }
+  body { margin:0; padding:12px; font-family:system-ui,sans-serif; background:#111; color:#e1e1e1; }
+  :root[data-theme="light"] body { background:#f4f4f4; color:#212121; }
+  ha-card { display:block; background:var(--card-background-color); border-radius:12px; padding:12px 14px; }
+</style>
+<div id="root"></div>
+<script type="module">
+  const params = new URLSearchParams(location.search);
+  if (params.get("theme") === "light") document.documentElement.dataset.theme = "light";
+  if (params.get("width")) document.getElementById("root").style.width = params.get("width") + "px";
+  customElements.define("ha-card", class extends HTMLElement {});
+  await import("/homeowner/www/thermowatt-power-flow-card.js");
+  const HOUR = 3600e3;
+  const now = Date.now();
+  const first = (iso) => Date.parse(iso);
+  // [name, platform, key, watts now, kWh per hour at full activity, monitoring began, parent]
+  const spec = [
+    ["Fridge", "tplink", "fridge", 65, 0.09, "2026-10-01"],
+    ["Dryer", "tplink", "dryer", 0, 2.1, "2026-10-01"],
+    ["Dishwasher", "tplink", "dishwasher", 0, 1.2, "2026-10-01"],
+    ["Washing Machine", "tplink", "washer", 0, 0.8, "2026-10-01"],
+    ["Server", "tplink", "server", 48, 0.05, "2026-10-01"],
+    ["Network Cupboard", "tplink", "network", 22, 0.03, "2026-10-01"],
+    ["JRIG", "tplink", "jrig", 31, 0.04, "2026-10-01"],
+    ["Main Fan", "tplink", "mainfan", 0, 0.03, "2026-10-01"],
+    ["Ensuite Fan", "tplink", "ensfan", 0, 0.03, "2026-10-01"],
+    ["Main Towel Rail", "tplink", "mrail", 0, 0.16, "2026-10-01"],
+    ["Ensuite Towel Rail", "tplink", "erail", 0, 0.16, "2026-10-01"],
+    ["Garage Door Relay", "tplink", "garage", 1, 0.001, "2026-10-01"],
+    ["Hot Water Meter", "shelly", "hot_water_meter", 3068, 3.0, "2026-12-02", "shelly3em"],
+    ["Aircon Meter", "shelly", "aircon_meter", 650, 0.9, "2026-12-02", "shelly3em"],
+    ["Oven Meter", "shelly", "oven_meter", 0, 1.4, "2026-12-02", "shelly3em"],
+  ];
+  const entities = {}, states = {}, devices = { shelly3em: { name: "Shelly Pro 3EM" }, hub: { name: "Hub" } };
+  const byId = {};
+  const put = (id, platform, device, attrs, state = "1") => { entities[id] = { platform, device_id: device }; states[id] = { state: String(state), attributes: attrs }; };
+  for (const [name, platform, key, watts, kwh, began, parent] of spec) {
+    devices[key] = { name, ...(parent ? { name_by_user: name, via_device_id: parent } : {}) };
+    const energyId = platform === "shelly" ? `sensor.${key}_energy` : `sensor.${key}_this_month_s_consumption`;
+    put(energyId, platform, key, { device_class: "energy", unit_of_measurement: "kWh", state_class: "total_increasing" });
+    put(`sensor.${key}_power`, platform, key, { device_class: "power", unit_of_measurement: "W", state_class: "measurement" }, watts);
+    if (platform === "shelly") {
+      put(`sensor.${key}_voltage`, platform, key, { device_class: "voltage", unit_of_measurement: "V", state_class: "measurement" }, 241.3);
+      put(`sensor.${key}_current`, platform, key, { device_class: "current", unit_of_measurement: "A", state_class: "measurement" }, (watts / 241.3).toFixed(2));
+      put(`sensor.${key}_energy_returned`, platform, key, { device_class: "energy", unit_of_measurement: "kWh", state_class: "total_increasing" }, 0);
+    }
+    byId[energyId] = { kwh, began: first(began), key };
+  }
+  // the Shelly parent: an aggregate that must not be counted on top of its circuits
+  put("sensor.shelly_pro_3em_energy", "shelly", "shelly3em", { device_class: "energy", unit_of_measurement: "kWh", state_class: "total_increasing" });
+  put("sensor.shelly_pro_3em_power", "shelly", "shelly3em", { device_class: "power", unit_of_measurement: "W", state_class: "measurement" }, 3718);
+  byId["sensor.shelly_pro_3em_energy"] = { kwh: 5.3, began: first("2026-12-02"), key: "parent" };
+  put("sensor.hub_signal", "tplink", "hub", { device_class: "signal_strength", unit_of_measurement: "dBm" }, -60);
+  const activity = (h, kwh, key) => {
+    const hr = new Date(h).getUTCHours() + 11; // AEDT hour of day
+    const local = ((hr % 24) + 24) % 24;
+    if (key === "hot_water_meter") return local >= 10 && local <= 14 ? kwh * 0.9 : local >= 0 && local < 4 ? 0.05 : 0;
+    if (kwh < 0.2) return kwh * (0.7 + 0.3 * Math.sin(h / HOUR));
+    return local >= 17 && local <= 21 && (h / (24 * HOUR)) % 3 < 1 ? kwh * 0.6 : 0;
+  };
+  const hass = {
+    entities, states, devices,
+    async callWS(msg) {
+      if (msg.type === "recorder/get_statistics_metadata") return msg.statistic_ids.map((id) => ({ statistic_id: id, statistics_unit_of_measurement: "kWh", has_sum: true, has_mean: false }));
+      const from = Date.parse(msg.start_time), to = Date.parse(msg.end_time);
+      const step = msg.period === "5minute" ? 300e3 : msg.period === "day" ? 24 * HOUR : HOUR;
+      const out = {};
+      for (const id of msg.statistic_ids) {
+        const d = byId[id], rows = [];
+        if (!d) { out[id] = rows; continue; }
+        for (let t = Math.max(Math.ceil(from / step) * step, Math.floor(d.began / step) * step); t < to; t += step) {
+          if (t + step > now - 5 * 60e3) continue;
+          let v = 0;
+          for (let h = 0; h < step / HOUR || (step < HOUR && h < 1); h += 1) v += activity(Math.floor(t / HOUR) * HOUR + h * HOUR, d.kwh, d.key);
+          if (step < HOUR) v = activity(Math.floor(t / HOUR) * HOUR, d.kwh, d.key) / 12;
+          rows.push({ start: t, end: t + step, change: v });
+        }
+        out[id] = rows;
+      }
+      return out;
+    },
+  };
+  const card = document.createElement("thermowatt-device-energy-page");
+  card.setConfig({
+    rates: [{ effective_from: null, offpeak: 0.1419, peak: 0.1907 }],
+    tariff: { clock: "standard", utc_offset_hours: 10, peak_windows: [{ days: [0, 1, 2, 3, 4], start: "07:00", end: "10:00" }, { days: [0, 1, 2, 3, 4], start: "16:00", end: "21:00" }] },
+    timezone: "Australia/Hobart", history_months: 3, platforms: "auto",
+  });
+  card.hass = hass;
+  document.getElementById("root").appendChild(card);
+  window.__card = card;
+  setTimeout(() => { document.body.dataset.ready = "1"; }, 1500);
+</script>
