@@ -829,21 +829,29 @@ views:
           \ 'why') %}\n{% set cmds = states('sensor.thermann_shadow_commands_in_last_24_hours') %}\n\
           {% set interval = states('sensor.thermann_shadow_cloud_poll_interval') %}\n{% set fault\
           \ = states('sensor.thermann_shadow_controller_fault') %}\n{% set has_fault = fault not\
-          \ in ['none', 'None', '', 'unknown', 'unavailable'] %}\n{% set el_w = states('sensor.hot_water_meter_power')\
-          \ %}\n{% set el_kwh = states('sensor.home_hot_water_meter') %}\n{% set ctrl_names = {'automatic':\
-          \ 'Automatic', 'guest': '12 h override', 'holiday': 'Holiday', 'disabled': 'Off'} %}\n\
-          {% set tariff_names = {'off_peak': 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder'}\
-          \ %}\n{% set qual_names = {'verified': 'Commissioned', 'unverified': 'Not yet commissioned',\
-          \ 'missing': 'No circuit meter qualified'} %}\n{% set groups = [\n  {'title': 'Heating\
-          \ element', 'rows': [\n    {'label': 'Element', 'value': nice(el_state) if el_state not\
-          \ in bad else none, 'tone': 'info' if el_state == 'on' else 'idle'},\n    {'label': 'Circuit\
-          \ meter reading', 'value': (('%d' | format(el_w | float(0) | round(0))) ~ ' W') if el_w\
-          \ not in bad else none},\n    {'label': 'Energy today', 'value': (('%.2f' | format(el_kwh\
-          \ | float(0))) ~ ' kWh') if el_kwh not in bad else none},\n    {'label': 'Circuit meter',\
-          \ 'value': qual_names.get(qual, nice(qual)) if qual not in bad else none, 'tone': 'ok'\
-          \ if qual == 'verified' else 'warn'}\n  ]},\n  {'title': 'Solar boost', 'rows': [\n   \
-          \ {'label': 'Optional boost', 'value': 'Allowed' if b_on == 'on' else ('Switched off' if\
-          \ b_on == 'off' else none)},\n    {'label': 'Why', 'value': b_why if b_why else none},\n\
+          \ in ['none', 'None', '', 'unknown', 'unavailable'] %}\n{% set el = states['sensor.hot_water_meter_power']\
+          \ %}\n{% set el_age = (as_timestamp(now()) - as_timestamp(el.last_reported | default(el.last_updated),\
+          \ default=0)) if el else none %}\n{% set el_unit = el.attributes.get('unit_of_measurement',\
+          \ '') | lower if el else '' %}\n{% set el_w = (el.state | float) * (1000 if el_unit ==\
+          \ 'kw' else 1) if el and el_age <= 900 and el_unit in ['w', 'kw'] and is_number(el.state)\
+          \ else none %}\n{% set daily_meter = states['sensor.home_hot_water_meter'] %}\n{% set day_report\
+          \ = daily_meter.last_reported | default(daily_meter.last_updated) if daily_meter else none\
+          \ %}\n{% set el_kwh = daily_meter.state | float if daily_meter and is_number(daily_meter.state)\
+          \ and daily_meter.state | float >= 0 and day_report and as_local(day_report).date() ==\
+          \ now().date() and daily_meter.attributes.get('unit_of_measurement', '') | lower == 'kwh'\
+          \ else none %}\n{% set ctrl_names = {'automatic': 'Automatic', 'guest': '12 h override',\
+          \ 'holiday': 'Holiday', 'disabled': 'Off'} %}\n{% set tariff_names = {'off_peak': 'Off-peak',\
+          \ 'peak': 'Peak', 'shoulder': 'Shoulder'} %}\n{% set qual_names = {'verified': 'Commissioned',\
+          \ 'unverified': 'Not yet commissioned', 'missing': 'No circuit meter qualified'} %}\n{%\
+          \ set groups = [\n  {'title': 'Heating element', 'rows': [\n    {'label': 'Element', 'value':\
+          \ nice(el_state) if el_state not in bad else none, 'tone': 'info' if el_state == 'on' else\
+          \ 'idle'},\n    {'label': 'Circuit meter reading', 'value': (('%d' | format(el_w | round(0)))\
+          \ ~ ' W') if el_w is not none else none},\n    {'label': 'Energy today', 'value': (('%.2f'\
+          \ | format(el_kwh)) ~ ' kWh') if el_kwh is not none else none},\n    {'label': 'Circuit\
+          \ meter', 'value': qual_names.get(qual, nice(qual)) if qual not in bad else none, 'tone':\
+          \ 'ok' if qual == 'verified' else 'warn'}\n  ]},\n  {'title': 'Solar boost', 'rows': [\n\
+          \    {'label': 'Optional boost', 'value': 'Allowed' if b_on == 'on' else ('Switched off'\
+          \ if b_on == 'off' else none)},\n    {'label': 'Why', 'value': b_why if b_why else none},\n\
           \    {'label': 'Surplus before the heater', 'value': (('%.1f' | format(surplus | float(0)))\
           \ ~ ' kW') if surplus not in bad else none}\n  ]},\n  {'title': 'Controller', 'rows': [\n\
           \    {'label': 'Why the heater is in this state', 'value': c_why if c_why else none},\n\
@@ -1069,21 +1077,29 @@ views:
           \ 'why') %}\n{% set cmds = states('sensor.thermann_shadow_commands_in_last_24_hours') %}\n\
           {% set interval = states('sensor.thermann_shadow_cloud_poll_interval') %}\n{% set fault\
           \ = states('sensor.thermann_shadow_controller_fault') %}\n{% set has_fault = fault not\
-          \ in ['none', 'None', '', 'unknown', 'unavailable'] %}\n{% set el_w = states('sensor.hot_water_meter_power')\
-          \ %}\n{% set el_kwh = states('sensor.home_hot_water_meter') %}\n{% set ctrl_names = {'automatic':\
-          \ 'Automatic', 'guest': '12 h override', 'holiday': 'Holiday', 'disabled': 'Off'} %}\n\
-          {% set tariff_names = {'off_peak': 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder'}\
-          \ %}\n{% set qual_names = {'verified': 'Commissioned', 'unverified': 'Not yet commissioned',\
-          \ 'missing': 'No circuit meter qualified'} %}\n{% set groups = [\n  {'title': 'Heating\
-          \ element', 'rows': [\n    {'label': 'Element', 'value': nice(el_state) if el_state not\
-          \ in bad else none, 'tone': 'info' if el_state == 'on' else 'idle'},\n    {'label': 'Circuit\
-          \ meter reading', 'value': (('%d' | format(el_w | float(0) | round(0))) ~ ' W') if el_w\
-          \ not in bad else none},\n    {'label': 'Energy today', 'value': (('%.2f' | format(el_kwh\
-          \ | float(0))) ~ ' kWh') if el_kwh not in bad else none},\n    {'label': 'Circuit meter',\
-          \ 'value': qual_names.get(qual, nice(qual)) if qual not in bad else none, 'tone': 'ok'\
-          \ if qual == 'verified' else 'warn'}\n  ]},\n  {'title': 'Solar boost', 'rows': [\n   \
-          \ {'label': 'Optional boost', 'value': 'Allowed' if b_on == 'on' else ('Switched off' if\
-          \ b_on == 'off' else none)},\n    {'label': 'Why', 'value': b_why if b_why else none},\n\
+          \ in ['none', 'None', '', 'unknown', 'unavailable'] %}\n{% set el = states['sensor.hot_water_meter_power']\
+          \ %}\n{% set el_age = (as_timestamp(now()) - as_timestamp(el.last_reported | default(el.last_updated),\
+          \ default=0)) if el else none %}\n{% set el_unit = el.attributes.get('unit_of_measurement',\
+          \ '') | lower if el else '' %}\n{% set el_w = (el.state | float) * (1000 if el_unit ==\
+          \ 'kw' else 1) if el and el_age <= 900 and el_unit in ['w', 'kw'] and is_number(el.state)\
+          \ else none %}\n{% set daily_meter = states['sensor.home_hot_water_meter'] %}\n{% set day_report\
+          \ = daily_meter.last_reported | default(daily_meter.last_updated) if daily_meter else none\
+          \ %}\n{% set el_kwh = daily_meter.state | float if daily_meter and is_number(daily_meter.state)\
+          \ and daily_meter.state | float >= 0 and day_report and as_local(day_report).date() ==\
+          \ now().date() and daily_meter.attributes.get('unit_of_measurement', '') | lower == 'kwh'\
+          \ else none %}\n{% set ctrl_names = {'automatic': 'Automatic', 'guest': '12 h override',\
+          \ 'holiday': 'Holiday', 'disabled': 'Off'} %}\n{% set tariff_names = {'off_peak': 'Off-peak',\
+          \ 'peak': 'Peak', 'shoulder': 'Shoulder'} %}\n{% set qual_names = {'verified': 'Commissioned',\
+          \ 'unverified': 'Not yet commissioned', 'missing': 'No circuit meter qualified'} %}\n{%\
+          \ set groups = [\n  {'title': 'Heating element', 'rows': [\n    {'label': 'Element', 'value':\
+          \ nice(el_state) if el_state not in bad else none, 'tone': 'info' if el_state == 'on' else\
+          \ 'idle'},\n    {'label': 'Circuit meter reading', 'value': (('%d' | format(el_w | round(0)))\
+          \ ~ ' W') if el_w is not none else none},\n    {'label': 'Energy today', 'value': (('%.2f'\
+          \ | format(el_kwh)) ~ ' kWh') if el_kwh is not none else none},\n    {'label': 'Circuit\
+          \ meter', 'value': qual_names.get(qual, nice(qual)) if qual not in bad else none, 'tone':\
+          \ 'ok' if qual == 'verified' else 'warn'}\n  ]},\n  {'title': 'Solar boost', 'rows': [\n\
+          \    {'label': 'Optional boost', 'value': 'Allowed' if b_on == 'on' else ('Switched off'\
+          \ if b_on == 'off' else none)},\n    {'label': 'Why', 'value': b_why if b_why else none},\n\
           \    {'label': 'Surplus before the heater', 'value': (('%.1f' | format(surplus | float(0)))\
           \ ~ ' kW') if surplus not in bad else none}\n  ]},\n  {'title': 'Controller', 'rows': [\n\
           \    {'label': 'Why the heater is in this state', 'value': c_why if c_why else none},\n\

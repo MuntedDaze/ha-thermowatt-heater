@@ -222,16 +222,18 @@ function parseNum(raw) {
   return Number(text);
 }
 
-function liveKwh(state) {
+function liveKwh(state, dayStart) {
   if (!state) return null;
+  const stamp = state.last_reported || state.last_updated || state.last_changed;
+  if (stamp && !(Date.parse(stamp) >= dayStart)) return null;
   const value = parseNum(state.state);
   const unit = String((state.attributes || {}).unit_of_measurement || "").toLowerCase();
   return Number.isFinite(value) && value >= 0 && Object.hasOwn(ENERGY_UNITS, unit) ? value * ENERGY_UNITS[unit] : null;
 }
 
 export async function loadTodayEnergy(hass, today, timeZone = DEFAULT_TIMEZONE, now = Date.now()) {
-  const result = { solar: liveKwh((hass.states || {})[today.solar]), import: null, export: null };
   const dayStart = startOfLocalDay(now, timeZone);
+  const result = { solar: liveKwh((hass.states || {})[today.solar], dayStart), import: null, export: null };
   const hourEnd = Math.floor(now / HOUR_MS) * HOUR_MS;
   const ids = ["import", "export"].map((k) => today[k]).filter(Boolean);
   if (!ids.length) return result;
@@ -273,11 +275,11 @@ export async function loadTodayEnergy(hass, today, timeZone = DEFAULT_TIMEZONE, 
 }
 
 /** Solar used directly today: the package figure, only while the package says its daily meters are complete. */
-export function directUseKwh(hass, today) {
+export function directUseKwh(hass, today, timeZone = DEFAULT_TIMEZONE, now = Date.now()) {
   if (!today || !today.used) return null;
   const states = hass.states || {};
   if (!today.status || !states[today.status] || states[today.status].state !== "ready") return null; // no status, no claim
-  return liveKwh(states[today.used]);
+  return liveKwh(states[today.used], startOfLocalDay(now, timeZone));
 }
 
 class ThermowattPowerFlowCard extends Base {
@@ -318,7 +320,8 @@ class ThermowattPowerFlowCard extends Base {
       idleW: c.idle_threshold_w,
     });
     const reduce = typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const today = c.today ? { ...this._today, solar: liveKwh(hass.states[c.today.solar]), used: directUseKwh(hass, c.today) } : null;
+    const dayStart = c.today ? startOfLocalDay(Date.now(), c.timezone) : null;
+    const today = c.today ? { ...this._today, solar: liveKwh(hass.states[c.today.solar], dayStart), used: directUseKwh(hass, c.today, c.timezone) } : null;
     const sourceLabel = !c.source_entity ? "" : source === "inverter" ? "Inverter" : source === "hk1000" ? "HK1000" : "No source";
     const title = sourceLabel ? `${c.title} · ${sourceLabel}` : c.title;
     const key = JSON.stringify([model, reduce, today, title]);
@@ -963,10 +966,8 @@ export function hotWaterModel(hass, c, timeZone = "Australia/Hobart") {
   const elementSensor = c.element_state ? stateOf(hass, c.element_state) : null;
   const qualitySensor = c.meter_quality ? stateOf(hass, c.meter_quality) : null;
   const powerSensor = c.element_power ? stateOf(hass, c.element_power) : null;
-  const wattsRaw = powerSensor ? parseNum(powerSensor.state) : NaN;
-  const watts = Number.isFinite(wattsRaw) ? wattsRaw : null;
-  const todaySensor = c.energy_today ? validState(hass, c.energy_today) : null;
-  const todayKwh = todaySensor && Number.isFinite(parseNum(todaySensor.state)) ? parseNum(todaySensor.state) : null;
+  const watts = readWatts(powerSensor);
+  const todayKwh = c.energy_today ? liveKwh(stateOf(hass, c.energy_today), startOfLocalDay(Date.now(), timeZone)) : null;
   const elementValue = elementSensor ? String(elementSensor.state).toLowerCase() : null;
   const qualityValue = qualitySensor ? String(qualitySensor.state).toLowerCase() : null;
   const uncommissioned = qualityValue === "missing" || qualityValue === "unverified";

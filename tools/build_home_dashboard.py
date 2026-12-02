@@ -1105,16 +1105,28 @@ def hot_water_panel(ent, columns=12, **options):
     meter = hot_water_meter_entities(ent)
     sets, rows = "", ""
     if meter.get("element_power"):
-        sets += "{% set el_w = states('" + meter["element_power"] + "') %}\n"
+        sets += (
+            "{% set el = states['" + meter["element_power"] + "'] %}\n"
+            "{% set el_age = (as_timestamp(now()) - as_timestamp(el.last_reported | default(el.last_updated), default=0)) if el else none %}\n"
+            "{% set el_unit = el.attributes.get('unit_of_measurement', '') | lower if el else '' %}\n"
+            "{% set el_w = (el.state | float) * (1000 if el_unit == 'kw' else 1) "
+            "if el and el_age <= 900 and el_unit in ['w', 'kw'] and is_number(el.state) else none %}\n"
+        )
         rows += (
-            "    {'label': 'Circuit meter reading', 'value': (('%d' | format(el_w | float(0) | round(0))) ~ ' W')"
-            " if el_w not in bad else none},\n"
+            "    {'label': 'Circuit meter reading', 'value': (('%d' | format(el_w | round(0))) ~ ' W')"
+            " if el_w is not none else none},\n"
         )
     if meter.get("energy_today"):
-        sets += "{% set el_kwh = states('" + meter["energy_today"] + "') %}\n"
+        sets += (
+            "{% set daily_meter = states['" + meter["energy_today"] + "'] %}\n"
+            "{% set day_report = daily_meter.last_reported | default(daily_meter.last_updated) if daily_meter else none %}\n"
+            "{% set el_kwh = daily_meter.state | float if daily_meter and is_number(daily_meter.state) "
+            "and daily_meter.state | float >= 0 and day_report and as_local(day_report).date() == now().date() "
+            "and daily_meter.attributes.get('unit_of_measurement', '') | lower == 'kwh' else none %}\n"
+        )
         rows += (
-            "    {'label': 'Energy today', 'value': (('%.2f' | format(el_kwh | float(0))) ~ ' kWh')"
-            " if el_kwh not in bad else none},\n"
+            "    {'label': 'Energy today', 'value': (('%.2f' | format(el_kwh)) ~ ' kWh')"
+            " if el_kwh is not none else none},\n"
         )
     template = template.replace("@@METER_SETS@@\n", sets).replace("@@METER_ROWS@@", rows)
     return panel_card(template, columns=columns, **options)

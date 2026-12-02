@@ -1483,8 +1483,14 @@ def test_hot_water_panel_explains_element_boost_and_controller_from_controller_a
         ids["Commands in last 24 hours"]: "3",
         ids["Cloud requests in last 24 hours"]: "31",
         ids["Cloud poll interval"]: "1200",
-        "sensor.hot_water_meter_power": "0.0",
-        "sensor.home_hot_water_meter": "1.254",
+        "sensor.hot_water_meter_power": {
+            "state": "0.0",
+            "attributes": {"unit_of_measurement": "W"},
+        },
+        "sensor.home_hot_water_meter": {
+            "state": "1.254",
+            "attributes": {"unit_of_measurement": "kWh"},
+        },
     }
     groups = _hot_water_group_rows(panel_json(card, states))
     assert set(groups) == {"Heating element", "Solar boost", "Controller"}
@@ -1504,6 +1510,30 @@ def test_hot_water_panel_explains_element_boost_and_controller_from_controller_a
     assert set(ctrl) == {
         "Why the heater is in this state"
     }  # polling and command counts live on their own card
+
+
+def test_hot_water_panel_does_not_show_stale_or_unexpected_units_as_live(home):
+    card = hot_status(home[0])
+    states = {
+        "sensor.hot_water_meter_power": {
+            "state": "3.068",
+            "attributes": {"unit_of_measurement": "kW"},
+        },
+        "sensor.home_hot_water_meter": {
+            "state": "1.254",
+            "age": 172800,
+            "attributes": {"unit_of_measurement": "kWh"},
+        },
+    }
+    element = _hot_water_group_rows(panel_json(card, states))["Heating element"]
+    assert element["Circuit meter reading"]["value"] == "3068 W"
+    assert element["Energy today"]["value"] is None
+    states["sensor.hot_water_meter_power"]["age"] = 901
+    element = _hot_water_group_rows(panel_json(card, states))["Heating element"]
+    assert element["Circuit meter reading"]["value"] is None
+    states["sensor.hot_water_meter_power"].update(state="invalid", age=0)
+    element = _hot_water_group_rows(panel_json(card, states))["Heating element"]
+    assert element["Circuit meter reading"]["value"] is None
 
 
 def test_hot_water_panel_groups_show_dashes_when_the_controller_is_silent(home):
