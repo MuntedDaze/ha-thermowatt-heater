@@ -1295,6 +1295,7 @@ DOORS_PANEL_TEMPLATE = (
 """
 )
 
+
 def doors_panel(ent, detailed=False, columns=12):
     template = (
         DOORS_PANEL_TEMPLATE.replace("@@BAD@@", BAD)
@@ -1451,6 +1452,7 @@ def lighting_view(ent):
     on_automation, off_automation = LIGHTING_AUTOMATIONS
     for automation in LIGHTING_AUTOMATIONS:
         ent.used[automation] = "lighting_schedule_package"
+
     def schedule_tile(automation, name, icon):
         known = [{"condition": "state", "entity": automation, "state": st} for st in ("on", "off")]
         return conditional(

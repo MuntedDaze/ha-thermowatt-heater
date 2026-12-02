@@ -1656,7 +1656,12 @@ def test_lights_page_is_just_the_lights_and_the_optional_schedule_tiles(home):
     data, _ = home
     page = view(data, "lights")
     text = json.dumps(page)
-    for removed in ("two hours before", "optional schedule file", "Light labels", "Edit automations"):
+    for removed in (
+        "two hours before",
+        "optional schedule file",
+        "Light labels",
+        "Edit automations",
+    ):
         assert removed not in text
     sections = page["sections"]
     assert len(sections) == 2
