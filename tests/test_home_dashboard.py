@@ -556,14 +556,17 @@ def test_hot_water_diagnostics_show_plain_english_not_internal_codes():
         "sensor.thermann_shadow_next_intended_action": "wait_for_off_peak",
         "sensor.thermann_shadow_next_heating_start": "2026-11-22T23:00:00+11:00",
         "sensor.thermann_shadow_solar_boost_status": "no_qualified_session",
-        "sensor.thermann_shadow_why_thermowatt_made_this_decision": "peak_no_grid_heating",
+        "sensor.thermann_shadow_decision_code": {
+            "state": "peak_no_grid_heating",
+            "attributes": {"why": "Peak tariff period. No grid heating."},
+        },
         "sensor.thermann_shadow_last_command_result": "confirmed",
         "sensor.thermann_shadow_cloud_requests_in_last_24_hours": "31",
     }
     text = render(card["content"], states, NOW)
     assert "_" not in text  # no internal identifiers
     assert "**Next action** Wait for off peak" in text and "**Next heating start** 23:00" in text
-    assert "**Why this decision** Peak no grid heating" in text
+    assert "**Why this decision** Peak tariff period. No grid heating." in text
     blank = render(card["content"], {}, NOW)
     assert "—" in blank and "none planned" in blank  # missing values are dashes, not guesses
 
@@ -735,18 +738,19 @@ def test_power_flow_uses_verified_measured_entities_and_native_fallback_has_no_c
 ):
     data, _ = home
     card = next(c for c in walk(data) if c.get("type") == "custom:thermowatt-power-flow-card")
-    assert card["solar_entity"] == "sensor.goodwe_inverter_pv_power"
-    assert card["house_entity"] == "sensor.goodwe_inverter_house_consumption"
-    assert card["grid_entity"] == "sensor.goodwe_inverter_meter_active_power"
-    assert card["grid_export_positive"] is True
+    assert card["solar_entity"] == "sensor.home_energy_solar_power"
+    assert card["house_entity"] == "sensor.home_energy_household_power"
+    assert card["grid_entity"] == "sensor.home_energy_grid_power"
+    assert card["grid_export_positive"] is False
+    assert card["source_entity"] == "sensor.home_energy_source"
     assert "custom:" not in json.dumps(native[0])
     assert "em_" not in json.dumps(data)
 
 
 # ------------------------------------------------------------------ energy package
-GRID = "sensor.goodwe_inverter_meter_active_power"
-PV = "sensor.goodwe_inverter_pv_power"
-HOUSE = "sensor.goodwe_inverter_house_consumption"
+GRID = "sensor.home_energy_grid_power"
+PV = "sensor.home_energy_solar_power"
+HOUSE = "sensor.home_energy_household_power"
 SOLAR_TODAY = "sensor.goodwe_inverter_today_s_pv_generation"
 IMPORT_TOTAL = "sensor.goodwe_inverter_meter_total_energy_import"
 EXPORT_TOTAL = "sensor.goodwe_inverter_meter_total_energy_export"
@@ -806,19 +810,20 @@ def value(unique, states, now=DAY_NOW, package=None):
 
 
 def test_kw_conversion_directions_and_three_decimals():
-    states = {PV: {"state": "4123"}, HOUSE: {"state": "1200"}, GRID: {"state": "2923"}}
+    # Shared Home Energy selector grid power is import-positive: -2923 W = exporting 2.923 kW.
+    states = {PV: {"state": "4123"}, HOUSE: {"state": "1200"}, GRID: {"state": "-2923"}}
     assert value("home_solar_power_kw", states) == (True, 4.123)
     assert value("home_house_power_kw", states) == (True, 1.2)
     assert value("home_grid_export_kw", states) == (True, 2.923)
     assert value("home_grid_import_kw", states) == (True, 0.0)
     assert value("home_grid_state", states) == (True, "Grid Export")
-    importing = {PV: {"state": "800"}, HOUSE: {"state": "3000"}, GRID: {"state": "-2200"}}
+    importing = {PV: {"state": "800"}, HOUSE: {"state": "3000"}, GRID: {"state": "2200"}}
     assert value("home_grid_import_kw", importing) == (True, 2.2)
     assert value("home_grid_state", importing) == (True, "Grid Import")
 
 
 def test_night_zero_and_idle_flows():
-    assert value("home_grid_state", {GRID: {"state": "-400"}}) == (True, "Grid Import")
+    assert value("home_grid_state", {GRID: {"state": "400"}}) == (True, "Grid Import")
     assert value("home_solar_power_kw", {PV: {"state": "0"}}) == (True, 0.0)
     assert value("home_grid_state", {GRID: {"state": "3"}}) == (True, "Grid Idle")
     assert value("home_grid_state", {GRID: {"state": "0"}}) == (True, "Grid Idle")
@@ -1979,3 +1984,77 @@ def test_the_generic_profile_without_health_inputs_still_renders(generic):
         "Thermowatt",
         "Tapo Smart Controller",
     ]
+
+
+def test_homeowner_dashboard_preserves_live_shared_selector_and_source_entity(home):
+    """C-1: Home and Energy power-flow cards must preserve the live shared selector + source_entity."""
+    data, _ = home
+    home_card = next(
+        c for c in walk(view(data, "home")) if c.get("type") == "custom:thermowatt-home-page"
+    )
+    energy_flow = next(
+        c
+        for c in walk(view(data, "energy"))
+        if c.get("type") == "custom:thermowatt-power-flow-card"
+    )
+    for cfg in (home_card["flow"], energy_flow):
+        assert cfg["solar_entity"] == "sensor.home_energy_solar_power"
+        assert cfg["house_entity"] == "sensor.home_energy_household_power"
+        assert cfg["grid_entity"] == "sensor.home_energy_grid_power"
+        assert cfg["grid_export_positive"] is False
+        assert cfg["source_entity"] == "sensor.home_energy_source"
+    assert (
+        home_card["hot_water"]["meter_quality"] == "sensor.thermann_shadow_hot_water_meter_quality"
+    )
+
+
+def test_system_page_surfaces_inverter_recovery_and_damped_hold_when_inverter_valid(home):
+    """H-6: primary_recovering is emitted while inverter_valid=true and must not be shadowed."""
+    normal_rec = system_model(
+        home,
+        **{
+            "sensor.home_energy_source": {
+                "state": "hk1000",
+                "attributes": {
+                    "reason": "primary_recovering",
+                    "inverter_valid": True,
+                    "hk1000_valid": True,
+                    "recovery_hold_remaining_s": 0,
+                },
+            }
+        },
+    )
+    inv_row = rows(normal_rec, "Energy measurement")["GoodWe inverter"]
+    assert "Recovering: waiting for three good reports" in inv_row["value"]
+    assert inv_row["tone"] == "info"
+
+    held_rec = system_model(
+        home,
+        **{
+            "sensor.home_energy_source": {
+                "state": "hk1000",
+                "attributes": {
+                    "reason": "primary_recovering",
+                    "inverter_valid": True,
+                    "hk1000_valid": True,
+                    "recovery_hold_remaining_s": 245,
+                },
+            }
+        },
+    )
+    inv_held = rows(held_rec, "Energy measurement")["GoodWe inverter"]
+    assert "Recovering: holding fallback (5 min left)" in inv_held["value"]
+    assert inv_held["tone"] == "info"
+
+
+def test_panel_cards_never_emit_bogus_numeric_model_and_native_fallback_uses_valid_decision_entity(
+    home, native
+):
+    """M-7 & H-8: no panel_card emits model: 12; native fallback never references removed why entity."""
+    data, _ = home
+    for card in walk(data):
+        if card.get("type") == PANEL:
+            assert not isinstance(card.get("model"), int), card
+    native_text = json.dumps(native[0])
+    assert "sensor.thermann_shadow_why_thermowatt_made_this_decision" not in native_text
+    assert "sensor.thermann_shadow_decision_code" in native_text

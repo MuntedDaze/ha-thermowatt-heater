@@ -1,5 +1,34 @@
 # Changelog
 
+## Controller 0.18.5 (app 1.5.1 unchanged)
+
+- **Shared energy selector & dashboard parity:** Preserve the shared
+  `sensor.home_energy_*` measurement entities (`grid_export_positive: false`)
+  and `source_entity` indicator (`Inverter` / `HK1000` / `No source`) on both
+  Home and Energy power-flow cards. Guard `sensor.home_self_consumption_today`
+  availability against non-numeric daily solar readings.
+- **Dedicated circuit-meter commissioning readiness:** Debounce short
+  element switching transients (`power_ambiguous` for up to 15 s when a prior
+  valid reading existed) without ever granting CT credit or silent CT-free
+  fallback on genuine faults; allow steady-state CT-to-grid pairing within
+  the grid freshness window when the element state has not changed since the
+  grid reading; preserve seamless 62 °C → 70 °C CT qualification while in
+  shadow/disabled or confirming states.
+- **Controller reason explanations:** Cover every emitted decision, controller,
+  boost, grid-sanity, and operational reason code with accurate plain-English
+  explanations (`owner_override` vs `12hr_override`, `not_qualified`,
+  `heater_meter_switching_transition`, `confirming_*`, `cloud_health_*`).
+- **Dashboard & Device Energy fixes:** Show neutral `0 W (unqualified)` instead
+  of false `Meter unavailable` for healthy uncommissioned circuit meters; show
+  damped primary-recovery hold remaining on the System view; fix mobile
+  container-query collapse and missing `≈$` prefix on Device Energy KPIs; guard
+  non-numeric states and repeated `setConfig()` calls; fix fallback dashboard
+  diagnostics attribute lookup and remove stray `model` panel key.
+- **Analysis tools:** Uncouple solar-boost policy study withdrawal timing from
+  doubtful-forecast persistence; support short-history EMHASS shadow
+  evaluation (`--history 1`) with multi-entity CSV guards. App version remains
+  1.5.1 with no bridge changes.
+
 ## Controller 0.18.4 (app 1.5.1)
 
 - Alert on persistent heater-observation failures, actionable locks and

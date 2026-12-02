@@ -1,10 +1,10 @@
 """Measured surplus and the solar boost (owner decision D-08, 2 December 2026).
 
-Recorded 1 December 2026, 12:35-13:47: a sustained 3.8-4.6 kW measured export was
-rejected as ``boost_value_below_switching_margin`` because the EMHASS forecast
-priced the later part of the boost as grid heat. ``forecast_doubt`` selects what a
-doubting forecast does: "veto" (default, established) or "persist" (opt-in, pending
-owner approval): the measured surplus must then be sustained for 30 minutes.
+Recorded 1 December 2026, 12:35, 12:46 and 13:47: three 10-15 min measured export episodes
+(3.8-4.6 kW) were rejected as ``boost_value_below_switching_margin`` because the EMHASS forecast
+priced the later part of the boost as grid heat. ``forecast_doubt`` selects what a doubting
+forecast does: "veto" (default, established) or "persist" (opt-in, pending owner approval): the
+measured surplus must then be sustained continuously for ``qualify_doubtful`` (30 minutes default).
 Safeguards are identical in both modes and re-asserted here: sustained measured
 surplus, withdrawal on sustained import, a real economic margin, finishing before
 peak, and ``available = heater power - signed grid power`` (heater power is never

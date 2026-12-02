@@ -30,14 +30,18 @@ sys.path.insert(0, str(ROOT / "tests"))
 from test_shadow_model import m  # noqa: E402
 from test_simple_policy import MIN, TARIFFS, fc, sp  # noqa: E402
 
-# Recorded decisions, 1 December 2026, Hobart/AEDT. Export was continuous from about 12:25
-# according to the event log, so sustained minutes are the time since then (assumption).
+# Recorded decisions, 1 December 2026, Hobart/AEDT, from the Thermann controller diagnostic event
+# log. Export broke between episodes (12:35:55 -0.0 kW; 12:48:20 -2.991 kW; 13:30:03 unqualified;
+# 13:52:30 -2.317 kW; 14:30:03 -2.025 kW), so actual continuous >=3.3 kW durations before each
+# recorded decision were ~10-15 min (not 21-60 min). The final row is an explicit hypothetical
+# continuous-sun scenario to show when persist 30 min does start.
 # (label, local time, bottom probe C, measured grid import kW, minutes sustained, recorded reason)
 RECORDED = [
-    ("12:35", "12:35", 58.0, -4.252, 10, "boost_value_below_switching_margin"),
-    ("12:46", "12:46", 58.0, -3.830, 21, "boost_value_below_switching_margin"),
-    ("13:47", "13:47", 56.0, -4.609, 60, "boost_value_below_switching_margin"),
-    ("14:59", "14:59", 54.0, -3.696, 60, "boost_cannot_finish_before_peak"),
+    ("12:35 (recorded)", "12:35", 58.0, -4.252, 10, "boost_value_below_switching_margin"),
+    ("12:46 (recorded)", "12:46", 58.0, -3.830, 10, "boost_value_below_switching_margin"),
+    ("13:47 (recorded)", "13:47", 56.0, -4.609, 15, "boost_value_below_switching_margin"),
+    ("14:59 (recorded)", "14:59", 54.0, -3.696, 25, "boost_cannot_finish_before_peak"),
+    ("13:47 (hypothetical 30 min)", "13:47", 56.0, -4.609, 30, "hypothetical_steady_sun"),
 ]
 
 POLICIES = {
@@ -75,7 +79,7 @@ def decide(settings, hhmm, reading, grid_kw, minutes, forecast_kw):
         now - 5 * MIN,
         heater_meter_valid=True,
         forecast=forecast,
-        measured_element_kw=0.0,
+        measured_element_kw=None,
     )
     d = policy.decide(snapshot)
     return "BOOST" if d.state == sp.STORAGE else d.plan.get("boost_reason")

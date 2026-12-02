@@ -180,8 +180,8 @@ template:
     state: '{% set s = states(''sensor.goodwe_inverter_today_s_pv_generation'') | float(none) %}{%
       set x = states(''sensor.home_grid_export_meter'') | float(none) %}{{ ((((s - x) / s * 100)
       | round(0)) if s > 0 else none) if s is not none and x is not none else none }}'
-    availability: '{{ is_state(''sensor.home_energy_status'', ''ready'') and states(''sensor.goodwe_inverter_today_s_pv_generation'')
-      | float >= 1.0 }}'
+    availability: '{{ is_state(''sensor.home_energy_status'', ''ready'') and is_number(states(''sensor.goodwe_inverter_today_s_pv_generation''))
+      and states(''sensor.goodwe_inverter_today_s_pv_generation'') | float >= 1.0 }}'
     unit_of_measurement: '%'
     state_class: measurement
     icon: mdi:percent-circle

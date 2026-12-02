@@ -19,9 +19,9 @@ NOW = datetime(2026, 11, 16, 6, 0, tzinfo=timezone.utc)
 MIDNIGHT = NOW.replace(hour=0, minute=0, second=0, microsecond=0)
 
 INPUTS = [
-    "sensor.goodwe_inverter_pv_power",
-    "sensor.goodwe_inverter_house_consumption",
-    "sensor.goodwe_inverter_meter_active_power",
+    "sensor.home_energy_solar_power",
+    "sensor.home_energy_household_power",
+    "sensor.home_energy_grid_power",
     "sensor.goodwe_inverter_today_s_pv_generation",
     "sensor.goodwe_inverter_meter_total_energy_import",
     "sensor.goodwe_inverter_meter_total_energy_export",
@@ -35,17 +35,21 @@ def healthy(generation=20.0):
     kwh = {"unit_of_measurement": "kWh", "state_class": "total_increasing"}
     meter = {**kwh, "last_valid_state": "1.0", "last_reset": MIDNIGHT.isoformat()}
     return {
-        "sensor.goodwe_inverter_pv_power": {
+        "sensor.home_energy_solar_power": {
             "state": "4000",
             "attributes": {"unit_of_measurement": "W"},
+            "age": 5,
         },
-        "sensor.goodwe_inverter_house_consumption": {
+        "sensor.home_energy_household_power": {
             "state": "3800",
             "attributes": {"unit_of_measurement": "W"},
+            "age": 5,
         },
-        "sensor.goodwe_inverter_meter_active_power": {
-            "state": "583",
+        # Shared Home Energy selector grid power is import-positive: -583 W = exporting 0.583 kW.
+        "sensor.home_energy_grid_power": {
+            "state": "-583",
             "attributes": {"unit_of_measurement": "W"},
+            "age": 5,
         },
         "sensor.goodwe_inverter_today_s_pv_generation": {
             "state": str(generation),
@@ -65,7 +69,7 @@ def healthy(generation=20.0):
         "sensor.home_grid_import_meter": {"state": "5.0", "attributes": meter},
         "sensor.home_grid_export_meter": {"state": "3.0", "attributes": meter},
         "sensor.home_consumption_meter": {"state": "9.0", "attributes": meter},
-        "sensor.goodwe_inverter_house_consumption_age": {"state": "1"},
+        "sensor.home_energy_status": {"state": "ready"},
     }
 
 
@@ -152,11 +156,11 @@ def test_zero_generation_at_night_does_not_divide_by_zero_and_is_not_a_percentag
 
 def test_a_genuine_zero_is_preserved():
     states = healthy()
-    states["sensor.goodwe_inverter_pv_power"] = {
+    states["sensor.home_energy_solar_power"] = {
         "state": "0",
         "attributes": {"unit_of_measurement": "W"},
     }
-    states["sensor.goodwe_inverter_meter_active_power"] = {
+    states["sensor.home_energy_grid_power"] = {
         "state": "0",
         "attributes": {"unit_of_measurement": "W"},
     }
@@ -168,8 +172,19 @@ def test_a_genuine_zero_is_preserved():
 
 def test_grid_state_is_unknown_not_idle_when_the_meter_is_unavailable():
     states = healthy()
-    states["sensor.goodwe_inverter_meter_active_power"] = {"state": "unavailable", "attributes": {}}
+    states["sensor.home_energy_grid_power"] = {"state": "unavailable", "attributes": {}}
     assert evaluate(sensors()["home_grid_state"], states)[1] is None
+
+
+def test_self_consumption_availability_never_raises_when_pv_goes_unavailable_while_status_ready():
+    # H-4: during HA state-change ordering, today_s_pv_generation can flip unavailable while
+    # sensor.home_energy_status is still 'ready'. availability must evaluate cleanly to False.
+    states = healthy()
+    assert states["sensor.home_energy_status"]["state"] == "ready"
+    for bad in ("unavailable", "unknown", "none", ""):
+        s = {**states, "sensor.goodwe_inverter_today_s_pv_generation": {"state": bad}}
+        available, value = evaluate(sensors()["home_self_consumption_today"], s)
+        assert available is False and value is None
 
 
 def test_the_previous_unguarded_templates_did_raise():

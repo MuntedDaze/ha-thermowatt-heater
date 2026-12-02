@@ -545,6 +545,10 @@ class Executor:
         runtime.ct_free_solar_start_ready = (
             ct_free_valid and site_quality == "consistent_measured_site_power"
         )
+        switching_transient = bool(
+            getattr(runtime, "circuit_switching_transient", False)
+            and not runtime.solar_input_loss_pending
+        )
         if grid is not None:
             # Physical budget always uses measured watts. Optional upgrades from
             # baseline still require raw export: existing baseline heat is not a
@@ -557,24 +561,35 @@ class Executor:
             at = runtime.grid_observed_at
             if runtime.power_budget is not None:
                 at = min(at, runtime.circuit.observed_at)
-            if at is not None and (
-                not runtime.shared_energy
-                or (
-                    (runtime.power_budget is not None or ct_free_valid)
-                    and (
-                        runtime.shared_grid_voted_at is None
-                        or runtime.grid_observed_at > runtime.shared_grid_voted_at
+            if (
+                at is not None
+                and not switching_transient
+                and (
+                    not runtime.shared_energy
+                    or (
+                        (runtime.power_budget is not None or ct_free_valid)
+                        and (
+                            runtime.shared_grid_voted_at is None
+                            or runtime.grid_observed_at > runtime.shared_grid_voted_at
+                        )
                     )
                 )
             ):
                 self.policy.add_meter(at, grid, heater_kw=watts / 1000)
                 if runtime.shared_energy:
                     runtime.shared_grid_voted_at = runtime.grid_observed_at
+            elif switching_transient and not runtime._optional_active():
+                self.policy.note_missing()
         elif missing_gap:
             self.policy.note_missing()  # unmeasured: pauses qualification, never votes
         else:
             self.policy.samples.clear()  # a loss breaks qualification continuity
-        if runtime.power_budget is None and not ct_free_valid and not missing_gap:
+        if (
+            runtime.power_budget is None
+            and not ct_free_valid
+            and not missing_gap
+            and not switching_transient
+        ):
             self.policy.samples.clear()
         pv = runtime._kw("pv", now)
         pv_reading = runtime._reading("pv")
@@ -593,7 +608,10 @@ class Executor:
             required_export_kw=max(0, -grid) if grid is not None else None,
             forecast=tuple(forecast),
             last_command_at=last,
-            heater_meter_valid=runtime.power_budget is not None
+            heater_meter_valid=(
+                runtime.power_budget is not None
+                or (switching_transient and runtime._optional_active())
+            )
             and not runtime.solar_input_loss_pending,
             ct_free_solar_valid=ct_free_valid and not runtime.solar_input_loss_pending,
             optional_measurement_lost=runtime.solar_input_loss_pending,
@@ -601,6 +619,8 @@ class Executor:
             # report has no value, CT or CT-free, whatever earlier votes say.
             optional_start_quality="grid_measurement_missing"
             if missing_gap
+            else "heater_meter_switching_transition"
+            if switching_transient
             else site_quality
             if ct_free_valid and not runtime.ct_free_solar_start_ready
             else None,

@@ -362,7 +362,7 @@ def test_fault_sensor_attributes_and_report_distinguish_active_vs_acknowledged_f
     assert fault_sensor.extra_state_attributes["last_acknowledged_at"] is not None
 
     diag = report.build(rig.runtime, rig.now(), "2026.11.1")
-    assert diag["versions"]["controller"] == "0.18.4"
+    assert diag["versions"]["controller"] == "0.18.5"
     assert diag["controller"]["fault"] == "none"
     assert diag["controller"]["last_acknowledged_fault"] == "command_not_applied"
     assert (

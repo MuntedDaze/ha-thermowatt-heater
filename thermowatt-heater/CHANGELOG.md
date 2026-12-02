@@ -1,5 +1,14 @@
 # Changelog
 
+## Controller 0.18.5 (app 1.5.1 unchanged)
+
+- Preserve shared `sensor.home_energy_*` selector entities and `source_entity`
+  display in the generated dashboard, fix `sensor.home_self_consumption_today`
+  availability, add circuit-meter switching-transient debounce and steady-state
+  fallback pairing without weakening fail-closed safety, fix controller reason
+  explanations and dashboard/Device Energy rendering issues. App code and
+  version (1.5.1) are unchanged. See `shadow_controller/CHANGELOG.md`.
+
 ## Controller 0.18.4 (app 1.5.1)
 
 - Alert on persistent heater-observation failures, actionable locks and

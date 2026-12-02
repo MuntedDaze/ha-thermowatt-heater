@@ -90,3 +90,29 @@ def test_csv_reader_treats_unavailable_as_a_gap(tmp_path):
     )
     rows = ev.read_series(f)
     assert rows[0][1] == 100.0 and rows[1][1] is None
+
+
+def test_history_1_naive_walk_forward_works_without_exiting(tmp_path):
+    # H-13: --history 1 mirrors EMHASS load_forecast_method: naive and must score day-over-day.
+    def hot_water(t):
+        day = (t - START).days
+        return 3000.0 if (9 + (day * 3) % 6) <= t.hour < (11 + (day * 3) % 6) else 0.0
+
+    h = ev.slot_means(series(lambda t: 500.0 + hot_water(t), 5))
+    ex = ev.subtract(h, ev.slot_means(series(hot_water, 5)))
+    base, without = ev.compare(h, ex, history_days=1)
+    assert base is not None and without is not None
+    assert base["slots"] > 0 and without["mae_w"] < base["mae_w"]
+
+
+def test_multi_entity_csv_requires_or_uses_entity_filter(tmp_path):
+    f = tmp_path / "multi.csv"
+    f.write_text(
+        "entity_id,state,last_changed\n"
+        "sensor.a,100,2026-12-02T00:00:00+00:00\n"
+        "sensor.b,900,2026-12-02T00:05:00+00:00\n"
+    )
+    with pytest.raises(ValueError, match="multiple entities"):
+        ev.read_series(f)
+    rows = ev.read_series(f, entity_id="sensor.a")
+    assert len(rows) == 1 and rows[0][1] == 100.0

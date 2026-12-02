@@ -29,6 +29,7 @@ views:
       boost: sensor.thermann_shadow_solar_boost_status
       boost_reason: sensor.thermann_shadow_solar_boost_reason
       element_state: sensor.thermann_shadow_hot_water_measured_element_state
+      meter_quality: sensor.thermann_shadow_hot_water_meter_quality
       boost_enabled: switch.thermann_shadow_enable_optional_solar_boost
       next_action: sensor.thermann_shadow_next_intended_action
       last_poll: sensor.home_last_successful_poll
@@ -109,7 +110,6 @@ views:
         \ 'idle'}),\n  'stats': figures if s == 'ready' else [],\n  'columns': 3,\n  'groups': []\
         \ if s == 'ready' else [{'title': 'Daily meters (partial on the day installed)', 'rows':\
         \ meters}],\n  'lines': [lines[s]] if s in lines else []\n} | tojson }}\n"
-      model: 12
     - type: history-graph
       title: Power, last 24 hours
       hours_to_show: 24
@@ -183,7 +183,6 @@ views:
         \ else none, 'unit': '°C',\n           'caption': (('Updated ' ~ (age | int(0)) ~ ' min ago')\
         \ if age not in bad else 'Age unknown') ~ ' · last poll ' ~ (hhmm(last) if last not in bad\
         \ else '—')},\n  'stats': stats,\n  'groups': groups,\n  'columns': 2\n} | tojson }}\n"
-      model: 12
     - type: heading
       heading: Everyday controls
       heading_style: subtitle
@@ -581,7 +580,6 @@ views:
         \ else none},\n    {'label': 'Last command', 'value': nice(last) if last not in bad else\
         \ none},\n    {'label': 'Cloud requests in 24 h', 'value': reqs if reqs not in bad else none}\n\
         \  ]\n} | tojson }}\n"
-      model: 12
     - type: heading
       heading: Advanced
       heading_style: subtitle
@@ -762,7 +760,6 @@ views:
         \    {'label': 'Temperature', 'value': ('%.1f' | format(t | float(0))) if t not in bad else\
         \ none, 'unit': '°C'}\n  ],\n  'groups': [{'title': 'Monitoring', 'rows': rows}] if true\
         \ else []\n} | tojson }}\n"
-      model: 12
     - type: heading
       heading: Controls
       heading_style: subtitle
@@ -1106,7 +1103,6 @@ views:
         \ 'Temperature', 'value': ('%.1f' | format(t | float(0))) if t not in bad else none, 'unit':\
         \ '°C'}\n  ],\n  'groups': [{'title': 'Monitoring', 'rows': rows}] if true else []\n} | tojson\
         \ }}\n"
-      model: 12
     - type: heading
       heading: Controls
       heading_style: subtitle
@@ -1538,7 +1534,6 @@ views:
         \ door', 'value': 'Open' if fo == 'on' else ('Closed' if fo == 'off' else 'Unknown'),\n \
         \    'tone': 'warn' if fo == 'on' else ('ok' if fo == 'off' else 'idle'), 'detail': tail(fs)\
         \ or none}\n  ],\n  'columns': 2,\n  'lines': []\n} | tojson }}\n"
-      model: 12
 - title: System
   path: system
   type: sections
@@ -1607,7 +1602,6 @@ views:
         \ 'on') else ('ok' if is_state('binary_sensor.tapo_smart_controller_simulation_mode_active',\
         \ 'off') else 'idle')},\n      {'label': 'Tariff read by the controller', 'value': tariff.get(t,\
         \ nice(t)) if t not in bad else 'Unknown'}\n    ]}\n  ] + health_groups\n} | tojson }}\n"
-      model: 12
     - type: conditional
       conditions:
       - condition: state

@@ -721,10 +721,10 @@ class SimplePolicy:
                 saving, cost = f_saving, f_cost
             else:
                 # "persist": the forecast doubts the sun will last but no longer vetoes a boost
-                # the MEASURED surplus pays for (1 Dec 2026: 3.8-4.6 kW export for over an hour
-                # was rejected on forecast value alone). The measured surplus must instead prove
-                # itself for ``qualify_doubtful``. A fading sun still ends the boost through the
-                # measured-import withdrawal, cooldown and command spacing.
+                # the MEASURED surplus pays for (1 Dec 2026: 3.8-4.6 kW export episodes were
+                # rejected on forecast value alone). The measured surplus must instead prove
+                # itself continuously for ``qualify_doubtful``. A fading sun still ends the boost
+                # through the measured-import withdrawal, cooldown and command spacing.
                 doubted = True
                 info["boost_forecast_saving_aud"] = round(f_saving, 4)
         info.update(

@@ -249,3 +249,54 @@ test("without a mapped meter the card keeps its established Heater fact", () => 
   assert.equal(m.energyToday, null);
   assert.equal(m.boostShort, null);
 });
+
+test("H-5: healthy uncommissioned Shelly shows neutral unqualified power, not Meter unavailable", () => {
+  const cfg = { ...HWM, meter_quality: "sensor.qual" };
+  const uncomm = mod.hotWaterModel(
+    { states: hwStates({ "sensor.el": st("unknown"), "sensor.qual": st("missing"), "sensor.elp": st("0.0"), "sensor.today": st("0.0") }) },
+    cfg
+  );
+  assert.deepEqual(uncomm.element, { text: "0 W (unqualified)", tone: "idle" });
+  const uncommDead = mod.hotWaterModel(
+    { states: hwStates({ "sensor.el": st("unknown"), "sensor.qual": st("missing"), "sensor.elp": st("unavailable") }) },
+    cfg
+  );
+  assert.deepEqual(uncommDead.element, { text: "Meter unavailable", tone: "warn" });
+});
+
+test("C-1: power-flow card renders active source label from source_entity during inverter and HK1000 fallback", () => {
+  const Flow = globalThis.customElements.get("thermowatt-power-flow-card");
+  assert.ok(Flow);
+  const el = new Flow();
+  el.setConfig({
+    solar_entity: "sensor.s",
+    house_entity: "sensor.h",
+    grid_entity: "sensor.g",
+    grid_export_positive: false,
+    source_entity: "sensor.src",
+    name: "Energy now",
+  });
+  const baseStates = {
+    "sensor.s": st("2000", { unit_of_measurement: "W" }),
+    "sensor.h": st("1000", { unit_of_measurement: "W" }),
+    "sensor.g": st("-1000", { unit_of_measurement: "W" }),
+  };
+  el.hass = { states: { ...baseStates, "sensor.src": st("inverter") } };
+  assert.ok(el._root.innerHTML.includes("Energy now · Inverter"));
+  el.hass = { states: { ...baseStates, "sensor.src": st("hk1000") } };
+  assert.ok(el._root.innerHTML.includes("Energy now · HK1000"));
+  el.hass = { states: { ...baseStates, "sensor.src": st("no_data") } };
+  assert.ok(el._root.innerHTML.includes("Energy now · No source"));
+});
+
+test("H-7 & M-7: DeviceEnergyPage survives repeated setConfig and stretches stack on mobile", () => {
+  const Page = globalThis.customElements.get("thermowatt-device-energy-page");
+  assert.ok(Page);
+  const el = new Page();
+  const cfg = { rates: [{ effective_from: null, offpeak: 0.1419, peak: 0.1907 }], platforms: "auto" };
+  el.setConfig(cfg);
+  el._build();
+  assert.ok(el.shadowRoot.innerHTML.includes(".stack{display:flex;align-items:stretch}"));
+  el.setConfig(cfg);
+  assert.doesNotThrow(() => el._build());
+});

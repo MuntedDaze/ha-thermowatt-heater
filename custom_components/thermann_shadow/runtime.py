@@ -114,6 +114,12 @@ class ShadowRuntime:
         self.solar_input_loss_pending = False
         self._energy_source = None
         self.shared_grid_voted_at = None
+        self._circuit_steady_state = None
+        self._circuit_steady_since = None
+        self._circuit_switched_at = None
+        self._circuit_had_valid = False
+        self._ambiguous_since = None
+        self.circuit_switching_transient = False
 
     def set_native_reference(self, options):
         self.native_options = {**DEFAULT_OPTIONS, **options}
@@ -156,6 +162,7 @@ class ShadowRuntime:
             self.boot = dt_util.utcnow()
             self._energy_source = None
             self.shared_grid_voted_at = None
+            self._reset_circuit_tracking()
         self.sources, self.settings, self.tariffs = sources, settings, tariffs
         self.history.configure(settings.tank_litres, settings.element_kw)
         self.set_native_reference(options)
@@ -335,6 +342,11 @@ class ShadowRuntime:
                 self.settings.grid_max_age_seconds,
                 nominal_kw=self.settings.element_kw,
             )
+            transient = self._track_circuit(circuit, now)
+            if transient:
+                if not self._optional_active():
+                    self.executor.policy.note_missing()
+                return
             if not circuit.valid:
                 self._solar_input_loss()
             else:
@@ -344,9 +356,16 @@ class ShadowRuntime:
                         raise ValueError("unverified_grid")
                     _fresh(grid, now, self.boot, self.settings.grid_max_age_seconds)
                     signed = _power(grid) * (1 if self.settings.import_positive else -1)
-                    if abs((circuit.observed_at - grid.observed_at).total_seconds()) > 60:
+                    if not self._circuit_paired_with_grid(circuit, grid.observed_at):
+                        if (
+                            self._circuit_switched_at is not None
+                            and grid.observed_at < self._circuit_switched_at
+                        ):
+                            if not self._optional_active():
+                                self.executor.policy.note_missing()
+                            return
                         raise ValueError("unpaired_meter")
-                    storage = self.executor.controller.heater in {"normal_storage", "storage"}
+                    storage = self._effective_heater_state() in {"normal_storage", "storage"}
                     measured = circuit.watts / 1000 if storage and circuit.state == "on" else 0
                     if measured - signed < self.executor.policy.s.peak_start_kw:
                         reset = max(circuit.observed_at, grid.observed_at)
@@ -373,7 +392,7 @@ class ShadowRuntime:
             if self.sources.get("heater_power"):
                 # Only decide() may grant positive CT votes, using its current
                 # paired evidence at min(grid_time, circuit_time). A queued
-                # newer0W CT observation must be able to defeat an older ON.
+                # newer 0 W CT observation must be able to defeat an older ON.
                 circuit = circuit_power(
                     self._reading("heater_power"),
                     self.sources.get("heater_power"),
@@ -383,10 +402,14 @@ class ShadowRuntime:
                     self.settings.grid_max_age_seconds,
                     nominal_kw=self.settings.element_kw,
                 )
-                if not circuit.valid or abs((circuit.observed_at - at).total_seconds()) > 60:
+                if self._track_circuit(circuit, now):
+                    if not self._optional_active():
+                        policy.note_missing()
+                    return
+                if not circuit.valid or not self._circuit_paired_with_grid(circuit, at):
                     self._solar_input_loss()
                     return
-                storage = self.executor.controller.heater in {"normal_storage", "storage"}
+                storage = self._effective_heater_state() in {"normal_storage", "storage"}
                 measured = circuit.watts / 1000 if storage and circuit.state == "on" else 0
                 if measured - signed < policy.s.peak_start_kw:
                     policy.surplus_reset_at = max(policy.surplus_reset_at or at, at)
@@ -406,6 +429,82 @@ class ShadowRuntime:
                     self._solar_input_loss()
                     return
                 policy.add_meter(at, signed, heater_kw=0)
+
+    def _reset_circuit_tracking(self):
+        self._circuit_steady_state = None
+        self._circuit_steady_since = None
+        self._circuit_switched_at = None
+        self._circuit_had_valid = False
+        self._ambiguous_since = None
+        self.circuit_switching_transient = False
+
+    def _track_circuit(self, circuit: CircuitPower, now) -> bool:
+        """Update Shelly steady-state tracking; return True only during a brief switching transient."""
+        if circuit.valid:
+            self._ambiguous_since = None
+            self.circuit_switching_transient = False
+            self._circuit_had_valid = True
+            prev = self._circuit_steady_state
+            if prev == circuit.state and self._circuit_steady_since is not None:
+                pass
+            else:
+                if prev in ("on", "off") and circuit.state != prev:
+                    self._circuit_switched_at = circuit.observed_at
+                self._circuit_steady_state = circuit.state
+                self._circuit_steady_since = circuit.observed_at
+            return False
+        if circuit.quality == "power_ambiguous" and self._circuit_had_valid:
+            self._circuit_steady_state = None
+            self._circuit_steady_since = None
+            since = self._ambiguous_since or circuit.observed_at or now
+            self._ambiguous_since = since
+            transient = 0 <= (now - since).total_seconds() <= 15
+            self.circuit_switching_transient = transient
+            return transient
+        self._reset_circuit_tracking()
+        return False
+
+    def _circuit_paired_with_grid(self, circuit: CircuitPower, grid_observed_at) -> bool:
+        """True when a fresh valid CT report aligns with a fresh grid observation.
+
+        Within 60 s, pair directly unless the element just switched ON after grid_observed_at.
+        Beyond 60 s (e.g. HK1000's ~60 s cadence within grid_max_age_seconds), pair only when
+        Shelly has been continuously steady in the same verified state since at or before
+        grid_observed_at (never extending freshness limits).
+        """
+        if not circuit.valid or circuit.observed_at is None or grid_observed_at is None:
+            return False
+        if (
+            self._circuit_switched_at is not None
+            and grid_observed_at < self._circuit_switched_at
+            and circuit.state == "on"
+        ):
+            return False
+        skew = abs((circuit.observed_at - grid_observed_at).total_seconds())
+        if skew <= 60:
+            return True
+        return bool(
+            circuit.observed_at >= grid_observed_at
+            and self._circuit_steady_since is not None
+            and self._circuit_steady_since <= grid_observed_at
+        )
+
+    def _effective_heater_state(self):
+        """Effective heater state matching Executor.decide() (including shadow mode and CONFIRMING)."""
+        from .controller import CONFIRMING, heater_state
+
+        controller = self.executor.controller
+        if controller.enabled:
+            intent = controller.intent if controller.state == CONFIRMING else None
+            return intent["target"] if intent else controller.heater
+        mode_state = self.hass.states.get(self.sources.get("mode", ""))
+        mode = mode_state.state if mode_state else None
+        reading = self._reading("heater", "temperature")
+        try:
+            target = number(reading.value) if reading else None
+        except (TypeError, ValueError, OverflowError):
+            target = None
+        return heater_state(mode, target)
 
     def _solar_input_loss(self):
         """Retain a transient loss until the sole controller records/resolves it."""
@@ -527,15 +626,16 @@ class ShadowRuntime:
         )
         if self.sources.get("heater_energy") == "sensor.em_hot_water_energy":
             self.circuit_energy_kwh = None
-        if self.sources.get("heater_power") and not self.circuit.valid:
+        self._track_circuit(self.circuit, now)
+        if (
+            self.sources.get("heater_power")
+            and not self.circuit.valid
+            and not self.circuit_switching_transient
+        ):
             self.warnings.append(
                 "heater_meter_invalid_optional_heat_blocked_check_raw_report_cadence"
             )
-        paired = (
-            self.circuit.valid
-            and self.grid_observed_at is not None
-            and abs((self.circuit.observed_at - self.grid_observed_at).total_seconds()) <= 60
-        )
+        paired = self._circuit_paired_with_grid(self.circuit, self.grid_observed_at)
         self.power_budget = (
             power_balance(self.grid_import_kw, self.circuit.watts / 1000) if paired else None
         )

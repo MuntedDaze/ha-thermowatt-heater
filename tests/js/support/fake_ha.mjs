@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 globalThis.window = globalThis;
 class FakeElement {
   attachShadow() {
+    if (this.shadowRoot) throw new Error("Shadow root cannot be created on a host which already hosts a shadow tree.");
     const stubs = {};
     this.sr = {
       innerHTML: "",
@@ -17,6 +18,7 @@ class FakeElement {
         return stubs[selector];
       },
     };
+    this.shadowRoot = this.sr;
     return this.sr;
   }
 }

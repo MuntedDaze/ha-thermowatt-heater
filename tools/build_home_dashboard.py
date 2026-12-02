@@ -279,12 +279,18 @@ def power_flow_card(ent, custom):
     if custom:
         ids = package_ids()
         ent.used[ids["used_today"]] = ent.used[ids["status"]] = "home_energy_package"
+        source = (
+            ent.energy("source_entity")
+            if "source_entity" in (ent.mapping.get("energy") or {})
+            else ""
+        )
         return {
             "type": "custom:thermowatt-power-flow-card",
             "solar_entity": ent.energy("solar_power"),
             "house_entity": ent.energy("house_power"),
             "grid_entity": ent.energy("grid_power"),
             "grid_export_positive": bool(ent.mapping["energy"]["grid_export_positive"]),
+            **({"source_entity": source} if source else {}),
             "today": {
                 "solar": ent.energy("solar_today_energy"),
                 "import": ent.energy("grid_import_total"),
@@ -950,14 +956,14 @@ DIAGNOSTICS_TEMPLATE = """{% set bad = @@BAD@@ %}
 {% set nxt = states('@@NEXT@@') %}
 {% set start = states('@@START@@') %}
 {% set boost = states('@@BOOST@@') %}
-{% set why = states('@@WHY@@') %}
+{% set why = state_attr('@@WHY@@', 'why') %}
 {% set last = states('@@LAST@@') %}
 {% set reqs = states('@@REQS@@') %}
 - **Plan** {{ plan if plan not in bad else '—' }}
 - **Next action** {{ nice(nxt) if nxt not in bad else '—' }}
 - **Next heating start** {{ hhmm(start) if start not in bad else 'none planned' }}
 - **Solar boost** {{ nice(boost) if boost not in bad else '—' }}
-- **Why this decision** {{ nice(why) if why not in bad else '—' }}
+- **Why this decision** {{ why if (why is not none and why not in bad) else '—' }}
 - **Last command** {{ nice(last) if last not in bad else '—' }}
 - **Cloud requests in 24 h** {{ reqs if reqs not in bad else '—' }}
 """
@@ -970,7 +976,7 @@ def diagnostics_summary(ent, columns=12):
         .replace("@@NEXT@@", ent.thermowatt("sensor", "Next intended action"))
         .replace("@@START@@", ent.thermowatt("sensor", "Next heating start"))
         .replace("@@BOOST@@", ent.thermowatt("sensor", "Solar boost status"))
-        .replace("@@WHY@@", ent.thermowatt("sensor", "Why Thermowatt made this decision"))
+        .replace("@@WHY@@", ent.thermowatt("sensor", "Decision code"))
         .replace("@@LAST@@", ent.thermowatt("sensor", "Last command result"))
         .replace("@@REQS@@", ent.thermowatt("sensor", "Cloud requests in last 24 hours"))
     )
@@ -1110,7 +1116,7 @@ def hot_water_panel(ent, columns=12):
             " if el_kwh not in bad else none},\n"
         )
     template = template.replace("@@METER_SETS@@\n", sets).replace("@@METER_ROWS@@", rows)
-    return panel_card(template, columns)
+    return panel_card(template, columns=columns)
 
 
 DIAGNOSTICS_PANEL_TEMPLATE = (
@@ -1151,7 +1157,7 @@ def diagnostics_panel(ent, columns=12):
         .replace("@@LAST@@", ent.thermowatt("sensor", "Last command result"))
         .replace("@@REQS@@", ent.thermowatt("sensor", "Cloud requests in last 24 hours"))
     )
-    return panel_card(template, columns)
+    return panel_card(template, columns=columns)
 
 
 SYSTEM_PANEL_TEMPLATE = (
@@ -1208,6 +1214,7 @@ SYSTEM_HEALTH_ENERGY = """\
 {% set src_reason = state_attr('@@SRC@@', 'reason') %}
 {% set inv_ok = state_attr('@@SRC@@', 'inverter_valid') %}
 {% set hk_ok = state_attr('@@SRC@@', 'hk1000_valid') %}
+{% set hold_s = state_attr('@@SRC@@', 'recovery_hold_remaining_s') | float(0) %}
 {% set night = is_state('sun.sun', 'below_horizon') %}
 {% set age = states('@@AGE@@') | float(none) %}
 {% set health_groups = health_groups + [{'title': 'Energy measurement', 'rows': [
@@ -1215,8 +1222,8 @@ SYSTEM_HEALTH_ENERGY = """\
    'value': 'GoodWe inverter (preferred source)' if src == 'inverter' else ('HK1000 in use: a healthy fallback, measurements are valid' if src == 'hk1000' else ('No valid measurement: both sources are unavailable' if src == 'no_data' else 'Unknown')),
    'tone': 'ok' if src == 'inverter' else ('info' if src == 'hk1000' else ('bad' if src == 'no_data' else 'idle'))},
   {'label': 'GoodWe inverter',
-   'value': 'Reporting' if inv_ok == true else ('Standby overnight (expected)' if night else ('Recovering: waiting for three good reports' if src_reason == 'primary_recovering' else 'Not reporting valid data')),
-   'tone': 'ok' if inv_ok == true else ('idle' if night else 'warn')},
+   'value': ('Recovering: holding fallback (' ~ ((hold_s / 60) | round(0, 'ceil') | int) ~ ' min left)' if hold_s > 0 else 'Recovering: waiting for three good reports') if src_reason == 'primary_recovering' else ('Reporting' if inv_ok == true else ('Standby overnight (expected)' if night else 'Not reporting valid data')),
+   'tone': 'info' if src_reason == 'primary_recovering' else ('ok' if inv_ok == true else ('idle' if night else 'warn'))},
   {'label': 'HK1000 meter',
    'value': 'Reporting' if hk_ok == true else 'Not reporting valid data',
    'tone': 'ok' if hk_ok == true else 'warn'},
@@ -1336,7 +1343,7 @@ def system_panel(ent, columns=12):
     template = template.replace("@@EXTRA@@", system_health_extra(ent)).replace(
         "@@HEALTH@@", ent.tapo("binary_sensor", "Controller Health Problem")
     )
-    return panel_card(template, columns)
+    return panel_card(template, columns=columns)
 
 
 def settings_panel(ent, columns=12):
@@ -1405,7 +1412,7 @@ def bathroom_panel(ent, name, columns=12, detail=False):
         .replace("@@FANSTATUS@@", ent.tapo("sensor", name, "Fan Status"))
         .replace("@@DETAIL@@", "true" if detail else "false")
     )
-    return panel_card(template, columns)
+    return panel_card(template, columns=columns)
 
 
 def bathroom_setting_tiles(ent, name, columns=12):
@@ -1481,7 +1488,7 @@ def doors_panel(ent, detailed=False, columns=12):
         .replace("@@FRONT_STATUS@@", ent.tapo("sensor", "Front Door Lock Status"))
         .replace("@@LINES@@", "")
     )
-    return panel_card(template, columns)
+    return panel_card(template, columns=columns)
 
 
 ENERGY_PANEL_TEMPLATE = (
@@ -1539,7 +1546,7 @@ def energy_panel_card(ent, columns=12):
         .replace("@@EXPORT_METER@@", ids["export_meter"])
         .replace("@@ESTIMATE@@", ids["consumption_meter"])
     )
-    return panel_card(template, columns)
+    return panel_card(template, columns=columns)
 
 
 def lights_card(ent, columns=12):
@@ -1586,6 +1593,7 @@ def home_page_card(ent):
             "boost": ent.thermowatt("sensor", "Solar boost status"),
             "boost_reason": ent.thermowatt("sensor", "Solar boost reason"),
             "element_state": ent.thermowatt("sensor", "Hot water measured element state"),
+            "meter_quality": ent.thermowatt("sensor", "Hot water meter quality"),
             **hot_water_meter_entities(ent),
             "boost_enabled": ent.thermowatt("switch", "Enable optional solar boost"),
             "next_action": ent.thermowatt("sensor", "Next intended action"),
@@ -2479,7 +2487,9 @@ def build_package(mapping=None):
                 [("s", solar_today), ("x", meter_id["export"])],
                 "(((s - x) / s * 100) | round(0)) if s > 0 else none",
             ),
-            "{{ " + ready + f" and states('{solar_today}') | float >= 1.0 }}}}",
+            "{{ "
+            + ready
+            + f" and is_number(states('{solar_today}')) and states('{solar_today}') | float >= 1.0 }}}}",
             "%",
             None,
             "measurement",

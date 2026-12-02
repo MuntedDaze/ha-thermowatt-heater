@@ -9,7 +9,8 @@
  * Install: copy to /config/www/thermowatt/thermowatt-power-flow-card.js and add the Dashboard
  * resource /local/thermowatt/thermowatt-power-flow-card.js (type: JavaScript module).
  * Card config: solar_entity, house_entity, grid_entity, grid_export_positive (default true),
- *              idle_threshold_w (default 5), stale_seconds (default 900), name (optional).
+ *              idle_threshold_w (default 5), stale_seconds (default 900), name (optional),
+ *              source_entity (optional active energy source sensor).
  */
 
 export const GREEN = "#43a047";
@@ -200,9 +201,16 @@ const Base = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
 const TODAY_CACHE = new Map();
 const TODAY_REFRESH_MS = 3 * 60e3;
 
+function parseNum(raw) {
+  if (raw === null || raw === undefined) return NaN;
+  const text = String(raw).trim();
+  if (!text || BAD_STATES.includes(text.toLowerCase())) return NaN;
+  return Number(text);
+}
+
 function liveKwh(state) {
   if (!state) return null;
-  const value = Number(state.state);
+  const value = parseNum(state.state);
   const unit = String((state.attributes || {}).unit_of_measurement || "").toLowerCase();
   return Number.isFinite(value) && value >= 0 && Object.hasOwn(ENERGY_UNITS, unit) ? value * ENERGY_UNITS[unit] : null;
 }
@@ -289,7 +297,10 @@ class ThermowattPowerFlowCard extends Base {
     });
     const reduce = typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     const today = c.today ? { ...this._today, solar: liveKwh(hass.states[c.today.solar]), used: directUseKwh(hass, c.today) } : null;
-    const key = JSON.stringify([model, reduce, today]);
+    const source = c.source_entity ? hass.states[c.source_entity]?.state : null;
+    const sourceLabel = !c.source_entity ? "" : source === "inverter" ? "Inverter" : source === "hk1000" ? "HK1000" : "No source";
+    const title = sourceLabel ? `${c.title} · ${sourceLabel}` : c.title;
+    const key = JSON.stringify([model, reduce, today, title]);
     if (key === this._key) return; // nothing changed: keep animations running, no DOM work
     this._key = key;
     if (!this._root) {
@@ -332,7 +343,7 @@ class ThermowattPowerFlowCard extends Base {
         .kpi .unit{font-size:.55em;font-weight:400;margin-left:.2em;color:var(--secondary-text-color)}
         ${compact}
       </style>` +
-      `<div class="head">${iconHtml("mdi:flash")}<div class="title">${escapeHtml(c.title)}</div><span class="chip t-${gridTone}">${escapeHtml(model.gridLabel)}</span></div>` +
+      `<div class="head">${iconHtml("mdi:flash")}<div class="title">${escapeHtml(title)}</div><span class="chip t-${gridTone}">${escapeHtml(model.gridLabel)}</span></div>` +
       `<div class="flow">${renderSvg(model, reduce)}</div>${strip}</ha-card>`;
   }
 
@@ -873,21 +884,27 @@ export function hotWaterModel(hass, c, timeZone = "Australia/Hobart") {
   const boost = solarBoostLabel(read("boost") && read("boost").state, enabled && enabled.state);
   const nextAction = read("next_action");
   const autoState = auto ? auto.state : null;
-  // Measured element (dedicated circuit meter), shown only when the meter is mapped. Unavailable is never idle or zero.
+  // Measured element (dedicated circuit meter), shown only when the meter is mapped.
+  // Distinguishes a healthy but uncommissioned Shelly from an unavailable commissioned meter; unavailable is never idle or zero.
   const elementSensor = c.element_state ? stateOf(hass, c.element_state) : null;
+  const qualitySensor = c.meter_quality ? stateOf(hass, c.meter_quality) : null;
   const powerSensor = c.element_power ? stateOf(hass, c.element_power) : null;
-  const wattsRaw = powerSensor && !BAD_STATES.includes(String(powerSensor.state).toLowerCase()) ? Number(powerSensor.state) : NaN;
+  const wattsRaw = powerSensor ? parseNum(powerSensor.state) : NaN;
   const watts = Number.isFinite(wattsRaw) ? wattsRaw : null;
   const todaySensor = c.energy_today ? validState(hass, c.energy_today) : null;
-  const todayKwh = todaySensor && Number.isFinite(Number(todaySensor.state)) ? Number(todaySensor.state) : null;
+  const todayKwh = todaySensor && Number.isFinite(parseNum(todaySensor.state)) ? parseNum(todaySensor.state) : null;
   const elementValue = elementSensor ? String(elementSensor.state).toLowerCase() : null;
+  const qualityValue = qualitySensor ? String(qualitySensor.state).toLowerCase() : null;
+  const uncommissioned = qualityValue === "missing" || qualityValue === "unverified";
   const element = !c.element_state
     ? null
     : elementValue === "on"
       ? { text: watts === null ? "Heating" : `Heating ${fmtPowerKw(watts / 1000)}`, tone: "ok" }
       : elementValue === "off"
         ? { text: watts === null ? "Idle" : `Idle ${fmtPowerKw(watts / 1000)}`, tone: "idle" }
-        : { text: "Meter unavailable", tone: "warn" };
+        : uncommissioned && watts !== null
+          ? { text: `${fmtPowerKw(watts / 1000)} (unqualified)`, tone: "idle" }
+          : { text: "Meter unavailable", tone: "warn" };
   const boostShort = c.boost_reason ? ((stateOf(hass, c.boost_reason) || {}).attributes || {}).short || null : null;
   const control =
     operating && operating.state === "guest"
@@ -1465,7 +1482,7 @@ export function discoverDevices(hass, config = {}) {
     }
     const energy = [...group.energy].sort((a, b) => b.score - a.score || a.entityId.localeCompare(b.entityId))[0];
     const power = [...group.power].sort((a, b) => a.entityId.localeCompare(b.entityId))[0];
-    const live = power ? Number(((hass.states || {})[power.entityId] || {}).state) * power.factor : NaN;
+    const live = power ? parseNum(((hass.states || {})[power.entityId] || {}).state) * power.factor : NaN;
     const powerKw = Number.isFinite(live) && live >= 0 ? live : null;
     if (energy) {
       devices.push({ deviceId, name, source: { kind: "energy", entityId: energy.entityId, factor: energy.factor }, estimated: false, native: group.native, powerKw, powerEntityId: power ? power.entityId : null, electrical: Object.values(group.electrical || {}) });
@@ -1795,7 +1812,7 @@ export function energyBalance({ sources, devices, from, to, now, battery, unusab
 export function nativeTotals(devices, hass) {
   const live = (n) => {
     const state = n && (hass.states || {})[n.entityId];
-    const value = state ? Number(state.state) : NaN;
+    const value = state ? parseNum(state.state) : NaN;
     return Number.isFinite(value) && value >= 0 ? value * n.factor : null;
   };
   const sum = (kind) => {
@@ -1842,7 +1859,7 @@ export function crossTotals(rows) {
 /** Compare a device's statistics-derived energy with the device's own counter for the same period. */
 export function crossCheck(statsKwh, native, hass, powerKw) {
   const state = native && (hass.states || {})[native.entityId];
-  const value = state ? Number(state.state) : NaN;
+  const value = state ? parseNum(state.state) : NaN;
   if (!Number.isFinite(value) || value < 0 || statsKwh === null || statsKwh === undefined) return null;
   const counter = value * native.factor;
   // allowance: rounding, 5 %, or about a quarter of an hour at the device's present power (reporting latency)
@@ -1893,7 +1910,7 @@ export function buildListRows({ devices, daily, monthly, weekRows, past, buckets
     const electrical = (d.electrical || [])
       .map((e) => {
         const state = states[e.entityId];
-        const value = state ? Number(state.state) : NaN;
+        const value = state ? parseNum(state.state) : NaN;
         return Number.isFinite(value) ? { kind: e.kind, value, unit: e.unit } : null;
       })
       .filter(Boolean);
@@ -2337,8 +2354,8 @@ function balanceHtml(s, view, compact) {
   const parts = [];
   if (cross.day) parts.push(`today the daily counters of ${cross.day.count} device${cross.day.count === 1 ? "" : "s"} total ${fmtKwh(cross.day.counter)} (statistics: ${fmtKwh(cross.day.stats)})`);
   if (cross.month) parts.push(`this month the monthly counters of ${cross.month.count} device${cross.month.count === 1 ? "" : "s"} total ${fmtKwh(cross.month.counter)} (statistics: ${fmtKwh(cross.month.stats)})`);
-  if (parts.length) html += `<p class="note">Cross-check: ${parts.join("; ")}. A device whose statistics disagree with its own counter is marked ≠ device counter. The counters are a check only and are never added to the statistics.</p>`;
-  html += '<p class="note">Monitored devices here use complete hours only, so they can be slightly below the Today and month tables, which include the hour in progress.</p>';
+  if (parts.length) html += `<p class="note">Cross-check: ${parts.join("; ")}. The counters are a check only and are never added to the statistics.</p>`;
+  html += '<p class="note">Monitored devices here use complete hours only, so they can be slightly below the Devices list below, which includes the hour in progress.</p>';
   return html;
 }
 
@@ -2710,13 +2727,13 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
       const kwhParts = (v) => (v === null || v === undefined ? ["—", ""] : [v.toFixed(v < 10 ? 2 : 1), "kWh"]);
       const [dv, du] = kwhParts(dailyTotal && dailyTotal.kwh);
       const [mv, mu] = kwhParts(monthTotal && monthTotal.kwh);
-      const aggregateNote = s.aggregates && s.aggregates.length ? `${s.aggregates.length} aggregate meter${s.aggregates.length === 1 ? "" : "s"} not counted (${s.aggregates.map(escapeHtml).join(", ")}): measured through its circuits` : "";
-      const devicesSub = [aggregateNote, s.withoutMonitoring ?`${s.withoutMonitoring} without energy monitoring (not shown)` : "", s.unsupported ? `${s.unsupported} with unsupported statistics units (not shown)` : ""].filter(Boolean).join("; ") || "all with energy monitoring";
+      const aggregateNote = s.aggregates && s.aggregates.length ? `${s.aggregates.length} aggregate meter${s.aggregates.length === 1 ? "" : "s"} not counted (${s.aggregates.join(", ")}): measured through its circuits` : "";
+      const devicesSub = [aggregateNote, s.withoutMonitoring ? `${s.withoutMonitoring} without energy monitoring (not shown)` : "", s.unsupported ? `${s.unsupported} with unsupported statistics units (not shown)` : ""].filter(Boolean).join("; ") || "all with energy monitoring";
       sections.push(
         head("mdi:meter-electric", "Device energy", `<span class="chip t-idle">As of ${escapeHtml(asOf)}</span>`) +
           '<div class="kpis3">' +
-          kbox("Today", dv, du, `${fmtMoney(dailyTotal && dailyTotal.cost)} est. operating cost`) +
-          kbox(`${escapeHtml(label)} so far${partialMonth ? " (partial)" : ""}`, mv, mu, `${fmtMoney(monthTotal && monthTotal.cost)} est. operating cost`) +
+          kbox("Today", dv, du, `${fmtMoney(dailyTotal && dailyTotal.cost, Boolean(dailyTotal && dailyTotal.assumed))} est. operating cost`) +
+          kbox(`${escapeHtml(label)} so far${partialMonth ? " (partial)" : ""}`, mv, mu, `${fmtMoney(monthTotal && monthTotal.cost, Boolean(monthTotal && monthTotal.assumed))} est. operating cost`) +
           kbox("Devices monitored", String(s.devices.length), "", escapeHtml(devicesSub)) +
           "</div>" +
           '<details><summary>How these costs are estimated</summary><p class="note">Costs are <b>estimated tariff-valued operating costs</b> (consumption × the peak/off-peak rate in force when it was used). They are not Aurora charges: no supply charge, no solar feed-in credit, and no assumption that the energy came from the grid.' +
@@ -2804,7 +2821,7 @@ class ThermowattDeviceEnergyPage extends BaseUi {
 
   _build() {
     this._built = true;
-    const root = this.attachShadow({ mode: "open" });
+    const root = this.shadowRoot || this.attachShadow({ mode: "open" });
     root.innerHTML = `<style>
       :host{display:block}
       .wrap{container-type:inline-size;width:100%}
@@ -2820,7 +2837,7 @@ class ThermowattDeviceEnergyPage extends BaseUi {
       }
       @container (max-width:760px){
         .page{grid-template-columns:minmax(0,1fr);grid-template-areas:"balance" "stack" "daily" "history"}
-        .stack{display:flex}
+        .stack{display:flex;align-items:stretch}
       }
     </style><div class="wrap"><div class="page">
       <div class="balance"></div><div class="stack"></div><div class="daily"></div><div class="history"></div>

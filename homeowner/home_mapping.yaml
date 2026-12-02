@@ -12,10 +12,11 @@ version: 2
 profile: homeowner
 place: Rokeby, TAS
 energy:
-  grid_power: {entity: sensor.goodwe_inverter_meter_active_power, status: verified}   # W, signed
-  grid_export_positive: true            # owner-verified HK1000 sign: positive = exporting
-  solar_power: {entity: sensor.goodwe_inverter_pv_power, status: verified}            # W
-  house_power: {entity: sensor.goodwe_inverter_house_consumption, status: verified}   # W
+  grid_power: {entity: sensor.home_energy_grid_power, status: verified}          # W, signed (import-positive, inverter/HK1000 selector)
+  grid_export_positive: false           # shared Home Energy selector convention: positive = importing
+  solar_power: {entity: sensor.home_energy_solar_power, status: verified}        # W (inverter/HK1000 selector)
+  house_power: {entity: sensor.home_energy_household_power, status: verified}    # W (inverter/HK1000 selector)
+  source_entity: {entity: sensor.home_energy_source, status: verified}           # inverter | hk1000 | no_data
   solar_today_energy: {entity: sensor.goodwe_inverter_today_s_pv_generation, status: verified}   # kWh, resets daily
   grid_import_total: {entity: sensor.goodwe_inverter_meter_total_energy_import, status: verified}  # kWh lifetime
   grid_export_total: {entity: sensor.goodwe_inverter_meter_total_energy_export, status: verified}  # kWh lifetime

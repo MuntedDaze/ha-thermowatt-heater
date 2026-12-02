@@ -9,10 +9,11 @@ views:
   cards:
   - type: custom:thermowatt-home-page
     flow:
-      solar_entity: sensor.goodwe_inverter_pv_power
-      house_entity: sensor.goodwe_inverter_house_consumption
-      grid_entity: sensor.goodwe_inverter_meter_active_power
-      grid_export_positive: true
+      solar_entity: sensor.home_energy_solar_power
+      house_entity: sensor.home_energy_household_power
+      grid_entity: sensor.home_energy_grid_power
+      grid_export_positive: false
+      source_entity: sensor.home_energy_source
       today:
         solar: sensor.goodwe_inverter_today_s_pv_generation
         import: sensor.goodwe_inverter_meter_total_energy_import
@@ -30,6 +31,7 @@ views:
       boost: sensor.thermann_shadow_solar_boost_status
       boost_reason: sensor.thermann_shadow_solar_boost_reason
       element_state: sensor.thermann_shadow_hot_water_measured_element_state
+      meter_quality: sensor.thermann_shadow_hot_water_meter_quality
       element_power: sensor.hot_water_meter_power
       energy_today: sensor.home_hot_water_meter
       boost_enabled: switch.thermann_shadow_enable_optional_solar_boost
@@ -75,10 +77,11 @@ views:
   - type: grid
     cards:
     - type: custom:thermowatt-power-flow-card
-      solar_entity: sensor.goodwe_inverter_pv_power
-      house_entity: sensor.goodwe_inverter_house_consumption
-      grid_entity: sensor.goodwe_inverter_meter_active_power
-      grid_export_positive: true
+      solar_entity: sensor.home_energy_solar_power
+      house_entity: sensor.home_energy_household_power
+      grid_entity: sensor.home_energy_grid_power
+      grid_export_positive: false
+      source_entity: sensor.home_energy_source
       today:
         solar: sensor.goodwe_inverter_today_s_pv_generation
         import: sensor.goodwe_inverter_meter_total_energy_import
@@ -120,14 +123,13 @@ views:
         \ 'idle'}),\n  'stats': figures if s == 'ready' else [],\n  'columns': 3,\n  'groups': []\
         \ if s == 'ready' else [{'title': 'Daily meters (partial on the day installed)', 'rows':\
         \ meters}],\n  'lines': [lines[s]] if s in lines else []\n} | tojson }}\n"
-      model: 12
     - type: history-graph
       title: Power, last 24 hours
       hours_to_show: 24
       entities:
-      - sensor.goodwe_inverter_pv_power
-      - sensor.goodwe_inverter_house_consumption
-      - sensor.goodwe_inverter_meter_active_power
+      - sensor.home_energy_solar_power
+      - sensor.home_energy_household_power
+      - sensor.home_energy_grid_power
       grid_options:
         columns: 12
   - type: grid
@@ -236,7 +238,6 @@ views:
         \ else none, 'unit': '°C',\n           'caption': (('Updated ' ~ (age | int(0)) ~ ' min ago')\
         \ if age not in bad else 'Age unknown') ~ ' · last poll ' ~ (hhmm(last) if last not in bad\
         \ else '—')},\n  'stats': stats,\n  'groups': groups,\n  'columns': 2\n} | tojson }}\n"
-      model: 12
     - type: heading
       heading: Everyday controls
       heading_style: subtitle
@@ -634,7 +635,6 @@ views:
         \ else none},\n    {'label': 'Last command', 'value': nice(last) if last not in bad else\
         \ none},\n    {'label': 'Cloud requests in 24 h', 'value': reqs if reqs not in bad else none}\n\
         \  ]\n} | tojson }}\n"
-      model: 12
     - type: heading
       heading: Advanced
       heading_style: subtitle
@@ -815,7 +815,6 @@ views:
         \    {'label': 'Temperature', 'value': ('%.1f' | format(t | float(0))) if t not in bad else\
         \ none, 'unit': '°C'}\n  ],\n  'groups': [{'title': 'Monitoring', 'rows': rows}] if true\
         \ else []\n} | tojson }}\n"
-      model: 12
     - type: heading
       heading: Controls
       heading_style: subtitle
@@ -1159,7 +1158,6 @@ views:
         \ 'Temperature', 'value': ('%.1f' | format(t | float(0))) if t not in bad else none, 'unit':\
         \ '°C'}\n  ],\n  'groups': [{'title': 'Monitoring', 'rows': rows}] if true else []\n} | tojson\
         \ }}\n"
-      model: 12
     - type: heading
       heading: Controls
       heading_style: subtitle
@@ -1594,7 +1592,6 @@ views:
         \ door', 'value': 'Open' if fo == 'on' else ('Closed' if fo == 'off' else 'Unknown'),\n \
         \    'tone': 'warn' if fo == 'on' else ('ok' if fo == 'off' else 'idle'), 'detail': tail(fs)\
         \ or none}\n  ],\n  'columns': 2,\n  'lines': []\n} | tojson }}\n"
-      model: 12
     - type: history-graph
       title: Door contacts, last 7 days
       hours_to_show: 168
@@ -1667,48 +1664,50 @@ views:
         \ connection'] %}{% endif %}\n{% set src = states('sensor.home_energy_source') %}\n{% set\
         \ src_reason = state_attr('sensor.home_energy_source', 'reason') %}\n{% set inv_ok = state_attr('sensor.home_energy_source',\
         \ 'inverter_valid') %}\n{% set hk_ok = state_attr('sensor.home_energy_source', 'hk1000_valid')\
-        \ %}\n{% set night = is_state('sun.sun', 'below_horizon') %}\n{% set age = states('sensor.home_energy_data_age')\
+        \ %}\n{% set hold_s = state_attr('sensor.home_energy_source', 'recovery_hold_remaining_s')\
+        \ | float(0) %}\n{% set night = is_state('sun.sun', 'below_horizon') %}\n{% set age = states('sensor.home_energy_data_age')\
         \ | float(none) %}\n{% set health_groups = health_groups + [{'title': 'Energy measurement',\
         \ 'rows': [\n  {'label': 'Whole-house measurement',\n   'value': 'GoodWe inverter (preferred\
         \ source)' if src == 'inverter' else ('HK1000 in use: a healthy fallback, measurements are\
         \ valid' if src == 'hk1000' else ('No valid measurement: both sources are unavailable' if\
         \ src == 'no_data' else 'Unknown')),\n   'tone': 'ok' if src == 'inverter' else ('info' if\
         \ src == 'hk1000' else ('bad' if src == 'no_data' else 'idle'))},\n  {'label': 'GoodWe inverter',\n\
-        \   'value': 'Reporting' if inv_ok == true else ('Standby overnight (expected)' if night\
-        \ else ('Recovering: waiting for three good reports' if src_reason == 'primary_recovering'\
-        \ else 'Not reporting valid data')),\n   'tone': 'ok' if inv_ok == true else ('idle' if night\
-        \ else 'warn')},\n  {'label': 'HK1000 meter',\n   'value': 'Reporting' if hk_ok == true else\
-        \ 'Not reporting valid data',\n   'tone': 'ok' if hk_ok == true else 'warn'},\n  {'label':\
-        \ 'Measurement age',\n   'value': ((age | round(0) | int) ~ ' s') if age is not none else\
-        \ 'Unknown',\n   'tone': 'ok' if (age is not none and age <= 120) else ('warn' if age is\
-        \ not none else 'idle')}\n]}] %}\n{% if src == 'no_data' %}{% set attention = attention +\
-        \ ['No whole-house energy measurement'] %}{% endif %}\n\n{% set shelly_rows = [] %}\n{% set\
-        \ sx = states['sensor.hot_water_meter_power'] %}\n{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported))\
+        \   'value': ('Recovering: holding fallback (' ~ ((hold_s / 60) | round(0, 'ceil') | int)\
+        \ ~ ' min left)' if hold_s > 0 else 'Recovering: waiting for three good reports') if src_reason\
+        \ == 'primary_recovering' else ('Reporting' if inv_ok == true else ('Standby overnight (expected)'\
+        \ if night else 'Not reporting valid data')),\n   'tone': 'info' if src_reason == 'primary_recovering'\
+        \ else ('ok' if inv_ok == true else ('idle' if night else 'warn'))},\n  {'label': 'HK1000\
+        \ meter',\n   'value': 'Reporting' if hk_ok == true else 'Not reporting valid data',\n  \
+        \ 'tone': 'ok' if hk_ok == true else 'warn'},\n  {'label': 'Measurement age',\n   'value':\
+        \ ((age | round(0) | int) ~ ' s') if age is not none else 'Unknown',\n   'tone': 'ok' if\
+        \ (age is not none and age <= 120) else ('warn' if age is not none else 'idle')}\n]}] %}\n\
+        {% if src == 'no_data' %}{% set attention = attention + ['No whole-house energy measurement']\
+        \ %}{% endif %}\n\n{% set shelly_rows = [] %}\n{% set sx = states['sensor.hot_water_meter_power']\
+        \ %}\n{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported)) if sx is not\
+        \ none else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set shelly_rows\
+        \ = shelly_rows + [{'label': 'Hot water meter',\n   'value': 'Unavailable' if sgone else\
+        \ ('Reporting' if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int) ~ '\
+        \ min'),\n   'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if sgone\
+        \ %}{% set attention = attention + ['Hot water meter unavailable'] %}{% endif %}\n\n{% set\
+        \ sx = states['sensor.aircon_meter_power'] %}\n{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported))\
         \ if sx is not none else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set\
-        \ shelly_rows = shelly_rows + [{'label': 'Hot water meter',\n   'value': 'Unavailable' if\
-        \ sgone else ('Reporting' if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0)\
-        \ | int) ~ ' min'),\n   'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n\
-        {% if sgone %}{% set attention = attention + ['Hot water meter unavailable'] %}{% endif %}\n\
-        \n{% set sx = states['sensor.aircon_meter_power'] %}\n{% set sage = ((as_timestamp(now())\
-        \ - as_timestamp(sx.last_reported)) if sx is not none else none) %}\n{% set sgone = sx is\
-        \ none or sx.state in bad %}\n{% set shelly_rows = shelly_rows + [{'label': 'Aircon meter',\n\
-        \   'value': 'Unavailable' if sgone else ('Reporting' if sage <= 180 else 'No report for\
-        \ ' ~ ((sage / 60) | round(0) | int) ~ ' min'),\n   'tone': 'bad' if sgone else ('ok' if\
-        \ sage <= 180 else 'warn')}] %}\n{% if sgone %}{% set attention = attention + ['Aircon meter\
-        \ unavailable'] %}{% endif %}\n\n{% set sx = states['sensor.oven_meter_power'] %}\n{% set\
-        \ sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported)) if sx is not none else none)\
-        \ %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set shelly_rows = shelly_rows +\
-        \ [{'label': 'Oven meter',\n   'value': 'Unavailable' if sgone else ('Reporting' if sage\
-        \ <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int) ~ ' min'),\n   'tone': 'bad'\
-        \ if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if sgone %}{% set attention =\
-        \ attention + ['Oven meter unavailable'] %}{% endif %}\n\n{% set health_groups = health_groups\
-        \ + [{'title': 'Dedicated circuit meters (Shelly)', 'rows': shelly_rows}] %}\n{% set fgen\
-        \ = as_timestamp(states('input_datetime.emhass_forecast_generated'), none) %}\n{% set fmin\
-        \ = ((as_timestamp(now()) - fgen) / 60) if fgen is not none else none %}\n{% set emhass_rows\
-        \ = [\n  {'label': 'Forecast last updated',\n   'value': ((fmin | round(0) | int) ~ ' min\
-        \ ago') if fmin is not none else 'Unknown',\n   'tone': 'ok' if (fmin is not none and fmin\
-        \ <= 45) else ('warn' if fmin is not none else 'idle')}\n] %}\n{% set emhass_rows = emhass_rows\
-        \ + [{'label': 'Solar forecast', 'value': 'Available' if is_number(states('sensor.p_pv_forecast'))\
+        \ shelly_rows = shelly_rows + [{'label': 'Aircon meter',\n   'value': 'Unavailable' if sgone\
+        \ else ('Reporting' if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int)\
+        \ ~ ' min'),\n   'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if\
+        \ sgone %}{% set attention = attention + ['Aircon meter unavailable'] %}{% endif %}\n\n{%\
+        \ set sx = states['sensor.oven_meter_power'] %}\n{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported))\
+        \ if sx is not none else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set\
+        \ shelly_rows = shelly_rows + [{'label': 'Oven meter',\n   'value': 'Unavailable' if sgone\
+        \ else ('Reporting' if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int)\
+        \ ~ ' min'),\n   'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if\
+        \ sgone %}{% set attention = attention + ['Oven meter unavailable'] %}{% endif %}\n\n{% set\
+        \ health_groups = health_groups + [{'title': 'Dedicated circuit meters (Shelly)', 'rows':\
+        \ shelly_rows}] %}\n{% set fgen = as_timestamp(states('input_datetime.emhass_forecast_generated'),\
+        \ none) %}\n{% set fmin = ((as_timestamp(now()) - fgen) / 60) if fgen is not none else none\
+        \ %}\n{% set emhass_rows = [\n  {'label': 'Forecast last updated',\n   'value': ((fmin |\
+        \ round(0) | int) ~ ' min ago') if fmin is not none else 'Unknown',\n   'tone': 'ok' if (fmin\
+        \ is not none and fmin <= 45) else ('warn' if fmin is not none else 'idle')}\n] %}\n{% set\
+        \ emhass_rows = emhass_rows + [{'label': 'Solar forecast', 'value': 'Available' if is_number(states('sensor.p_pv_forecast'))\
         \ else 'Unavailable (hot water still runs without it)', 'tone': 'ok' if is_number(states('sensor.p_pv_forecast'))\
         \ else 'warn'}] %}\n{% set health_groups = health_groups + [{'title': 'Solar forecast (EMHASS)',\
         \ 'rows': emhass_rows}] %}\n\n{% set attention_groups = [{'title': 'Needs attention', 'rows':\
@@ -1728,7 +1727,6 @@ views:
         \ 'on') else ('ok' if is_state('binary_sensor.tapo_smart_controller_simulation_mode_active',\
         \ 'off') else 'idle')},\n      {'label': 'Tariff read by the controller', 'value': tariff.get(t,\
         \ nice(t)) if t not in bad else 'Unknown'}\n    ]}\n  ] + health_groups\n} | tojson }}\n"
-      model: 12
     - type: conditional
       conditions:
       - condition: state

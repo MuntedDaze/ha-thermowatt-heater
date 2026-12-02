@@ -99,6 +99,7 @@ def replay(rep, start, end, clock, limit, gate=None, damp=0):
             last_fallback is not None
             and prior_fallback is not None
             and (last_fallback - prior_fallback).total_seconds() < 1800
+            and (at - last_fallback).total_seconds() < 1800
         )
         hold = damp if damp and repeat else 0
         healthy = valid and valid_since is not None and (at - valid_since).total_seconds() >= hold

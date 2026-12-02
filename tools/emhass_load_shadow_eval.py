@@ -22,9 +22,14 @@ COVERAGE = 0.8
 MIN_PRIOR_DAYS = 3
 
 
-def read_series(path):
-    """[(time, watts)] step series; non-numeric states become None (a gap)."""
+def read_series(path, entity_id=None):
+    """[(time, watts)] step series; non-numeric states become None (a gap).
+
+    When a multi-entity Home Assistant History CSV is passed, ``entity_id`` filters rows; if omitted
+    and multiple entities are present, raises ValueError rather than interleaving unrelated sensors.
+    """
     rows = []
+    seen_entities = set()
     with open(path, newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
         names = {name.lower(): name for name in reader.fieldnames or []}
@@ -33,7 +38,14 @@ def read_series(path):
         )
         if time_key is None or "state" not in names:
             raise ValueError(f"{path}: expected columns state and last_changed")
+        entity_key = names.get("entity_id")
         for row in reader:
+            if entity_key is not None:
+                eid = row[entity_key].strip()
+                if entity_id is not None and eid != entity_id:
+                    continue
+                if eid:
+                    seen_entities.add(eid)
             try:
                 at = datetime.fromisoformat(row[time_key].replace("Z", "+00:00"))
             except ValueError:
@@ -45,6 +57,10 @@ def read_series(path):
             except ValueError:
                 value = None
             rows.append((at, value))
+    if entity_id is None and len(seen_entities) > 1:
+        raise ValueError(
+            f"{path}: contains multiple entities ({', '.join(sorted(seen_entities))}); pass --entity to select one"
+        )
     rows.sort(key=lambda r: r[0])
     return rows
 
@@ -81,7 +97,13 @@ def subtract(household, hot_water):
 
 
 def walk_forward(slots, history_days=7):
-    """Return [(actual, forecast)] for every slot with at least three prior same-time slots."""
+    """Return [(actual, forecast)] for every slot with enough prior same-time slots.
+
+    Requires at least ``min(MIN_PRIOR_DAYS, history_days)`` prior days so ``--history 1``
+    (matching EMHASS ``load_forecast_method: naive``) evaluates day-over-day predictions cleanly
+    while multi-day windows still demand at least 3 prior days.
+    """
+    required = min(MIN_PRIOR_DAYS, max(1, int(history_days)))
     pairs = []
     for slot, actual in sorted(slots.items()):
         prior = [
@@ -89,7 +111,7 @@ def walk_forward(slots, history_days=7):
             for d in range(1, history_days + 1)
             if (slot - timedelta(days=d)) in slots
         ]
-        if len(prior) >= MIN_PRIOR_DAYS:
+        if len(prior) >= required:
             pairs.append((actual, sum(prior) / len(prior)))
     return pairs
 
@@ -120,8 +142,11 @@ def compare(household, other, history_days=7):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--household", required=True)
+    ap.add_argument("--household-entity", default=None)
     ap.add_argument("--hot-water")
+    ap.add_argument("--hot-water-entity", default=None)
     ap.add_argument("--shadow")
+    ap.add_argument("--shadow-entity", default=None)
     ap.add_argument("--history", type=int, default=7)
     ap.add_argument(
         "--utc-offset",
@@ -132,15 +157,26 @@ def main():
     args = ap.parse_args()
     if bool(args.hot_water) == bool(args.shadow):
         ap.error("give exactly one of --hot-water or --shadow")
-    household = slot_means(read_series(args.household), args.utc_offset)
+    household = slot_means(
+        read_series(args.household, entity_id=args.household_entity), args.utc_offset
+    )
     if args.shadow:
-        other = slot_means(read_series(args.shadow), args.utc_offset)
+        other = slot_means(read_series(args.shadow, entity_id=args.shadow_entity), args.utc_offset)
     else:
-        other = subtract(household, slot_means(read_series(args.hot_water), args.utc_offset))
+        other = subtract(
+            household,
+            slot_means(
+                read_series(args.hot_water, entity_id=args.hot_water_entity), args.utc_offset
+            ),
+        )
     base, ex = compare(household, other, args.history)
     if not base or not ex:
-        print("Not enough overlapping history yet (need at least 4 days with the same slots).")
+        need = min(MIN_PRIOR_DAYS, max(1, args.history)) + 1
+        print(
+            f"Not enough overlapping history yet (need at least {need} days with the same 30-minute slots for --history {args.history})."
+        )
         raise SystemExit(2)
+    evaluated_days = round(base["slots"] / 48, 1)
     gain = 100 * (base["mae_w"] - ex["mae_w"]) / base["mae_w"] if base["mae_w"] else 0.0
     print("| series | slots | mean W | MAE W | RMSE W | bias W |")
     print("|---|---|---|---|---|---|")
@@ -149,6 +185,10 @@ def main():
             f"| {name} | {r['slots']} | {r['mean_w']} | {r['mae_w']} | {r['rmse_w']} | {r['bias_w']} |"
         )
     print(f"\nMAE change: {gain:+.1f} % (positive = more predictable without hot water)")
+    if evaluated_days < 14:
+        print(
+            f"Note: only ~{evaluated_days} days of overlapping slots evaluated; collect at least 14 days (including a weekend) before deciding."
+        )
     print(
         "Evidence guidance: migrate only if the gain holds over at least 14 days that include normal weekdays and a weekend."
     )

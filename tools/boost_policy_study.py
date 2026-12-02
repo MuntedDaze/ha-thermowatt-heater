@@ -116,6 +116,7 @@ def run(settings, pv, forecast_pv, days=5, ct=True, cls=sp.SimplePolicy, holes=F
     policy, tank = cls(settings, TARIFFS), Tank(50.0, sp.BASELINE, settings)
     seen, last_cmd, forecast, sent = (50, start), None, (), []
     session = False
+    cooldown_until = None
     first_starts = {}
     out = dict(
         commands=0,
@@ -143,7 +144,8 @@ def run(settings, pv, forecast_pv, days=5, ct=True, cls=sp.SimplePolicy, holes=F
         if ct:
             policy.add_meter(now, grid, heater_kw=heater)
         else:
-            policy.add_meter(now, grid, tank.element)
+            # Real CT-free runtime (executor.py) never credits nominal element draw.
+            policy.add_meter(now, grid, heater_kw=0.0)
         if i % 30 == 0:
             seen = (round(tank.t), now)
             slots = []
@@ -173,6 +175,7 @@ def run(settings, pv, forecast_pv, days=5, ct=True, cls=sp.SimplePolicy, holes=F
             heater_meter_valid=ct,
             ct_free_solar_valid=not ct,
             optional_session_active=session,
+            optional_cooldown_until=cooldown_until,
             optional_allowed=in24 < MAX_COMMANDS,
             measured_element_kw=heater if (ct and tank.element) else None,
         )
@@ -188,6 +191,7 @@ def run(settings, pv, forecast_pv, days=5, ct=True, cls=sp.SimplePolicy, holes=F
                 out["boost_starts"] += 1
                 first_starts.setdefault(loc.date(), minutes_of(loc))
             if d.reason in WITHDRAWALS:
+                cooldown_until = now + timedelta(minutes=10)
                 out["withdrawals"] += 1
             tank.state, last_cmd = d.state, now
             session = d.plan.get("heating_role") == "optional"
@@ -383,13 +387,15 @@ def main():
         ("clear with 5 min dips", dips, clear),
     ]
     base = sp.PolicySettings()
-    candidates = {"veto + withdraw 10 (today)": base}
+    candidates = {"veto (today, withdraw 10m)": base}
+    # Vary ONLY qualify_doubtful while keeping the established 10-minute withdrawal safeguard
+    # (boost_withdraw=None) and all other limits unchanged.
     for n in (10, 15, 20, 30):
-        candidates[f"N = {n}"] = replace(
+        candidates[f"persist N = {n}m (withdraw 10m)"] = replace(
             base,
             forecast_doubt="persist",
             qualify_doubtful=timedelta(minutes=n),
-            boost_withdraw=timedelta(minutes=n),
+            boost_withdraw=None,
         )
     totals = {
         k: dict(commands=0, net=0.0, grid=0.0, solar=0.0, blocked=0, maxc=0) for k in candidates
@@ -439,104 +445,115 @@ if __name__ == "__main__" and "--real" not in sys.argv:
 
 
 # --------------------------------------------------------------------------------------------------
-# Real-data replay: drive the same simulator from the measured surplus the controller itself recorded.
+# Real-data replay: drive the simulator from recorded raw grid power (sensor.home_energy_grid_power,
+# import-positive W -> export kW), falling back to goodwe_inverter_meter_active_power only if absent.
 def real_surplus_by_minute(csv_path, tz_hours=11):
-    """{local minute: kW of surplus before the element} from sensor.thermann_shadow_measured_surplus_excluding_element.
+    """{local minute: kW of recorded net grid export} from raw recorded grid power.
 
-    A value is carried forward for at most 10 minutes; beyond that the minute is unknown and replays as no surplus
-    (conservative). Unavailable states are unknown, never zero surplus credited and never invented."""
+    Uses raw sensor.home_energy_grid_power (import-positive W) rather than the controller's
+    10-minute rolling median sensor so brief cloud dips are not smoothed away. Values are carried
+    forward at most 2 minutes; unavailable/gaps become unknown (no surplus credited). Note: prior
+    to Shelly commissioning (2 Dec 2026), any historical hot water element draw is embedded in
+    recorded grid power; true Shelly-era surplus-excluding-element replay begins after commissioning.
+    """
     import csv
     from datetime import datetime, timedelta, timezone
 
     rows = []
-    with open(csv_path, newline="", encoding="utf-8-sig") as handle:
-        for row in csv.DictReader(handle):
-            if row["entity_id"] != "sensor.thermann_shadow_measured_surplus_excluding_element":
-                continue
-            try:
-                at_ = datetime.fromisoformat(row["last_changed"].replace("Z", "+00:00"))
-                value = float(row["state"])
-            except ValueError:
-                rows.append(
-                    (datetime.fromisoformat(row["last_changed"].replace("Z", "+00:00")), None)
-                )
-                continue
-            rows.append((at_, value))
+    source_used = None
+    for target_entity, sign in (
+        ("sensor.home_energy_grid_power", -1.0 / 1000.0),
+        ("sensor.goodwe_inverter_meter_active_power", 1.0 / 1000.0),
+    ):
+        cand = []
+        with open(csv_path, newline="", encoding="utf-8-sig") as handle:
+            for row in csv.DictReader(handle):
+                if row["entity_id"] != target_entity:
+                    continue
+                try:
+                    at_ = datetime.fromisoformat(row["last_changed"].replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+                try:
+                    value = float(row["state"]) * sign
+                except ValueError:
+                    cand.append((at_, None))
+                    continue
+                cand.append((at_, value))
+        if cand:
+            rows = cand
+            source_used = target_entity
+            break
     rows.sort(key=lambda r: r[0])
     out = {}
     local = timezone(timedelta(hours=tz_hours))
     for (t, v), (t2, _) in zip(rows, rows[1:], strict=False):
         if v is None:
             continue
-        end = min(t2, t + timedelta(minutes=10))
+        end = min(t2, t + timedelta(minutes=2))
         cursor = t.replace(second=0, microsecond=0)
         while cursor < end:
-            out[cursor.astimezone(local).replace(tzinfo=None)] = v
+            out[cursor.astimezone(local).replace(tzinfo=None)] = max(0.0, v)
             cursor += timedelta(minutes=1)
-    return out
+    return out, source_used
 
 
-def real_study(csv_path, days):
-    surplus = real_surplus_by_minute(csv_path)
+def real_study(csv_path, start_day, num_days):
+    surplus, source_used = real_surplus_by_minute(csv_path)
 
     def pv_for(loc):
         return surplus.get(loc.replace(tzinfo=None, second=0, microsecond=0), 0.0) + HOUSE_KW
 
     def oracle_forecast(
         loc,
-    ):  # a perfect forecast: the surplus that really happened, smoothed over the half hour
+    ):  # assumed perfect forecast: half-hour mean of the recorded net export
         base = loc.replace(tzinfo=None, minute=(loc.minute // 30) * 30, second=0, microsecond=0)
         vals = [surplus.get(base + timedelta(minutes=k), 0.0) for k in range(30)]
         return sum(vals) / 30 + HOUSE_KW
 
-    candidates = {"veto (today)": sp.PolicySettings()}
+    base = sp.PolicySettings(peak_policy=sp.PEAK_SOLAR)
+    candidates = {"veto (today, withdraw 10m)": base}
+    # Vary ONLY qualify_doubtful; preserve established 10-minute withdrawal, cooldown & command caps.
     for n in (10, 15, 20, 30):
-        candidates[f"N = {n}"] = replace(
-            sp.PolicySettings(),
+        candidates[f"persist N = {n}m (withdraw 10m)"] = replace(
+            base,
             forecast_doubt="persist",
             qualify_doubtful=timedelta(minutes=n),
-            boost_withdraw=timedelta(minutes=n),
+            boost_withdraw=None,
         )
     scenarios = {
-        "no forecast": None,
-        "forecast pessimistic": cloudy,
-        "perfect forecast": oracle_forecast,
+        "no forecast (assumed absent)": None,
+        "pessimistic forecast (assumed cloudy)": cloudy,
+        "oracle forecast (assumed perfect)": oracle_forecast,
     }
+    end_day = start_day + timedelta(days=num_days - 1)
     print(
-        f"### Real recorded surplus replay: {len(days)} weekdays {days[0]:%d %b} to {days[-1]:%d %b}\n"
+        f"### Uncoupled continuous recorded-grid replay: {start_day:%d %b} to {end_day:%d %b} ({num_days} days)\n"
     )
     print(
-        "| forecast | policy | boost starts | withdrawn | solar boost kWh | grid boost kWh | commands | max in 24h | budget-blocked min | net A$ |"
+        f"- **Recorded input:** `{source_used}` (raw readings, 2-min max hold; pre-Shelly CT-free era, "
+        "so historical element draw is embedded in recorded grid power)."
+    )
+    print(
+        "- **Assumed forecasts:** actual historical EMHASS forecasts were not stored; three assumed forecast scenarios are compared."
+    )
+    print(
+        "- **Simulated heater & safeguards:** continuous multi-day tank thermal model, live `peak_policy=solar_only`, "
+        "fixed 10-min withdrawal (`boost_withdraw=None`), 10-min cooldown, 15-min spacing, 24-hour command cap (6 optional). "
+        "Estimated A$ values are simulated, not guaranteed real-world savings.\n"
+    )
+    print(
+        "| assumed forecast | policy (withdraw fixed at 10m) | boost starts | withdrawn | solar boost kWh | grid boost kWh | commands | max in 24h | budget-blocked min | est. net A$ |"
     )
     print("|---|---|---|---|---|---|---|---|---|---|")
+    start = datetime(start_day.year, start_day.month, start_day.day, tzinfo=m.HOBART).astimezone(
+        m.UTC
+    )
     for sname, fpv in scenarios.items():
         for name, settings in candidates.items():
-            tot = dict(
-                boost_starts=0,
-                withdrawals=0,
-                solar_boost_kwh=0.0,
-                grid_boost_kwh=0.0,
-                commands=0,
-                max_cmds_24h=0,
-                budget_blocked_min=0,
-                net_aud=0.0,
-            )
-            for day in days:
-                start = datetime(day.year, day.month, day.day, tzinfo=m.HOBART).astimezone(m.UTC)
-                r = run(settings, pv_for, fpv, 1, True, sp.SimplePolicy, start=start)
-                for k in (
-                    "boost_starts",
-                    "withdrawals",
-                    "solar_boost_kwh",
-                    "grid_boost_kwh",
-                    "commands",
-                    "budget_blocked_min",
-                    "net_aud",
-                ):
-                    tot[k] += r[k]
-                tot["max_cmds_24h"] = max(tot["max_cmds_24h"], r["max_cmds_24h"])
+            r = run(settings, pv_for, fpv, num_days, True, sp.SimplePolicy, start=start)
             print(
-                f"| {sname} | {name} | {tot['boost_starts']} | {tot['withdrawals']} | {tot['solar_boost_kwh']:.1f} | {tot['grid_boost_kwh']:.1f} | {tot['commands']} | {tot['max_cmds_24h']} | {tot['budget_blocked_min']} | {tot['net_aud']:.2f} |"
+                f"| {sname} | {name} | {r['boost_starts']} | {r['withdrawals']} | {r['solar_boost_kwh']:.1f} | {r['grid_boost_kwh']:.1f} | {r['commands']} | {r['max_cmds_24h']} | {r['budget_blocked_min']} | {r['net_aud']:.2f} |"
             )
 
 
@@ -544,4 +561,4 @@ if __name__ == "__main__" and "--real" in sys.argv:
     from datetime import date, datetime
 
     path = sys.argv[sys.argv.index("--real") + 1]
-    real_study(path, [date(2026, 11, d) for d in (23, 24, 25, 26, 27, 30)] + [date(2026, 12, 1)])
+    real_study(path, date(2026, 11, 23), 9)  # 23 Nov to 01 Dec continuous (7 weekdays + weekend)

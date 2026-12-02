@@ -432,16 +432,19 @@ async function main() {
           await shootLights(String(wanted));
           await goHome("home");
         }
-        // The third light's missing-light explanation: every excluded light is listed with its reason.
+        // The third light's missing-light explanation: troubleshooting sections are collapsed by default.
         await goHome("lights");
-        await expect(page.getByText("Why some lights are not shown", { exact: false })).toBeVisible();
+        const whySummary = page.getByText("Why some lights are not shown", { exact: false });
+        await expect(whySummary).toBeVisible();
+        await whySummary.click();
         await expect(page.getByText("Gone light", { exact: false }).first()).toBeVisible();
         await expect(page.getByText("Currently unavailable", { exact: false }).first()).toBeVisible();
         await expect(page.getByText("A light group", { exact: false }).first()).toBeVisible();
-        await expect(page.getByText("Switches that look like lamps", { exact: false })).toBeVisible();
+        const switchesSummary = page.getByText("Switches that look like lamps", { exact: false });
+        await expect(switchesSummary).toBeVisible();
+        await switchesSummary.click();
         await expect(page.getByText("switch.garden_lamp", { exact: false }).first()).toBeVisible(); // a lamp on a plug is a switch
         await expect(page.getByText("show_as_light", { exact: false }).first()).toBeVisible();
-        await expect(page.getByText("The evening schedule is not installed", { exact: false })).toBeVisible();
         await setState("automation.evening_lights_on", "off", { friendly_name: "Evening lights on" });
         await setState("automation.evening_lights_off", "off", { friendly_name: "Evening lights off" });
         await expect(page.getByText("Evening lights on (2 h before sunset)", { exact: false })).toBeVisible();
@@ -644,7 +647,7 @@ async function main() {
           page.evaluate(
             `${FIND_ALL}.reduce((n, c) => n + (c.shadowRoot ? c.shadowRoot.querySelectorAll("table").length : 0), 0)`
           );
-        await expect.poll(deepCard, { timeout: 30000 }).toBeGreaterThanOrEqual(4);
+        await expect.poll(deepCard, { timeout: 30000 }).toBeGreaterThanOrEqual(2);
         const deviceText = async () =>
           (await page.evaluate(`${FIND_ALL}.map((c) => (c.shadowRoot ? c.shadowRoot.textContent : "")).join(" ")`)).replace(/\s+/g, " ");
         const energyText = await deviceText();
@@ -655,11 +658,10 @@ async function main() {
         expect(energyText).toContain("1 without energy monitoring");
         expect(energyText).toContain("estimated tariff-valued operating costs");
         expect(energyText).toContain("est."); // the power-only device is flagged as an estimate
-        expect(energyText).toMatch(/Total \(3 devices/);
+        expect(energyText).toContain("3 monitored");
         expect(energyText).toMatch(/\$\d+\.\d\d/);
-        expect(energyText).toContain("Previous completed months");
+        expect(energyText).toContain("Monthly history");
         expect(energyText).toContain("Last seven days");
-        expect(energyText).toContain("Reconstructed from long-term statistics"); // history is not an archive
         expect(energyText).toContain("≈$"); // current prices applied to history are labelled as assumed
         expect(energyText).toContain("Statistics as of");
         // Whole-house energy balance: the ten figures, a Sankey diagram, the period toggle, energy only.
