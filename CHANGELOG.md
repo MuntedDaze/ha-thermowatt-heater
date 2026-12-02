@@ -27,7 +27,10 @@
   changes with no silent CT-free downgrade; allow steady-state CT-to-grid
   pairing for slower fallback grid cadences within `grid_max_age_seconds`;
   preserve seamless 62 °C → 70 °C CT qualification while in shadow/disabled
-  or confirming states.
+  or confirming states. After a genuine meter fault the first recovered valid
+  circuit report becomes the new pairing boundary, so a grid observation
+  acquired while the element state was unknown can never pair with it (no
+  false 3.57 kW surplus sample); normal start-up and restart are unaffected.
 - **Controller reason explanations:** Cover every emitted decision, controller,
   boost, grid-sanity, and operational reason code with accurate plain-English
   explanations (`owner_override` vs `12hr_override`, `not_qualified`,

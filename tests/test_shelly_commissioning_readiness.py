@@ -536,3 +536,138 @@ def test_shadow_mode_62c_to_70c_preserves_ct_surplus_qualification(tmp_path, mon
         _capture_grid(rig)
         step(rig)
     assert rig.executor.policy.surplus_qualified(rig.now()) is True
+
+
+# --- Recovery after a genuine meter fault: the first recovered valid report is the boundary ----------
+
+
+@pytest.mark.parametrize(("source", "cadence_s"), [("primary", 20), ("fallback", 60)])
+@pytest.mark.parametrize("fault", ["persistent_ambiguous", "unavailable"])
+@pytest.mark.parametrize("recovered_w", [3070.0, 0.0])
+def test_recovery_after_fault_never_pairs_grid_acquired_during_the_fault(
+    tmp_path, monkeypatch, source, cadence_s, fault, recovered_w
+):
+    """Reported 3.57 kW vs 0.5 kW false-credit sample.
+
+    Element OFF, export 500 W. The meter then faults and a grid observation arrives while the element
+    state is unknown. When the meter recovers ON (3070 W) that grid observation must not pair with it
+    (it would read 0.5 kW export + 3.07 kW heater = 3.57 kW). The first grid observation taken after
+    recovery supplies the true 0.5 kW, at inverter (~20 s) and HK1000 (~60 s) cadences.
+    """
+    rig = shared_rig(
+        tmp_path, monkeypatch, start=hobart(MON, 12, 0), mode="Manual", reading=58, ct=True
+    )
+    rig.t += 60
+    _report_ct(rig, 0.0)
+    powers(rig, source, rig.now(), grid=-500)
+    step(rig)
+    assert rig.runtime.power_budget is not None
+
+    # Genuine fault. A persistent ambiguous reading is held for longer than the 15 s allowance.
+    fault_value = 1200.0 if fault == "persistent_ambiguous" else "unavailable"
+    elapsed = 0
+    while elapsed < max(cadence_s, 25):
+        rig.t += 5
+        elapsed += 5
+        _report_ct(rig, fault_value)
+        step(rig)
+    # A grid observation lands during the fault (element state unknown); nothing may vote on it.
+    during_fault = rig.now()
+    powers(rig, source, during_fault, grid=-500)
+    _capture_grid(rig)
+    rig.t += 3
+    _report_ct(rig, fault_value)
+    step(rig)
+    samples_before = list(rig.executor.policy.samples)
+
+    # Recovery.
+    rig.t += 2
+    _report_ct(rig, recovered_w)
+    step(rig)
+    assert rig.runtime.power_budget is None
+    assert rig.runtime.circuit_switch_pending is True
+    assert list(rig.executor.policy.samples) == samples_before
+    assert all(sample[2] < 3.0 for sample in rig.executor.policy.samples)  # no 3.57 kW credit
+
+    # First grid observation acquired after recovery pairs, with the true figures.
+    rig.t += cadence_s // 2
+    powers(rig, source, rig.now(), grid=2570 if recovered_w else -500)
+    _report_ct(rig, recovered_w)
+    _capture_grid(rig)
+    step(rig)
+    assert rig.runtime.circuit_switch_pending is False
+    assert rig.runtime.power_budget is not None
+    assert rig.runtime.power_budget["available_before_heater_kw"] == pytest.approx(0.5, abs=0.01)
+    assert all(sample[2] < 3.0 for sample in rig.executor.policy.samples)
+    assert not rig.runtime.solar_input_loss_pending
+
+
+def test_recovery_boundary_does_not_delay_normal_startup(tmp_path, monkeypatch):
+    """A start-up that never saw a valid report (restored/unavailable first) has no recovery boundary."""
+    rig = shared_rig(
+        tmp_path, monkeypatch, start=hobart(MON, 12, 0), mode="Manual", reading=58, ct=True
+    )
+    rig.t += 30
+    _report_ct(rig, "unavailable")
+    step(rig)
+    rig.t += 5
+    _report_ct(rig, 3070.0, restored=True)
+    step(rig)
+    assert rig.runtime._circuit_boundary_on_recovery is False
+    rig.t += 5
+    powers(rig, "primary", rig.now(), grid=2570)
+    _report_ct(rig, 3070.0)
+    _capture_grid(rig)
+    step(rig)
+    assert rig.runtime._circuit_switched_at is None
+    assert rig.runtime.circuit_switch_pending is False
+    assert rig.runtime.power_budget is not None
+    assert rig.runtime.power_budget["available_before_heater_kw"] == pytest.approx(0.5, abs=0.01)
+
+
+def test_fresh_runtime_after_restart_pairs_immediately_with_a_current_grid_report(
+    tmp_path, monkeypatch
+):
+    """Restart behaviour is unchanged: a new runtime holds no fault boundary."""
+    rig = shared_rig(
+        tmp_path, monkeypatch, start=hobart(MON, 12, 0), mode="Manual", reading=58, ct=True
+    )
+    runtime = rig.runtime
+    runtime._reset_circuit_tracking()  # what a configuration change does
+    assert runtime._circuit_boundary_on_recovery is False
+    rig.t += 60
+    powers(rig, "primary", rig.now(), grid=-4500)
+    _report_ct(rig, 0.0)
+    step(rig)
+    assert runtime.power_budget is not None
+    assert runtime._circuit_switched_at is None
+
+
+def test_fault_boundary_is_consumed_once_and_later_switches_still_work(tmp_path, monkeypatch):
+    rig = shared_rig(
+        tmp_path, monkeypatch, start=hobart(MON, 12, 0), mode="Manual", reading=58, ct=True
+    )
+    rig.t += 60
+    _report_ct(rig, 0.0)
+    powers(rig, "primary", rig.now(), grid=-4500)
+    step(rig)
+    rig.t += 5
+    _report_ct(rig, "unavailable")
+    step(rig)
+    assert rig.runtime._circuit_boundary_on_recovery is True
+    rig.t += 5
+    _report_ct(rig, 0.0)
+    assert rig.runtime._circuit_boundary_on_recovery is False
+    boundary = rig.runtime._circuit_switched_at
+    assert boundary == rig.states[CT].last_reported
+    rig.t += 10
+    powers(rig, "primary", rig.now(), grid=-4500)
+    _report_ct(rig, 0.0)
+    _capture_grid(rig)
+    step(rig)
+    assert rig.runtime.power_budget is not None and rig.runtime.circuit_switch_pending is False
+    assert rig.runtime._circuit_switched_at == boundary  # steady OFF: no new boundary
+    # An ordinary later switch still sets its own boundary.
+    rig.t += 10
+    _report_ct(rig, 3070.0)
+    assert rig.runtime._circuit_switched_at > boundary

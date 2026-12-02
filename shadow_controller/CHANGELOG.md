@@ -20,6 +20,10 @@
   within the 120 s freshness window) only when the element stayed continuously
   steady since before the grid observation. Preserve 62 °C → 70 °C
   measured-boost qualification while in shadow/disabled or `confirming` states.
+  After a genuine meter fault the first recovered valid circuit report becomes the
+  new pairing boundary, so a grid observation acquired while the element state was
+  unknown can never pair with it (no false 3.57 kW surplus sample); normal start-up
+  and restart are unaffected.
 - **Complete plain-English explanations:** Add and correct reason explanations
   across all emitted decision, controller, boost, grid-sanity, and operational
   codes (`owner_override`, `12hr_override`, `not_qualified`,

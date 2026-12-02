@@ -119,6 +119,7 @@ class ShadowRuntime:
         self._circuit_steady_since = None
         self._circuit_switched_at = None
         self._circuit_had_valid = False
+        self._circuit_boundary_on_recovery = False
         self._ambiguous_since = None
         self.circuit_switching_transient = False
         self.circuit_switch_pending = False
@@ -443,7 +444,8 @@ class ShadowRuntime:
                     return
                 policy.add_meter(at, signed, heater_kw=0)
 
-    def _reset_circuit_tracking(self):
+    def _reset_circuit_tracking(self, *, fault=False):
+        had_valid = self._circuit_had_valid
         self._circuit_last_valid_state = None
         self._circuit_steady_state = None
         self._circuit_steady_since = None
@@ -452,6 +454,12 @@ class ShadowRuntime:
         self._ambiguous_since = None
         self.circuit_switching_transient = False
         self.circuit_switch_pending = False
+        # After a genuine fault in a meter that had been reading validly, the first recovered
+        # report becomes the pairing boundary (see _track_circuit). A plain reset (configuration
+        # change) or a start-up that never saw a valid report carries no such boundary.
+        self._circuit_boundary_on_recovery = bool(
+            fault and (self._circuit_boundary_on_recovery or had_valid)
+        )
 
     def _track_circuit(self, circuit: CircuitPower, now) -> bool:
         """Update Shelly steady-state tracking; return True only during a brief switching transient."""
@@ -460,7 +468,12 @@ class ShadowRuntime:
             self.circuit_switching_transient = False
             self._circuit_had_valid = True
             prev_valid = self._circuit_last_valid_state
-            if (
+            if self._circuit_boundary_on_recovery:
+                # First valid report after a genuine fault: the element state during the fault is
+                # unknown, so only grid observations acquired at or after this report may pair.
+                self._circuit_switched_at = circuit.observed_at
+                self._circuit_boundary_on_recovery = False
+            elif (
                 prev_valid in ("on", "off")
                 and circuit.state in ("on", "off")
                 and circuit.state != prev_valid
@@ -488,9 +501,9 @@ class ShadowRuntime:
             transient = 0 <= (now - since).total_seconds() <= 15
             self.circuit_switching_transient = transient
             if not transient:
-                self._reset_circuit_tracking()
+                self._reset_circuit_tracking(fault=True)
             return transient
-        self._reset_circuit_tracking()
+        self._reset_circuit_tracking(fault=True)
         return False
 
     def _circuit_paired_with_grid(self, circuit: CircuitPower, grid_observed_at) -> bool:
