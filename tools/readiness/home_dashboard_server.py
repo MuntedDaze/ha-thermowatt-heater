@@ -54,6 +54,14 @@ def seed(hass):
         "sensor.goodwe_inverter_pv_power": ("4123", power),
         "sensor.goodwe_inverter_house_consumption": ("1200", power),
         "sensor.goodwe_inverter_meter_active_power": ("2923", power),
+        "sensor.home_energy_solar_power": ("4123", power),
+        "sensor.home_energy_household_power": ("1200", power),
+        "sensor.home_energy_grid_power": (
+            "-2923",
+            power,
+        ),  # import-positive: -2923 W = 2.923 kW export
+        "sensor.home_energy_source": ("inverter", {}),
+        "binary_sensor.home_energy_data_valid": ("on", {}),
         "sensor.goodwe_inverter_today_s_pv_generation": (
             "12.4",
             {"unit_of_measurement": "kWh", "device_class": "energy"},
@@ -462,6 +470,39 @@ async def main():
 
     for card in lights_cards(document):
         card["exclude"] = demo_lights
+
+    # The demo integration also adds synthetic power/energy devices. Keep capability-based
+    # discovery active while excluding the CI-only demo platform so only the seeded fixtures show.
+    def device_energy_cards(node):
+        if isinstance(node, dict):
+            if node.get("type") in {
+                "custom:thermowatt-device-energy-page",
+                "custom:thermowatt-device-energy-card",
+            }:
+                yield node
+            for value in node.values():
+                yield from device_energy_cards(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from device_energy_cards(value)
+
+    for card in device_energy_cards(document):
+        card["exclude_platforms"] = [
+            "template",
+            "utility_meter",
+            "integration",
+            "statistics",
+            "derivative",
+            "min_max",
+            "filter",
+            "trend",
+            "goodwe",
+            "goodwe_local_server",
+            "thermann_shadow",
+            "tapo_smart_controller",
+            "emhass",
+            "demo",
+        ]
     (CONFIG / "home.yaml").write_text(
         yaml.safe_dump(document, sort_keys=False, allow_unicode=True), encoding="utf-8"
     )

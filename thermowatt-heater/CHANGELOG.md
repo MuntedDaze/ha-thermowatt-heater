@@ -1,5 +1,61 @@
 # Changelog
 
+## Controller 0.18.5 (app 1.5.1 unchanged)
+
+- **Shared energy selector & dashboard parity:** Preserve the shared
+  `sensor.home_energy_*` measurement entities (`grid_export_positive: false`)
+  and `source_entity` indicator (`Inverter` / `HK1000` / `No source`) on both
+  Home and Energy power-flow cards. Update `home_energy_package.yaml` to take
+  its power inputs from the shared `sensor.home_energy_*` selector so import,
+  export, and household consumption continue accumulating through valid
+  fallback periods without duplicating measurements or manufacturing energy
+  when unavailable, while keeping existing `unique_id`s and lifetime counters
+  unchanged. Guard `sensor.home_self_consumption_today` availability against
+  non-numeric daily solar readings.
+- **Dedicated circuit-meter commissioning readiness:** Debounce short
+  element switching transients (`power_ambiguous` for up to 15 s when a prior
+  valid reading existed) while preserving the last valid element state across
+  ambiguous ramps so `OFF → ambiguous → ON` and `ON → ambiguous → OFF`
+  transitions always enforce the true post-switch boundary and never pair a
+  pre-switch grid reading with post-switch circuit power. While awaiting the
+  first post-switch grid observation (including delayed delivery of pre-switch
+  grid observations, bounded by `grid_max_age_seconds`), block new optional
+  starts and never add transitional samples while allowing an already-authorised
+  boost to continue without spurious withdrawal. Fail closed immediately on
+  genuine faults (`unavailable`, `stale`, `unit_invalid`, `power_implausible`,
+  `unverified`, persistent ambiguity `> 15 s`), pending expiry, or source
+  changes with no silent CT-free downgrade; allow steady-state CT-to-grid
+  pairing for slower fallback grid cadences within `grid_max_age_seconds`;
+  preserve seamless 62 °C → 70 °C CT qualification while in shadow/disabled
+  or confirming states. After a genuine meter fault the first recovered valid
+  circuit report becomes the new pairing boundary, so a grid observation
+  acquired while the element state was unknown can never pair with it (no
+  false 3.57 kW surplus sample); normal start-up and restart are unaffected.
+- **Controller reason explanations:** Cover every emitted decision, controller,
+  boost, grid-sanity, and operational reason code with accurate plain-English
+  explanations (`owner_override` vs `12hr_override`, `not_qualified`,
+  `heater_meter_switching_transition`, `confirming_*`, `cloud_health_*`).
+- **Dashboard & Device Energy fixes:** Show neutral `0 W (unqualified)` instead
+  of false `Meter unavailable` for healthy uncommissioned circuit meters; show
+  damped primary-recovery hold remaining on the System view; fix mobile
+  container-query collapse and missing `≈$` prefix on Device Energy KPIs; guard
+  non-numeric states and repeated `setConfig()` calls; fix fallback dashboard
+  diagnostics attribute lookup and remove stray `model` panel key.
+- **Analysis tools:** Uncouple solar-boost policy study withdrawal timing from
+  doubtful-forecast persistence; support short-history EMHASS shadow
+  evaluation (`--history 1`) with multi-entity CSV guards. App version remains
+  1.5.1 with no bridge changes.
+
+## Controller 0.18.4 (app 1.5.1)
+
+- Alert on persistent heater-observation failures, actionable locks and
+  threatened hot water. Use accepted Smart polling deadlines for passive
+  alerts and retain unresolved incidents across Home Assistant reloads.
+- Add optional shared energy mappings with source and physical-report
+  provenance. A source change restarts solar qualification.
+- Document the owner’s notification, forecast and daily statistics audit
+  and staged migration in `docs/owner/SHARED_ENERGY.md`.
+
 ## Controller 0.18.3 (app 1.5.1 unchanged)
 
 - Targeted fault-recovery release: prevents toggling Automatic control or

@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Thermowatt dashboard pages: visual harness</title>
+<!-- Visual harness for the generated panel cards (not part of the install). Run
+     `python tests/js/preview/make_panels.py` first (writes panels.json from the real generated templates and synthetic
+     states), serve the repository root and open /tests/js/preview/harness_pages.html?page=0&cols=3&theme=dark .
+     page = index into panels.json; cols = how many Home Assistant section columns to lay the cards across.
+     Only the Thermowatt custom cards are drawn; native tiles, history graphs and the logbook are Home Assistant's. -->
+<style>
+  :root { --card-background-color:#fff; --primary-text-color:#212121; --secondary-text-color:#727272; --divider-color:#e0e0e0;
+    --primary-color:#03a9f4; --success-color:#43a047; --warning-color:#fb8c00; --error-color:#e53935; --ha-card-border-radius:12px; --secondary-background-color:#e5e5e5; }
+  :root[data-theme="dark"] { --card-background-color:#1c1c1c; --primary-text-color:#e1e1e1; --secondary-text-color:#9b9b9b;
+    --divider-color:#3a3a3a; --secondary-background-color:#282828; }
+  html, body { margin:0; }
+  body { font-family:Roboto,system-ui,sans-serif; background:#f4f4f4; }
+  :root[data-theme="dark"] body { background:#111; color:#e1e1e1; }
+  #bar { background:var(--card-background-color); border-bottom:1px solid var(--divider-color); color:var(--primary-text-color); height:56px; display:flex; align-items:center; padding:0 16px; box-sizing:border-box; }
+  #page { display:grid; gap:8px; padding:8px; box-sizing:border-box; align-items:start; }
+  .section { display:flex; flex-direction:column; gap:8px; min-width:0; }
+  ha-card { display:block; background:var(--card-background-color); border-radius:var(--ha-card-border-radius); border:1px solid var(--divider-color); color:var(--primary-text-color); }
+  ha-icon { display:inline-block; width:var(--mdc-icon-size,24px); height:var(--mdc-icon-size,24px); border-radius:50%; background:currentColor; opacity:.35; }
+</style>
+<div id="bar"></div>
+<div id="page"></div>
+<script type="module">
+  const q = new URLSearchParams(location.search);
+  if (q.get("theme") === "dark") document.documentElement.dataset.theme = "dark";
+  customElements.define("ha-card", class extends HTMLElement {});
+  await import("/homeowner/www/thermowatt-power-flow-card.js");
+  const pages = await (await fetch("/tests/js/preview/panels.json")).json();
+  const index = Number(q.get("page") || 0);
+  const cols = Number(q.get("cols") || 2);
+  const page = pages[index];
+  document.getElementById("bar").textContent = `Home Assistant app bar: ${page.page}`;
+  const root = document.getElementById("page");
+  root.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  // each card sits in its own section column, as the generated views place them
+  page.cards.forEach((config, i) => {
+    const section = document.createElement("div");
+    section.className = "section";
+    const card = document.createElement(config.type.replace("custom:", ""));
+    card.setConfig(config);
+    card.hass = { states: {}, language: "en", connection: {}, callService() {}, themes: {} };
+    section.append(card);
+    root.append(section);
+  });
+</script>

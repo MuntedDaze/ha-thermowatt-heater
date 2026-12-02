@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   accumulate,
   combine,
+  DEFAULT_EXCLUDED_PLATFORMS,
   discoverDevices,
   fmtKwh,
   fmtMoney,
@@ -33,6 +34,9 @@ const utc = (text) => Date.parse(text);
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${a} != ${b}`);
 
 // ------------------------------------------------------------------ discovery
+// The established tests below describe the explicit [tplink, tapo] list; capability mode has its own tests.
+const discover = (hass, config = {}) => discoverDevices(hass, { platforms: ["tplink", "tapo"], ...config });
+
 function registry() {
   const entities = {
     // P110 style device with every counter: lifetime, today, month, plus power
@@ -76,7 +80,7 @@ function registry() {
 }
 
 test("discovery uses registries, real device names and one source per device", () => {
-  const { devices, withoutMonitoring } = discoverDevices(registry(), {});
+  const { devices, withoutMonitoring } = discover(registry(), {});
   assert.deepEqual(devices.map((d) => d.name), ["Dryer", "Fridge plug", "Server plug"]);
   const dryer = devices.find((d) => d.name === "Dryer");
   // the lifetime counter, never today/month, and never several counters of one device added together
@@ -89,31 +93,31 @@ test("discovery uses registries, real device names and one source per device", (
 });
 
 test("a power-only device is used and flagged as an estimate", () => {
-  const server = discoverDevices(registry(), {}).devices.find((d) => d.name === "Server plug");
+  const server = discover(registry(), {}).devices.find((d) => d.name === "Server plug");
   assert.equal(server.source.kind, "power");
   assert.equal(server.estimated, true);
   assert.equal(server.source.factor, 0.001); // W -> kW
 });
 
 test("only configured platforms are considered; nothing is hardcoded", () => {
-  const onlyTapo = discoverDevices(registry(), { platforms: ["tapo"] }).devices;
+  const onlyTapo = discover(registry(), { platforms: ["tapo"] }).devices;
   assert.deepEqual(onlyTapo.map((d) => d.name), ["Fridge plug"]);
-  assert.deepEqual(discoverDevices({ entities: {}, states: {}, devices: {} }, {}).devices, []);
+  assert.deepEqual(discover({ entities: {}, states: {}, devices: {} }, {}).devices, []);
 });
 
 test("devices can be excluded by name, entity id or label, or the list limited", () => {
   const reg = registry();
   reg.entities["sensor.server_current_consumption"].labels = ["no_energy_report"];
-  assert.deepEqual(discoverDevices(reg, { exclude: ["dryer"] }).devices.map((d) => d.name), ["Fridge plug", "Server plug"]);
-  assert.deepEqual(discoverDevices(reg, { exclude: ["sensor.fridge_total_energy"] }).devices.map((d) => d.name), ["Dryer", "Server plug"]);
-  assert.deepEqual(discoverDevices(reg, { exclude_label: "no_energy_report" }).devices.map((d) => d.name), ["Dryer", "Fridge plug"]);
-  assert.deepEqual(discoverDevices(reg, { include_only: ["Fridge plug"] }).devices.map((d) => d.name), ["Fridge plug"]);
+  assert.deepEqual(discover(reg, { exclude: ["dryer"] }).devices.map((d) => d.name), ["Fridge plug", "Server plug"]);
+  assert.deepEqual(discover(reg, { exclude: ["sensor.fridge_total_energy"] }).devices.map((d) => d.name), ["Dryer", "Server plug"]);
+  assert.deepEqual(discover(reg, { exclude_label: "no_energy_report" }).devices.map((d) => d.name), ["Dryer", "Fridge plug"]);
+  assert.deepEqual(discover(reg, { include_only: ["Fridge plug"] }).devices.map((d) => d.name), ["Fridge plug"]);
 });
 
 test("a renamed device is shown under its new name and keeps its source", () => {
   const reg = registry();
   reg.devices.d1.name_by_user = "Clothes dryer";
-  const dryer = discoverDevices(reg, {}).devices.find((d) => d.name === "Clothes dryer");
+  const dryer = discover(reg, {}).devices.find((d) => d.name === "Clothes dryer");
   assert.equal(dryer.deviceId, "d1");
 });
 
@@ -122,7 +126,7 @@ test("an energy sensor with the wrong unit or no state class is ignored, not gue
   reg.states["sensor.dryer_total_consumption"].attributes.unit_of_measurement = "A";
   reg.states["sensor.dryer_today_s_consumption"].attributes.state_class = "measurement";
   reg.states["sensor.dryer_this_month_s_consumption"].attributes.state_class = undefined;
-  const dryer = discoverDevices(reg, {}).devices.find((d) => d.name === "Dryer");
+  const dryer = discover(reg, {}).devices.find((d) => d.name === "Dryer");
   assert.equal(dryer.source.kind, "power"); // fell back to measured power, flagged as estimate
 });
 
@@ -326,4 +330,138 @@ test("sorting: by value both ways, rows without data always last", () => {
   assert.deepEqual(sortRows(rows, "kwh", "asc").map((r) => r.name), ["b", "a", "none"]);
   assert.deepEqual(sortRows(rows, "cost", "desc").map((r) => r.name), ["b", "a", "none"]);
   assert.deepEqual(sortRows(rows, "name", "asc").map((r) => r.name), ["a", "b", "none"]);
+});
+
+// ------------------------------------------------------------------ capability based discovery (2 Dec 2026)
+const meter = (state = "1", cls = "energy", klass = "total_increasing", unit = "kWh") => ({
+  state,
+  attributes: { device_class: cls, state_class: klass, unit_of_measurement: unit },
+});
+
+/** A Shelly Pro 3EM in monophase mode: a parent device with aggregate entities and three circuit devices. */
+function shelly3em() {
+  const entities = {};
+  const states = {};
+  const add = (id, platform, device, key, st) => {
+    entities[id] = { platform, device_id: device, translation_key: key };
+    states[id] = st;
+  };
+  add("sensor.shelly_pro_3em_power", "shelly", "p", undefined, meter("4200", "power", "measurement", "W"));
+  add("sensor.shelly_pro_3em_energy", "shelly", "p", undefined, meter());
+  add("sensor.shelly_pro_3em_energy_returned", "shelly", "p", "energy_returned", meter());
+  for (const [dev, prefix] of [["a", "hot_water_meter"], ["b", "aircon_meter"], ["c", "oven_meter"]]) {
+    add(`sensor.${prefix}_power`, "shelly", dev, undefined, meter("1000", "power", "measurement", "W"));
+    add(`sensor.${prefix}_energy`, "shelly", dev, undefined, meter());
+    add(`sensor.${prefix}_energy_returned`, "shelly", dev, "energy_returned", meter("9", "energy"));
+    add(`sensor.${prefix}_apparent_power`, "shelly", dev, undefined, meter("1010", "apparent_power", "measurement", "VA"));
+  }
+  const devices = {
+    p: { name: "Shelly Pro 3EM" },
+    a: { name: "Shelly Pro 3EM Phase A", name_by_user: "Hot Water Meter", via_device_id: "p" },
+    b: { name: "Shelly Pro 3EM Phase B", name_by_user: "Aircon Meter", via_device_id: "p" },
+    c: { name: "Shelly Pro 3EM Phase C", name_by_user: "Oven Meter", via_device_id: "p" },
+  };
+  return { entities, states, devices };
+}
+
+test("a multi-circuit meter counts its circuits and never the parent total on top", () => {
+  const { devices, aggregates, withoutMonitoring } = discoverDevices(shelly3em(), {});
+  assert.deepEqual(devices.map((d) => d.name), ["Aircon Meter", "Hot Water Meter", "Oven Meter"]);
+  assert.deepEqual(aggregates, ["Shelly Pro 3EM"]);
+  assert.equal(withoutMonitoring, 0);
+  // a cumulative energy counter per circuit, never a power estimate
+  for (const d of devices) assert.equal(d.source.kind, "energy");
+});
+
+test("after Monophase the parent exposes nothing: its circuits are still found and nothing is an aggregate", () => {
+  const hass = shelly3em();
+  // The parent device keeps no entities once the circuits are separate devices.
+  for (const id of Object.keys(hass.entities)) {
+    if (hass.entities[id].device_id === "p") {
+      delete hass.entities[id];
+      delete hass.states[id];
+    }
+  }
+  const { devices, aggregates, withoutMonitoring } = discoverDevices(hass, {});
+  assert.deepEqual(devices.map((d) => d.name), ["Aircon Meter", "Hot Water Meter", "Oven Meter"]);
+  assert.deepEqual(aggregates, []);
+  assert.equal(withoutMonitoring, 0);
+  for (const d of devices) assert.equal(d.source.kind, "energy");
+});
+
+test("returned energy is never the consumption source, even when it is the only counter", () => {
+  const hass = shelly3em();
+  for (const id of ["sensor.hot_water_meter_energy"]) delete hass.states[id], delete hass.entities[id];
+  const hot = discoverDevices(hass, {}).devices.find((d) => d.name === "Hot Water Meter");
+  assert.equal(hot.source.kind, "power", "falls back to measured power (an estimate), not returned energy");
+  assert.equal(hot.source.entityId, "sensor.hot_water_meter_power");
+});
+
+test("a single-circuit meter with no children is counted as itself", () => {
+  const hass = shelly3em();
+  for (const dev of ["a", "b", "c"]) delete hass.devices[dev];
+  for (const id of Object.keys(hass.entities)) if (hass.entities[id].device_id !== "p") delete hass.entities[id], delete hass.states[id];
+  const { devices, aggregates } = discoverDevices(hass, {});
+  assert.deepEqual(devices.map((d) => d.name), ["Shelly Pro 3EM"]);
+  assert.deepEqual(aggregates, []);
+});
+
+test("a hub that does not measure is not an aggregate and its children are still counted", () => {
+  const hass = {
+    entities: {
+      "sensor.plug_total_energy": { platform: "tplink", device_id: "child" },
+      "sensor.hub_signal": { platform: "tplink", device_id: "hub" },
+    },
+    states: { "sensor.plug_total_energy": meter(), "sensor.hub_signal": meter("-60", "signal_strength", "measurement", "dBm") },
+    devices: { hub: { name: "Hub" }, child: { name: "Plug", via_device_id: "hub" } },
+  };
+  const { devices, aggregates, withoutMonitoring } = discoverDevices(hass, {});
+  assert.deepEqual(devices.map((d) => d.name), ["Plug"]);
+  assert.deepEqual(aggregates, []);
+  assert.equal(withoutMonitoring, 1); // the hub: counted as having no energy monitoring, never as zero
+});
+
+test("capability mode includes any metering integration but not derived, whole-house or controller ones", () => {
+  const hass = { entities: {}, states: {}, devices: {} };
+  const add = (id, platform, device, st) => {
+    hass.entities[id] = { platform, device_id: device };
+    hass.states[id] = st;
+    hass.devices[device] ||= { name: device };
+  };
+  add("sensor.zigbee_plug_energy", "zha", "zigbee", meter());
+  add("sensor.tasmota_energy", "mqtt", "tasmota", meter());
+  for (const [i, platform] of ["template", "utility_meter", "integration", "statistics", "goodwe", "goodwe_local_server", "thermann_shadow"].entries()) {
+    add(`sensor.derived_${i}_energy`, platform, `derived${i}`, meter());
+  }
+  add("sensor.phone_battery", "mobile_app", "phone", meter("80", "battery", "measurement", "%"));
+  const { devices, withoutMonitoring } = discoverDevices(hass, {});
+  assert.deepEqual(devices.map((d) => d.name), ["tasmota", "zigbee"]);
+  assert.equal(withoutMonitoring, 0, "phones and add-ons are not reported as unmetered devices");
+  // the exclusions are configurable and an explicit platform list still restricts discovery
+  assert.deepEqual(discoverDevices(hass, { exclude_platforms: ["mqtt"] }).devices.map((d) => d.name).sort(), [
+    "derived0", "derived1", "derived2", "derived3", "derived4", "derived5", "derived6", "zigbee",
+  ]);
+  assert.deepEqual(discoverDevices(hass, { platforms: ["zha"] }).devices.map((d) => d.name), ["zigbee"]);
+});
+
+test("an entity category does not disqualify a consumption counter (TP-Link registers them that way)", () => {
+  const hass = registry();
+  hass.entities["sensor.dryer_total_consumption"].entity_category = "diagnostic";
+  const dryer = discover(hass).devices.find((d) => d.name === "Dryer");
+  assert.equal(dryer.source.entityId, "sensor.dryer_total_consumption");
+});
+
+test("a device merely named 'export' still has its consumption counted", () => {
+  const hass = {
+    entities: { "sensor.export_fan_total_energy": { platform: "tplink", device_id: "x" } },
+    states: { "sensor.export_fan_total_energy": meter() },
+    devices: { x: { name: "Export fan" } },
+  };
+  assert.equal(discoverDevices(hass, {}).devices.length, 1);
+});
+
+test("a device or circuit can still be excluded by the owner, including a whole integration", () => {
+  const hass = shelly3em();
+  assert.deepEqual(discoverDevices(hass, { exclude: ["oven meter"] }).devices.map((d) => d.name), ["Aircon Meter", "Hot Water Meter"]);
+  assert.deepEqual(discoverDevices(hass, { exclude_platforms: [...DEFAULT_EXCLUDED_PLATFORMS, "shelly"] }).devices, []);
 });

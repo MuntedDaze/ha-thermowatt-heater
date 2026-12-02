@@ -165,7 +165,7 @@ test("rate entries are validated", () => {
 test("a registry device without any entity state does not break discovery", () => {
   const found = mod.discoverDevices(
     { entities: { "sensor.x_total": { platform: "tplink", device_id: "d1" } }, states: {}, devices: { d1: { name: "Dev" } } },
-    {}
+    { platforms: ["tplink"] } // explicit list: in capability mode a device with no state cannot reveal that it meters
   );
   assert.equal(found.devices.length, 0);
   assert.equal(found.withoutMonitoring, 1);
@@ -257,11 +257,163 @@ test("the Device energy page places every part and the parts share one statistic
   page.hass = hass;
   await settle();
   const parts = page._children.map((child) => child._config.part);
-  assert.deepEqual(parts, ["balance", "summary", "week", "monthly", "daily", "history"]);
+  assert.deepEqual(parts, ["balance", "summary", "week", "list", "history"]);
   const loadSize = hass.log.length;
   assert.ok(loadSize > 0 && loadSize <= 8, `one load, ${loadSize} requests`);
   page.hass = hass; // another state update: no further statistics queries
   await settle();
   assert.equal(hass.log.length, loadSize);
   assert.throws(() => new (globalThis.customElements.get("thermowatt-device-energy-page"))().setConfig({ rates: [] }), /rates/);
+});
+
+// ------------------------------------------------------------------ compact expandable device list (2 Dec 2026)
+async function listCard(spec, extra = {}, mutate = () => {}) {
+  const hass = hassFor(spec);
+  mutate(hass);
+  const card = new Card();
+  card.setConfig(config({ part: "list", ...extra }));
+  card.connectedCallback();
+  card.hass = hass;
+  await settle();
+  return { card, hass };
+}
+
+test("the list shows power, today, month and since-monitoring-began energy for every device", async () => {
+  const { card } = await listCard({ a: { name: "Fridge", kind: "energy", hour: one }, b: { name: "Dryer", kind: "energy", hour: () => 2 } });
+  const state = (await import("./support/fake_ha.mjs")).mod;
+  const t = text(card);
+  assert.match(t, /Fridge/);
+  assert.match(t, /Dryer/);
+  assert.match(t, /Since monitoring began/);
+  assert.doesNotMatch(t, /NaN|undefined|null/);
+  assert.ok(state.fmtPowerKw);
+});
+
+test("the list model carries 24 hours, 7 days, today, month and a lifetime figure per device", async () => {
+  const now = Date.now();
+  const hass = hassFor({ a: { name: "Fridge", kind: "energy", hour: one } }, { now });
+  const s = await mod.computeState(hass, config());
+  assert.equal(s.list.length, 1);
+  const row = s.list[0];
+  assert.equal(row.hours.length, 24);
+  assert.equal(row.days.length, 7);
+  assert.ok(row.today && row.today.kwh > 0);
+  assert.ok(row.month && row.month.kwh >= row.today.kwh);
+  assert.ok(row.lifetimeKwh > 0 && Number.isFinite(row.lifetimeFrom), "energy recorded since monitoring began");
+  assert.ok(row.lifetimeKwh >= row.month.kwh, "lifetime can never be less than this month");
+});
+
+test("a device without statistics shows an em dash, never zero, and is sorted last", async () => {
+  const { card } = await listCard({ a: { name: "Fridge", kind: "energy", hour: one }, b: { name: "Ghost", kind: "energy", hour: () => undefined } });
+  const html = card.sr.innerHTML;
+  const ghost = html.slice(html.indexOf("Ghost") - 40, html.indexOf("Ghost") + 400);
+  assert.match(ghost, /—/);
+  assert.ok(html.indexOf("Fridge") < html.indexOf("Ghost"), "no data is listed last");
+});
+
+test("default order is highest energy today first; the headers re-sort by power, month, lifetime and name", async () => {
+  const { card } = await listCard({
+    a: { name: "Small", kind: "energy", hour: () => 0.1 },
+    b: { name: "Big", kind: "energy", hour: () => 3 },
+    c: { name: "Medium", kind: "energy", hour: () => 1 },
+  });
+  const order = () => ["Big", "Medium", "Small"].map((n) => [n, card.sr.innerHTML.indexOf(`<span class="n">${n}`)]).sort((x, y) => x[1] - y[1]).map((x) => x[0]);
+  assert.deepEqual(order(), ["Big", "Medium", "Small"]);
+  card.sr.listeners.click({ target: { closest: (q) => (q.includes("data-sort") ? { dataset: { table: "list", sort: "name" } } : null) } });
+  assert.deepEqual(order(), ["Big", "Medium", "Small"], "names A-Z: Big, Medium, Small");
+  card.sr.listeners.click({ target: { closest: (q) => (q.includes("data-sort") ? { dataset: { table: "list", sort: "name" } } : null) } });
+  assert.deepEqual(order(), ["Small", "Medium", "Big"], "second click reverses");
+});
+
+test("sortList handles every key and always puts missing values last", () => {
+  const row = (name, power, today, month, life) => ({ name, powerKw: power, today: today === null ? null : { kwh: today }, month: month === null ? null : { kwh: month }, lifetimeKwh: life });
+  const rows = [row("b", 1, 5, 20, 100), row("a", 3, null, 10, null), row("c", null, 2, 30, 50)];
+  assert.deepEqual(mod.sortList(rows, "power", "desc").map((r) => r.name), ["a", "b", "c"]);
+  assert.deepEqual(mod.sortList(rows, "today", "desc").map((r) => r.name), ["b", "c", "a"]);
+  assert.deepEqual(mod.sortList(rows, "today", "asc").map((r) => r.name), ["c", "b", "a"]);
+  assert.deepEqual(mod.sortList(rows, "month", "desc").map((r) => r.name), ["c", "b", "a"]);
+  assert.deepEqual(mod.sortList(rows, "lifetime", "desc").map((r) => r.name), ["b", "c", "a"]);
+  assert.deepEqual(mod.sortList(rows, "name", "asc").map((r) => r.name), ["a", "b", "c"]);
+});
+
+test("rows start collapsed and the expanded state survives a refresh", async () => {
+  const { card, hass } = await listCard({ a: { name: "Fridge", kind: "energy", hour: one } });
+  assert.doesNotMatch(card.sr.innerHTML, /<details class="dl-row"[^>]* open/);
+  card.sr.listeners.toggle({ target: { matches: () => true, open: true, dataset: { id: "a" } } });
+  card.sr.listeners.click({ target: { closest: (q) => (q.includes("data-sort") ? { dataset: { table: "list", sort: "power" } } : null) } }); // forces a re-render
+  assert.match(card.sr.innerHTML, /<details class="dl-row" data-id="a" open>/);
+  card.sr.listeners.toggle({ target: { matches: () => true, open: false, dataset: { id: "a" } } });
+  card.sr.listeners.click({ target: { closest: (q) => (q.includes("data-sort") ? { dataset: { table: "list", sort: "month" } } : null) } });
+  assert.doesNotMatch(card.sr.innerHTML, /<details class="dl-row" data-id="a" open>/);
+  assert.ok(hass);
+});
+
+test("an expanded row explains partial history and that totals are not the device's lifetime counter", async () => {
+  const { card } = await listCard({ a: { name: "Fridge", kind: "energy", hour: one } });
+  const t = text(card);
+  assert.match(t, /not the device's own lifetime counter/);
+  assert.match(t, /tariff-valued estimates, not grid spending/);
+  assert.match(t, /Monitoring began/);
+});
+
+test("other electrical measurements of a device appear in its details", async () => {
+  const { card } = await listCard({ a: { name: "Hot water", kind: "energy", hour: one } }, {}, (hass) => {
+    hass.entities["sensor.a_voltage"] = { platform: "tplink", device_id: "a" };
+    hass.states["sensor.a_voltage"] = { state: "241.3", attributes: { device_class: "voltage", unit_of_measurement: "V", state_class: "measurement" } };
+    hass.entities["sensor.a_current"] = { platform: "tplink", device_id: "a" };
+    hass.states["sensor.a_current"] = { state: "12.7", attributes: { device_class: "current", unit_of_measurement: "A", state_class: "measurement" } };
+  });
+  const t = text(card);
+  assert.match(t, /Voltage 241\.3 V/);
+  assert.match(t, /Current 12\.7 A/);
+});
+
+test("a power-only device is flagged as estimated in the list", async () => {
+  const { card } = await listCard({ a: { name: "Server", kind: "power", hour: () => 100 } });
+  assert.match(card.sr.innerHTML, /class="est"/);
+  assert.match(text(card), /estimated from measured power/i);
+});
+
+test("fmtPowerKw uses watts below 1 kW and never invents a value", () => {
+  assert.equal(mod.fmtPowerKw(0.45), "450 W");
+  assert.equal(mod.fmtPowerKw(3.068), "3.07 kW");
+  assert.equal(mod.fmtPowerKw(0), "0 W"); // a measured zero is shown as zero
+  assert.equal(mod.fmtPowerKw(null), "—");
+  assert.equal(mod.fmtPowerKw(NaN), "—");
+});
+
+test("a failing lifetime query leaves since-monitoring blank without breaking the page", async () => {
+  const hass = hassFor({ a: { name: "Fridge", kind: "energy", hour: one } });
+  const original = hass.callWS;
+  hass.callWS = async (message) => {
+    if (message.period === "day") throw new Error("lifetime query failed");
+    return original(message);
+  };
+  const s = await mod.computeState(hass, config());
+  assert.equal(s.list[0].lifetimeKwh, null);
+  assert.ok(s.list[0].today, "today still loads");
+});
+
+test("the 24-hour chart labels every sixth hour, marks no-data hours as a tick and a zero as a faint bar", () => {
+  const base = Date.UTC(2026, 11, 1, 13, 0, 0);
+  const hours = Array.from({ length: 24 }, (_, i) => ({ from: base + i * HOUR, kwh: i === 3 ? null : i === 5 ? 0 : 1 }));
+  const svg = mod.hoursSvg(hours, TZ);
+  assert.equal((svg.match(/<text /g) || []).length, 4 + 1, "four hour labels (00, 06, 12, 18) plus the peak caption");
+  assert.match(svg, /no data<\/title>/);
+  assert.equal((svg.match(/opacity="\.4"/g) || []).length, 1, "the recorded zero is a faint bar");
+  assert.match(svg, /peak 1\.00 kWh\/h/);
+  assert.match(mod.hoursSvg(hours.map((h) => ({ ...h, kwh: null })), TZ), /no data in the last 24 hours/);
+});
+
+test("a device in its first day shows what is recorded; a failed lifetime query stays blank; lifetime is never below the month", () => {
+  const now = Date.UTC(2026, 11, 2, 4, 0, 0);
+  const device = { deviceId: "a", name: "A", estimated: false, powerKw: 1, electrical: [] };
+  const buckets = new Map([["a", [{ start: now - 5 * HOUR, end: now - 4 * HOUR, kwh: 2 }, { start: now - 4 * HOUR, end: now - 3 * HOUR, kwh: 3 }]]]);
+  const common = { devices: [device], daily: [], monthly: [{ deviceId: "a", data: { kwh: 5 }, partialFrom: null }], weekRows: [], past: [], buckets, now, states: {} };
+  const fresh = mod.buildListRows({ ...common, lifetime: new Map(), lifetimeLoaded: true })[0];
+  assert.equal(fresh.lifetimeKwh, 5);
+  assert.equal(fresh.lifetimeFrom, now - 5 * HOUR);
+  assert.equal(mod.buildListRows({ ...common, lifetime: new Map(), lifetimeLoaded: false })[0].lifetimeKwh, null);
+  const low = mod.buildListRows({ ...common, lifetime: new Map([["a", { kwh: 1, from: 0 }]]), lifetimeLoaded: true })[0];
+  assert.equal(low.lifetimeKwh, 5);
 });

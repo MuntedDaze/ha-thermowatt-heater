@@ -216,3 +216,87 @@ test("a gap in daylight is not called an overnight shutdown", () => {
   const runs = mod.missingRuns(buckets, from, from + 22 * HOUR, from + 23 * HOUR);
   assert.equal(mod.describeGaps(runs, "Australia/Hobart").overnight, false);
 });
+
+// ----------------------------------------------------------------------------- measured element on the Home hot water card (2 Dec 2026)
+const HWM = { ...HW, element_state: "sensor.el", element_power: "sensor.elp", energy_today: "sensor.today", boost_reason: "sensor.why" };
+const measured = (over = {}) => mod.hotWaterModel({ states: hwStates({ "sensor.el": st("on"), "sensor.elp": st("3068"), "sensor.today": st("10.8"), "sensor.why": st("sustained_full_solar_required", { short: "needs more surplus" }), ...over }) }, HWM);
+
+test("a heating element shows measured power and today's energy", () => {
+  const m = measured();
+  assert.deepEqual(m.element, { text: "Heating 3.07 kW", tone: "ok" });
+  assert.equal(m.energyToday, "10.80 kWh");
+  assert.equal(m.boostShort, "needs more surplus"); // the controller's own phrase, not frontend logic
+});
+
+test("an idle element shows idle, and a measured zero stays a zero", () => {
+  assert.deepEqual(measured({ "sensor.el": st("off"), "sensor.elp": st("0") }).element, { text: "Idle 0 W", tone: "idle" });
+  assert.deepEqual(measured({ "sensor.el": st("off"), "sensor.elp": st("6.1") }).element, { text: "Idle 6 W", tone: "idle" });
+});
+
+test("an unavailable or unverified meter is a warning, never idle and never zero", () => {
+  for (const state of ["unavailable", "unknown", "none"]) {
+    const m = measured({ "sensor.el": st(state), "sensor.elp": st("unavailable") });
+    assert.deepEqual(m.element, { text: "Meter unavailable", tone: "warn" });
+  }
+  const noPower = measured({ "sensor.elp": st("unavailable") });
+  assert.equal(noPower.element.text, "Heating", "state known, power unknown: no number is invented");
+  assert.equal(measured({ "sensor.today": st("unavailable") }).energyToday, null, "today's energy unknown is a dash, not 0");
+});
+
+test("without a mapped meter the card keeps its established Heater fact", () => {
+  const m = mod.hotWaterModel({ states: hwStates() }, HW);
+  assert.equal(m.element, null);
+  assert.equal(m.energyToday, null);
+  assert.equal(m.boostShort, null);
+});
+
+test("H-5: healthy uncommissioned Shelly shows neutral unqualified power, not Meter unavailable", () => {
+  const cfg = { ...HWM, meter_quality: "sensor.qual" };
+  const uncomm = mod.hotWaterModel(
+    { states: hwStates({ "sensor.el": st("unknown"), "sensor.qual": st("missing"), "sensor.elp": st("0.0"), "sensor.today": st("0.0") }) },
+    cfg
+  );
+  assert.deepEqual(uncomm.element, { text: "0 W (unqualified)", tone: "idle" });
+  const uncommDead = mod.hotWaterModel(
+    { states: hwStates({ "sensor.el": st("unknown"), "sensor.qual": st("missing"), "sensor.elp": st("unavailable") }) },
+    cfg
+  );
+  assert.deepEqual(uncommDead.element, { text: "Meter unavailable", tone: "warn" });
+});
+
+test("C-1: power-flow card renders active source label from source_entity during inverter and HK1000 fallback", () => {
+  const Flow = globalThis.customElements.get("thermowatt-power-flow-card");
+  assert.ok(Flow);
+  const el = new Flow();
+  el.setConfig({
+    solar_entity: "sensor.s",
+    house_entity: "sensor.h",
+    grid_entity: "sensor.g",
+    grid_export_positive: false,
+    source_entity: "sensor.src",
+    name: "Energy now",
+  });
+  const baseStates = {
+    "sensor.s": st("2000", { unit_of_measurement: "W" }),
+    "sensor.h": st("1000", { unit_of_measurement: "W" }),
+    "sensor.g": st("-1000", { unit_of_measurement: "W" }),
+  };
+  el.hass = { states: { ...baseStates, "sensor.src": st("inverter") } };
+  assert.ok(el._root.innerHTML.includes("Energy now · Inverter"));
+  el.hass = { states: { ...baseStates, "sensor.src": st("hk1000") } };
+  assert.ok(el._root.innerHTML.includes("Energy now · HK1000"));
+  el.hass = { states: { ...baseStates, "sensor.src": st("no_data") } };
+  assert.ok(el._root.innerHTML.includes("Energy now · No source"));
+});
+
+test("H-7 & M-7: DeviceEnergyPage survives repeated setConfig and stretches stack on mobile", () => {
+  const Page = globalThis.customElements.get("thermowatt-device-energy-page");
+  assert.ok(Page);
+  const el = new Page();
+  const cfg = { rates: [{ effective_from: null, offpeak: 0.1419, peak: 0.1907 }], platforms: "auto" };
+  el.setConfig(cfg);
+  el._build();
+  assert.ok(el.shadowRoot.innerHTML.includes(".stack{display:flex;align-items:stretch}"));
+  el.setConfig(cfg);
+  assert.doesNotThrow(() => el._build());
+});

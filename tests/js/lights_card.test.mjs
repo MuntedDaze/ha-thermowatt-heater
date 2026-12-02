@@ -145,3 +145,42 @@ test("a light without a friendly name gets a readable name, not its entity ID", 
   assert.deepEqual(names(hass), ["Hall light"]);
   assert.equal(mod.prettyEntityName("light.kitchen_island_lamp"), "Kitchen island lamp");
 });
+
+test("troubleshooting is collapsed by default and an unlabelled lamp-like switch is never shown as a light", () => {
+  const hass = homeWith({ "light.hall": light("Hall"), "switch.garden_lamp": { state: "on", attributes: { friendly_name: "Garden lamp" } }, "switch.garage_relay": { state: "off", attributes: { friendly_name: "Garage relay" } } });
+  const card = make(hass, { diagnostics: true });
+  const html = card.sr.innerHTML;
+  assert.match(html, /<details class="diag"><summary>Troubleshooting: why some lights are not shown/);
+  assert.doesNotMatch(html, /<details class="diag" open>/, "never expanded by default");
+  assert.match(html, /Troubleshooting: switches that look like lamps/);
+  assert.equal(tiles(card), 1, "only the real light is a tile; the lamp-like switch is only a hint");
+  assert.deepEqual(names(hass), ["Hall"]);
+});
+
+test("a switch the owner labels show_as_light appears; firmware, garage and fan switches never do", () => {
+  const hass = homeWith(
+    {
+      "switch.porch": { state: "on", attributes: { friendly_name: "Porch relay" } },
+      "switch.garage_door_relay": { state: "off", attributes: { friendly_name: "Garage door relay" } },
+      "switch.main_fan": { state: "off", attributes: { friendly_name: "Main fan" } },
+      "switch.plug_auto_update": { state: "on", attributes: { friendly_name: "Plug auto update" } },
+    },
+    { "switch.porch": { labels: ["show_as_light"] }, "switch.plug_auto_update": { entity_category: "config" } }
+  );
+  assert.deepEqual(names(hass), ["Porch relay"]);
+});
+
+test("a plug's own settings are never offered as lamps, but a real lamp plug still is", () => {
+  const sw = (name, state = "on") => ({ state, attributes: { friendly_name: name } });
+  const hass = homeWith(
+    {
+      "switch.bubble_lamp_auto_update_enabled": sw("Bubble Lamp Auto-update enabled"),
+      "switch.dining_room_light_auto_off_enabled": sw("Dining Room Light Auto-off enabled"),
+      "switch.garden_lamp_plug": sw("Garden lamp plug", "off"),
+      "switch.porch_light_settings": sw("Porch light settings"),
+    },
+    { "switch.porch_light_settings": { entity_category: "config" } },
+  );
+  const found = mod.discoverLights(hass, { discover: true });
+  assert.deepEqual(found.candidates.map((c) => c.entityId), ["switch.garden_lamp_plug"]);
+});

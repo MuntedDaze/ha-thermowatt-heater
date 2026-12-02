@@ -405,8 +405,6 @@ def test_settings_navigation_is_compact_and_correct(home):
     assert paths == {
         "/config/integrations/integration/thermann_shadow",
         "/config/integrations/integration/tapo_smart_controller",
-        "/config/automation/dashboard",  # Lights page: edit the evening schedule
-        "/config/labels",  # Lights page: label a light
     }
     for item in walk(view(data, "hot-water")):
         if item.get("icon") == "mdi:cog-outline" and item["type"] == "tile":
@@ -558,14 +556,17 @@ def test_hot_water_diagnostics_show_plain_english_not_internal_codes():
         "sensor.thermann_shadow_next_intended_action": "wait_for_off_peak",
         "sensor.thermann_shadow_next_heating_start": "2026-11-22T23:00:00+11:00",
         "sensor.thermann_shadow_solar_boost_status": "no_qualified_session",
-        "sensor.thermann_shadow_why_thermowatt_made_this_decision": "peak_no_grid_heating",
+        "sensor.thermann_shadow_decision_code": {
+            "state": "peak_no_grid_heating",
+            "attributes": {"why": "Peak tariff period. No grid heating."},
+        },
         "sensor.thermann_shadow_last_command_result": "confirmed",
         "sensor.thermann_shadow_cloud_requests_in_last_24_hours": "31",
     }
     text = render(card["content"], states, NOW)
     assert "_" not in text  # no internal identifiers
     assert "**Next action** Wait for off peak" in text and "**Next heating start** 23:00" in text
-    assert "**Why this decision** Peak no grid heating" in text
+    assert "**Why this decision** Peak tariff period. No grid heating." in text
     blank = render(card["content"], {}, NOW)
     assert "—" in blank and "none planned" in blank  # missing values are dashes, not guesses
 
@@ -635,7 +636,8 @@ def test_doors_view_shows_plain_status_and_never_implies_locked(home):
     assert (front["value"], front["tone"]) == ("Closed", "ok")
     assert front["detail"] == "lock status not available through Home Assistant"
     assert model["badge"]["text"] == "Monitoring only"
-    assert "does not mean the front door is locked" in model["lines"][0]
+    # the long explanatory paragraph is gone: the pill and the concise status are the whole message
+    assert not model["lines"]
     text = json.dumps(model)
     assert "lock_integration_unavailable" not in text and "Locked" not in text
     # an open or unknown contact is never shown as healthy
@@ -736,18 +738,19 @@ def test_power_flow_uses_verified_measured_entities_and_native_fallback_has_no_c
 ):
     data, _ = home
     card = next(c for c in walk(data) if c.get("type") == "custom:thermowatt-power-flow-card")
-    assert card["solar_entity"] == "sensor.goodwe_inverter_pv_power"
-    assert card["house_entity"] == "sensor.goodwe_inverter_house_consumption"
-    assert card["grid_entity"] == "sensor.goodwe_inverter_meter_active_power"
-    assert card["grid_export_positive"] is True
+    assert card["solar_entity"] == "sensor.home_energy_solar_power"
+    assert card["house_entity"] == "sensor.home_energy_household_power"
+    assert card["grid_entity"] == "sensor.home_energy_grid_power"
+    assert card["grid_export_positive"] is False
+    assert card["source_entity"] == "sensor.home_energy_source"
     assert "custom:" not in json.dumps(native[0])
     assert "em_" not in json.dumps(data)
 
 
 # ------------------------------------------------------------------ energy package
-GRID = "sensor.goodwe_inverter_meter_active_power"
-PV = "sensor.goodwe_inverter_pv_power"
-HOUSE = "sensor.goodwe_inverter_house_consumption"
+GRID = "sensor.home_energy_grid_power"
+PV = "sensor.home_energy_solar_power"
+HOUSE = "sensor.home_energy_household_power"
 SOLAR_TODAY = "sensor.goodwe_inverter_today_s_pv_generation"
 IMPORT_TOTAL = "sensor.goodwe_inverter_meter_total_energy_import"
 EXPORT_TOTAL = "sensor.goodwe_inverter_meter_total_energy_export"
@@ -807,19 +810,20 @@ def value(unique, states, now=DAY_NOW, package=None):
 
 
 def test_kw_conversion_directions_and_three_decimals():
-    states = {PV: {"state": "4123"}, HOUSE: {"state": "1200"}, GRID: {"state": "2923"}}
+    # Shared Home Energy selector grid power is import-positive: -2923 W = exporting 2.923 kW.
+    states = {PV: {"state": "4123"}, HOUSE: {"state": "1200"}, GRID: {"state": "-2923"}}
     assert value("home_solar_power_kw", states) == (True, 4.123)
     assert value("home_house_power_kw", states) == (True, 1.2)
     assert value("home_grid_export_kw", states) == (True, 2.923)
     assert value("home_grid_import_kw", states) == (True, 0.0)
     assert value("home_grid_state", states) == (True, "Grid Export")
-    importing = {PV: {"state": "800"}, HOUSE: {"state": "3000"}, GRID: {"state": "-2200"}}
+    importing = {PV: {"state": "800"}, HOUSE: {"state": "3000"}, GRID: {"state": "2200"}}
     assert value("home_grid_import_kw", importing) == (True, 2.2)
     assert value("home_grid_state", importing) == (True, "Grid Import")
 
 
 def test_night_zero_and_idle_flows():
-    assert value("home_grid_state", {GRID: {"state": "-400"}}) == (True, "Grid Import")
+    assert value("home_grid_state", {GRID: {"state": "400"}}) == (True, "Grid Import")
     assert value("home_solar_power_kw", {PV: {"state": "0"}}) == (True, 0.0)
     assert value("home_grid_state", {GRID: {"state": "3"}}) == (True, "Grid Idle")
     assert value("home_grid_state", {GRID: {"state": "0"}}) == (True, "Grid Idle")
@@ -1023,11 +1027,15 @@ def test_estimate_requires_a_full_day_and_fresh_power():
 def test_daily_meters_keep_their_ids_and_use_measured_sources():
     package = build.build_package()
     meters = package["utility_meter"]
+    # unique IDs unchanged: the package upgrades in place and keeps accumulated data. The hot water meter is a new,
+    # additive daily meter on the dedicated circuit counter (a counter reset starts a new cycle).
     assert sorted(meters) == [
         "home_consumption_meter",
         "home_grid_export_meter",
         "home_grid_import_meter",
-    ]  # unique IDs unchanged: the package upgrades in place and keeps accumulated data
+        "home_hot_water_meter",
+    ]
+    assert meters["home_hot_water_meter"]["source"] == "sensor.hot_water_meter_energy"
     assert all(m["cycle"] == "daily" for m in meters.values())
     assert meters["home_grid_import_meter"]["source"] == IMPORT_TOTAL
     assert meters["home_grid_export_meter"]["source"] == EXPORT_TOTAL
@@ -1088,6 +1096,18 @@ def test_energy_panel_shows_collecting_text_instead_of_unavailable_tiles(home):
     # missing figures are dashes, never zero
     blank = panel_json(panel, {STATUS: "ready"}, DAY_NOW)
     assert {s["value"] for s in blank["stats"]} == {"—"}
+
+
+def test_energy_page_gives_the_whole_house_balance_its_own_column(home):
+    data, _ = home
+    sections = view(data, "energy")["sections"]
+    kinds = [[c.get("type") for c in sec["cards"]] for sec in sections]
+    assert kinds == [
+        ["custom:thermowatt-power-flow-card"],
+        [PANEL, "history-graph"],
+        ["custom:thermowatt-device-energy-card"],
+    ]
+    assert sections[2]["cards"][0]["part"] == "balancemini"
 
 
 # ------------------------------------------------------------------ the custom card
@@ -1178,10 +1198,9 @@ def test_no_device_list_or_device_entity_is_hardcoded(home):
         "timezone",
         "house",
     }
-    assert card["platforms"] == [
-        "tplink",
-        "tapo",
-    ]  # discovery scope only: devices come from the registries
+    # capability based discovery (2 Dec 2026): every integration that meters energy is considered,
+    # derived helpers, whole-house sources and controllers are skipped inside the card.
+    assert card["platforms"] == "auto"
     assert "exclude" not in card and "include_only" not in card
     text = json.dumps(view(data, "device-energy"))
     # the only entity IDs are the inverter's verified whole-house sources, taken from the mapping
@@ -1290,8 +1309,11 @@ def test_device_energy_is_one_full_width_page_card_in_a_panel_view(home):
     assert "part" not in v["cards"][0] and "grid_options" not in v["cards"][0]
     js = (ROOT / "homeowner/www/thermowatt-power-flow-card.js").read_text(encoding="utf-8")
     page = js[js.index("class ThermowattDeviceEnergyPage") :]
-    for part in ("balance", "summary", "week", "monthly", "daily", "history"):
+    # The compact device list replaces the separate Today and month-to-date tables, which it duplicates.
+    for part in ("balance", "summary", "week", "list", "history"):
         assert f'["{part}"' in page  # every part is placed on the page
+    for retired in ("monthly", "daily"):
+        assert f'["{retired}"' not in page
     assert "@container" in page  # responsive by container query, not by the sections grid
 
 
@@ -1398,6 +1420,64 @@ def test_hot_water_panel_is_large_type_plain_english(home):
     assert m["columns"] == 2
 
 
+def _hot_water_group_rows(model):
+    return {g["title"]: {r["label"]: r for r in g["rows"]} for g in model["groups"]}
+
+
+def test_hot_water_panel_explains_element_boost_and_controller_from_controller_attributes(home):
+    data, ent = home
+    ids = {name: eid for eid, name in ent.thermowatt_names.items()}
+    card = view(data, "hot-water")["sections"][0]["cards"][0]
+    states = {
+        **HW_STATES,
+        ids["Hot water measured element state"]: "off",
+        ids["Hot water meter quality"]: "missing",
+        ids["Measured surplus excluding element"]: "2.4",
+        ids["Enable optional solar boost"]: "on",
+        ids["Solar boost reason"]: {
+            "state": "forecast_doubts_sun_needs_longer_surplus",
+            "attributes": {
+                "why": "The forecast doubts the sun, so it waits for 30 minutes of surplus."
+            },
+        },
+        ids["Automatic control reason"]: {
+            "state": "baseline_45",
+            "attributes": {"why": "Holding the 45 degree baseline."},
+        },
+        ids["Commands in last 24 hours"]: "3",
+        ids["Cloud requests in last 24 hours"]: "31",
+        ids["Cloud poll interval"]: "1200",
+        "sensor.hot_water_meter_power": "0.0",
+        "sensor.home_hot_water_meter": "1.254",
+    }
+    groups = _hot_water_group_rows(panel_json(card, states))
+    assert set(groups) == {"Heating element", "Solar boost", "Controller"}
+    element = groups["Heating element"]
+    assert element["Element"]["value"] == "Off"
+    assert element["Circuit meter reading"]["value"] == "0 W"  # a genuine zero is shown, not hidden
+    assert element["Energy today"]["value"] == "1.25 kWh"
+    # Qualification is not claimed: the meter is read but not commissioned.
+    assert element["Circuit meter"]["value"] == "No circuit meter qualified"
+    assert element["Circuit meter"]["tone"] == "warn"
+    boost = groups["Solar boost"]
+    assert boost["Optional boost"]["value"] == "Allowed"
+    assert boost["Why"]["value"].startswith("The forecast doubts the sun")
+    assert boost["Surplus before the heater"]["value"] == "2.4 kW"
+    ctrl = groups["Controller"]
+    assert ctrl["Why the heater is in this state"]["value"] == "Holding the 45 degree baseline."
+    assert ctrl["Commands in 24 h"]["value"] == "3"
+    assert ctrl["Cloud check interval"]["value"] == "1200 s"
+
+
+def test_hot_water_panel_groups_show_dashes_when_the_controller_is_silent(home):
+    data, _ = home
+    card = view(data, "hot-water")["sections"][0]["cards"][0]
+    groups = _hot_water_group_rows(panel_json(card, {}))
+    for rows in groups.values():
+        for label, row in rows.items():
+            assert row["value"] is None, label  # never a guessed number or text
+
+
 def test_hot_water_panel_reported_and_desired_targets_and_override_expiry(home):
     data, _ = home
     card = view(data, "hot-water")["sections"][0]["cards"][0]
@@ -1463,17 +1543,25 @@ def test_diagnostics_panel_shows_plain_english_not_internal_codes(home):
         "sensor.thermann_shadow_next_intended_action": "wait_for_off_peak",
         "sensor.thermann_shadow_next_heating_start": "2026-11-22T23:00:00+11:00",
         "sensor.thermann_shadow_solar_boost_status": "no_qualified_session",
-        "sensor.thermann_shadow_why_thermowatt_made_this_decision": "peak_no_grid_heating",
+        "sensor.thermann_shadow_decision_code": {
+            "state": "peak_no_grid_heating",
+            "attributes": {"why": "Peak: no grid heating"},
+        },
         "sensor.thermann_shadow_last_command_result": "confirmed",
         "sensor.thermann_shadow_cloud_requests_in_last_24_hours": "31",
     }
     rows = {r["label"]: r["value"] for r in panel_json(card, states)["rows"]}
     assert rows["Next action"] == "Wait for off peak" and rows["Next heating start"] == "23:00"
     assert (
-        rows["Why this decision"] == "Peak no grid heating"
+        rows["Why this decision"] == "Peak: no grid heating"
         and rows["Cloud requests in 24 h"] == "31"
     )
     assert "_" not in json.dumps(rows)
+    # No frontend decision logic: the sentence comes from the controller's own `why` attribute.
+    quiet = panel_json(
+        card, {**states, "sensor.thermann_shadow_decision_code": "peak_no_grid_heating"}
+    )
+    assert {r["label"]: r["value"] for r in quiet["rows"]}["Why this decision"] is None
     blank = {r["label"]: r["value"] for r in panel_json(card, {})["rows"]}
     assert blank["Next heating start"] == "none planned" and blank["Plan"] is None
 
@@ -1609,6 +1697,36 @@ def test_bathroom_panel_shows_two_large_numbers_and_the_shower_status(home):
     assert [h["value"] for h in blank["heroes"]] == [None, None]  # dashes, never zero
 
 
+def test_bathroom_panel_does_not_repeat_what_the_control_tiles_already_say(home):
+    data, _ = home
+    section = stack(data, "Main Bathroom")
+    card = section["cards"][0]
+    prefix = "tapo_smart_controller_main_bathroom"
+    states = {
+        f"binary_sensor.{prefix}_towel_rail_heating": {
+            "state": "on",
+            "attributes": {"summary": "Heating — 2 h 53 min left (automatic)"},
+        },
+        f"binary_sensor.{prefix}_fan_running": {
+            "state": "off",
+            "attributes": {"summary": "Off — normal"},
+        },
+        f"sensor.{prefix}_towel_rail_remaining_time": "2h 53m",
+        f"sensor.{prefix}_background_humidity": "46",
+        f"sensor.{prefix}_fan_status": {"state": "idle", "attributes": {"reason": "Monitoring."}},
+    }
+    model = panel_json(card, states)
+    labels = [r["label"] for g in model["groups"] for r in g["rows"]]
+    # the fan and towel-rail state and the time left live on the control tiles directly below
+    assert labels == ["Learned background humidity", "Why the fan is in this state"]
+    tiles = [c for c in walk(section) if c.get("type") == "tile"]
+    entities = {t["entity"] for t in tiles} | {
+        n for c in walk(section) for n in [c.get("entity")] if n
+    }
+    assert f"binary_sensor.{prefix}_towel_rail_heating" in entities
+    assert f"binary_sensor.{prefix}_fan_running" in entities
+
+
 def test_settings_panel_only_navigates(home):
     data, _ = home
     panel = next(
@@ -1648,3 +1766,295 @@ def test_panel_templates_are_valid_for_every_view(home, generic):
                     model = panel_json(card, states)
                     assert isinstance(model, dict) and model["title"]
                     assert "{{" not in json.dumps(model) and "{%" not in json.dumps(model)
+
+
+def test_lights_page_is_just_the_lights_and_the_optional_schedule_tiles(home):
+    """No explanatory panel, no 'not installed' note, no setup links on the everyday page."""
+    data, _ = home
+    page = view(data, "lights")
+    text = json.dumps(page)
+    for removed in (
+        "two hours before",
+        "optional schedule file",
+        "Light labels",
+        "Edit automations",
+    ):
+        assert removed not in text
+    sections = page["sections"]
+    assert len(sections) == 2
+    assert [c["type"] for c in sections[0]["cards"]] == ["custom:thermowatt-lights-card"]
+    # schedule tiles appear only when the owner's opt-in automations exist (conditional on their state)
+    assert all(c["type"] == "conditional" for c in sections[1]["cards"])
+    # discovery troubleshooting stays available, collapsed, inside the lights card
+    js = (ROOT / "homeowner/www/thermowatt-power-flow-card.js").read_text(encoding="utf-8")
+    assert '<details class="diag" open>' not in js
+    assert "Troubleshooting: why some lights are not shown" in js
+
+
+def test_doors_page_keeps_monitoring_only_without_a_paragraph_or_lock_claims(home):
+    data, _ = home
+    text = json.dumps(view(data, "doors"))
+    assert "Monitoring only: no garage" not in text and "physical Tapo button" not in text
+    assert "Locked" not in text and "mdi:lock" not in text
+    assert "lock" not in json.dumps([a for a in actions(data) if "door" in json.dumps(a).lower()])
+
+
+# ------------------------------------------------------------------ System health groups (2 Dec 2026)
+def system_model(home, **overrides):
+    data, ent = home
+    panel = next(
+        c for c in walk(view(data, "system")) if c.get("type") == "custom:thermowatt-panel-card"
+    )
+    states = {
+        ent.thermowatt("sensor", "Controller fault"): {"state": "none", "attributes": {}},
+        ent.thermowatt("sensor", "Cloud health"): "ok",
+        ent.thermowatt("sensor", "Automatic control state"): "normal_storage_62",
+        ent.tapo("sensor", "Electricity Tariff Status"): "off_peak",
+        ent.tapo("sensor", "Active Health Warnings"): "0",
+        ent.tapo("binary_sensor", "Controller Health Problem"): "off",
+        ent.tapo("binary_sensor", "Simulation Mode Active"): "off",
+        "sensor.home_energy_source": {
+            "state": "inverter",
+            "attributes": {"reason": "primary_valid", "inverter_valid": True, "hk1000_valid": True},
+        },
+        "sensor.home_energy_data_age": "12",
+        "sun.sun": "above_horizon",
+        "sensor.hot_water_meter_power": {"state": "0", "age": 8},
+        "sensor.aircon_meter_power": {"state": "6", "age": 8},
+        "sensor.oven_meter_power": {"state": "0", "age": 8},
+        "input_datetime.emhass_forecast_generated": (NOW - timedelta(minutes=12)).isoformat(),
+        "sensor.p_pv_forecast": "4200",
+    }
+    for key, value in overrides.items():
+        if value is None:
+            states.pop(key, None)
+        else:
+            states[key] = value
+    return panel_json(panel, states)
+
+
+def rows(model, title):
+    return {r["label"]: r for g in model["groups"] if g["title"] == title for r in g["rows"]}
+
+
+def test_system_page_shows_energy_shelly_and_forecast_health_and_a_single_attention_line(home):
+    model = system_model(home)
+    titles = [g["title"] for g in model["groups"]]
+    assert titles[0] == "Needs attention"
+    assert {
+        "Energy measurement",
+        "Dedicated circuit meters (Shelly)",
+        "Solar forecast (EMHASS)",
+        "Thermowatt",
+        "Tapo Smart Controller",
+    } <= set(titles)
+    assert rows(model, "Needs attention")["Right now"]["value"] == "Nothing needs attention"
+    assert rows(model, "Energy measurement")["Whole-house measurement"]["tone"] == "ok"
+    assert (
+        rows(model, "Dedicated circuit meters (Shelly)")["Hot water meter"]["value"] == "Reporting"
+    )
+    assert rows(model, "Solar forecast (EMHASS)")["Solar forecast"]["value"] == "Available"
+
+
+def test_a_healthy_fallback_is_not_a_failure_but_no_data_is(home):
+    fallback = system_model(
+        home,
+        **{
+            "sensor.home_energy_source": {
+                "state": "hk1000",
+                "attributes": {
+                    "reason": "primary_invalid",
+                    "inverter_valid": False,
+                    "hk1000_valid": True,
+                },
+            }
+        },
+    )
+    energy = rows(fallback, "Energy measurement")
+    assert (
+        energy["Whole-house measurement"]["tone"] == "info"
+        and "healthy fallback" in energy["Whole-house measurement"]["value"]
+    )
+    assert rows(fallback, "Needs attention")["Right now"]["value"] == "Nothing needs attention"
+    failure = system_model(
+        home,
+        **{
+            "sensor.home_energy_source": {
+                "state": "no_data",
+                "attributes": {
+                    "reason": "both_invalid",
+                    "inverter_valid": False,
+                    "hk1000_valid": False,
+                },
+            }
+        },
+    )
+    assert rows(failure, "Energy measurement")["Whole-house measurement"]["tone"] == "bad"
+    assert (
+        "No whole-house energy measurement"
+        in rows(failure, "Needs attention")["Right now"]["value"]
+    )
+
+
+def test_inverter_standby_overnight_is_expected_not_a_warning(home):
+    overnight = system_model(
+        home,
+        **{
+            "sun.sun": "below_horizon",
+            "sensor.home_energy_source": {
+                "state": "hk1000",
+                "attributes": {
+                    "reason": "primary_invalid",
+                    "inverter_valid": False,
+                    "hk1000_valid": True,
+                },
+            },
+        },
+    )
+    inverter = rows(overnight, "Energy measurement")["GoodWe inverter"]
+    assert inverter["tone"] == "idle" and "expected" in inverter["value"]
+    daytime = system_model(
+        home,
+        **{
+            "sensor.home_energy_source": {
+                "state": "hk1000",
+                "attributes": {
+                    "reason": "primary_invalid",
+                    "inverter_valid": False,
+                    "hk1000_valid": True,
+                },
+            }
+        },
+    )
+    assert rows(daytime, "Energy measurement")["GoodWe inverter"]["tone"] == "warn"
+
+
+def test_an_unavailable_shelly_circuit_is_flagged_and_a_quiet_steady_one_is_only_a_warning(home):
+    gone = system_model(home, **{"sensor.hot_water_meter_power": {"state": "unavailable"}})
+    assert rows(gone, "Dedicated circuit meters (Shelly)")["Hot water meter"]["tone"] == "bad"
+    assert "Hot water meter unavailable" in rows(gone, "Needs attention")["Right now"]["value"]
+    quiet = system_model(home, **{"sensor.aircon_meter_power": {"state": "6", "age": 900}})
+    row = rows(quiet, "Dedicated circuit meters (Shelly)")["Aircon meter"]
+    assert row["tone"] == "warn" and "No report for 15 min" in row["value"]
+    assert rows(quiet, "Needs attention")["Right now"]["value"] == "Nothing needs attention"
+
+
+def test_forecast_health_never_blocks_and_says_so(home):
+    stale = system_model(
+        home,
+        **{
+            "input_datetime.emhass_forecast_generated": (NOW - timedelta(minutes=90)).isoformat(),
+            "sensor.p_pv_forecast": "unavailable",
+        },
+    )
+    forecast = rows(stale, "Solar forecast (EMHASS)")
+    assert forecast["Forecast last updated"]["tone"] == "warn"
+    assert (
+        forecast["Solar forecast"]["tone"] == "warn"
+        and "hot water still runs" in forecast["Solar forecast"]["value"]
+    )
+    assert rows(stale, "Needs attention")["Right now"]["value"] == "Nothing needs attention"
+
+
+def test_controller_and_tapo_problems_are_listed_as_needing_attention(home):
+    data, ent = home
+    model = system_model(
+        home,
+        **{
+            ent.thermowatt("sensor", "Controller fault"): {
+                "state": "command_not_applied",
+                "attributes": {},
+            },
+            ent.tapo("binary_sensor", "Controller Health Problem"): "on",
+        },
+    )
+    text = rows(model, "Needs attention")["Right now"]["value"]
+    assert "Heating control problem" in text and "Tapo controller problem" in text
+
+
+def test_the_generic_profile_without_health_inputs_still_renders(generic):
+    data, ent = generic
+    panel = next(
+        c for c in walk(view(data, "system")) if c.get("type") == "custom:thermowatt-panel-card"
+    )
+    states = {ent.thermowatt("sensor", "Cloud health"): "ok"}
+    model = panel_json(panel, states)
+    assert [g["title"] for g in model["groups"]] == [
+        "Needs attention",
+        "Thermowatt",
+        "Tapo Smart Controller",
+    ]
+
+
+def test_homeowner_dashboard_preserves_live_shared_selector_and_source_entity(home):
+    """C-1: Home and Energy power-flow cards must preserve the live shared selector + source_entity."""
+    data, _ = home
+    home_card = next(
+        c for c in walk(view(data, "home")) if c.get("type") == "custom:thermowatt-home-page"
+    )
+    energy_flow = next(
+        c
+        for c in walk(view(data, "energy"))
+        if c.get("type") == "custom:thermowatt-power-flow-card"
+    )
+    for cfg in (home_card["flow"], energy_flow):
+        assert cfg["solar_entity"] == "sensor.home_energy_solar_power"
+        assert cfg["house_entity"] == "sensor.home_energy_household_power"
+        assert cfg["grid_entity"] == "sensor.home_energy_grid_power"
+        assert cfg["grid_export_positive"] is False
+        assert cfg["source_entity"] == "sensor.home_energy_source"
+    assert (
+        home_card["hot_water"]["meter_quality"] == "sensor.thermann_shadow_hot_water_meter_quality"
+    )
+
+
+def test_system_page_surfaces_inverter_recovery_and_damped_hold_when_inverter_valid(home):
+    """H-6: primary_recovering is emitted while inverter_valid=true and must not be shadowed."""
+    normal_rec = system_model(
+        home,
+        **{
+            "sensor.home_energy_source": {
+                "state": "hk1000",
+                "attributes": {
+                    "reason": "primary_recovering",
+                    "inverter_valid": True,
+                    "hk1000_valid": True,
+                    "recovery_hold_remaining_s": 0,
+                },
+            }
+        },
+    )
+    inv_row = rows(normal_rec, "Energy measurement")["GoodWe inverter"]
+    assert "Recovering: waiting for three good reports" in inv_row["value"]
+    assert inv_row["tone"] == "info"
+
+    held_rec = system_model(
+        home,
+        **{
+            "sensor.home_energy_source": {
+                "state": "hk1000",
+                "attributes": {
+                    "reason": "primary_recovering",
+                    "inverter_valid": True,
+                    "hk1000_valid": True,
+                    "recovery_hold_remaining_s": 245,
+                },
+            }
+        },
+    )
+    inv_held = rows(held_rec, "Energy measurement")["GoodWe inverter"]
+    assert "Recovering: holding fallback (5 min left)" in inv_held["value"]
+    assert inv_held["tone"] == "info"
+
+
+def test_panel_cards_never_emit_bogus_numeric_model_and_native_fallback_uses_valid_decision_entity(
+    home, native
+):
+    """M-7 & H-8: no panel_card emits model: 12; native fallback never references removed why entity."""
+    data, _ = home
+    for card in walk(data):
+        if card.get("type") == PANEL:
+            assert not isinstance(card.get("model"), int), card
+    native_text = json.dumps(native[0])
+    assert "sensor.thermann_shadow_why_thermowatt_made_this_decision" not in native_text
+    assert "sensor.thermann_shadow_decision_code" in native_text

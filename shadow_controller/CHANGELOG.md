@@ -1,5 +1,62 @@
 # Thermann Controller (formerly Thermann Shadow Planner)
 
+## 0.18.5 — shared energy parity, circuit-meter robustness, explanations & dashboard polish (app 1.5.1 unchanged)
+
+- **Circuit-meter commissioning readiness:** Debounce brief switching
+  transients (`power_ambiguous`, <= 15 s after a prior valid reading) while
+  preserving the last valid element state across ambiguous ramps so `OFF →
+  ambiguous → ON` and `ON → ambiguous → OFF` transitions always enforce the
+  true post-switch boundary and never pair pre-switch grid power with
+  post-switch circuit power. Treat a post-switch circuit reading awaiting its
+  first fresh post-switch grid observation (including delayed pre-switch grid
+  delivery, bounded by `grid_max_age_seconds`) as a bounded switching
+  transition: no transitional sample is added and no new optional start is
+  allowed, while an already-authorised boost continues cleanly until the next
+  post-switch grid report arrives. Fail closed immediately on genuine meter
+  faults (`unavailable`, `stale`, `unit_invalid`, `power_implausible`,
+  `unverified`, persistent ambiguity > 15 s), pending expiry, or source
+  changes with no silent downgrade to CT-free operation. Pair steady-state
+  circuit readings against slower fallback grid sources (e.g. 60 s cadence
+  within the 120 s freshness window) only when the element stayed continuously
+  steady since before the grid observation. Preserve 62 °C → 70 °C
+  measured-boost qualification while in shadow/disabled or `confirming` states.
+  After a genuine meter fault the first recovered valid circuit report becomes the
+  new pairing boundary, so a grid observation acquired while the element state was
+  unknown can never pair with it (no false 3.57 kW surplus sample); normal start-up
+  and restart are unaffected.
+- **Complete plain-English explanations:** Add and correct reason explanations
+  across all emitted decision, controller, boost, grid-sanity, and operational
+  codes (`owner_override`, `12hr_override`, `not_qualified`,
+  `heater_meter_switching_transition`, `confirming_*`, `cloud_health_*`).
+- **Dashboard & templates:** Preserve shared `sensor.home_energy_*` selector
+  mappings and `source_entity` indicator across Home and Energy power-flow
+  cards; use the shared `sensor.home_energy_*` selector as the power input for
+  `home_energy_package.yaml` so energy accounting continues across valid
+  fallback periods without fabricating energy during unavailable periods; fix
+  `sensor.home_self_consumption_today` availability when solar generation is
+  unavailable; distinguish healthy uncommissioned circuit meters from
+  unavailable meters on the Home card; display damped primary-recovery hold
+  state on the System view; fix mobile Device Energy container layout, `≈$`
+  estimate prefix, numeric parsing, repeated `setConfig()`, and fallback
+  diagnostics `why` rendering.
+- **Policy study & shadow evaluation tools:** Uncouple solar-boost withdrawal
+  window from doubtful-forecast persistence in `tools/boost_policy_study.py`;
+  fix `tools/boost_margin_replay.py` and `tools/emhass_load_shadow_eval.py`.
+  Entry schema remains 1.6; operating policy defaults and production boost
+  policy (`veto`) are unchanged. App remains 1.5.1.
+
+## 0.18.4 — notification reliability and shared energy (app 1.5.1)
+
+- Report forecast and circuit-meter gaps as diagnostics. Consolidate status
+  and cloud alerts, allow startup and routine confirmation to settle, and
+  resolve notices silently after recovery.
+- Accept an optional external energy selector. Each power sample needs its
+  original timestamp, matching source and valid data. A source change or loss
+  clears surplus evidence and invokes the existing optional-heat loss checks.
+- Entry schema remains 1.6. Existing direct mappings work without edits.
+  Switching shared mappings requires verifying meter direction and renewing
+  the grid-only commissioning record, where used.
+
 ## 0.18.3 — fault lifecycle, command audit timestamps, and System dashboard fault display (app 1.5.1 unchanged)
 
 Addresses the post-commissioning findings observed on 26 November 2026 (09:41 AEDT). Thermann Hot Water bridge remains at 1.5.1 with no bridge code changes.

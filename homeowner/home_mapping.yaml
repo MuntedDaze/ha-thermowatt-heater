@@ -12,10 +12,11 @@ version: 2
 profile: homeowner
 place: Rokeby, TAS
 energy:
-  grid_power: {entity: sensor.goodwe_inverter_meter_active_power, status: verified}   # W, signed
-  grid_export_positive: true            # owner-verified HK1000 sign: positive = exporting
-  solar_power: {entity: sensor.goodwe_inverter_pv_power, status: verified}            # W
-  house_power: {entity: sensor.goodwe_inverter_house_consumption, status: verified}   # W
+  grid_power: {entity: sensor.home_energy_grid_power, status: verified}          # W, signed (import-positive, inverter/HK1000 selector)
+  grid_export_positive: false           # shared Home Energy selector convention: positive = importing
+  solar_power: {entity: sensor.home_energy_solar_power, status: verified}        # W (inverter/HK1000 selector)
+  house_power: {entity: sensor.home_energy_household_power, status: verified}    # W (inverter/HK1000 selector)
+  source_entity: {entity: sensor.home_energy_source, status: verified}           # inverter | hk1000 | no_data
   solar_today_energy: {entity: sensor.goodwe_inverter_today_s_pv_generation, status: verified}   # kWh, resets daily
   grid_import_total: {entity: sensor.goodwe_inverter_meter_total_energy_import, status: verified}  # kWh lifetime
   grid_export_total: {entity: sensor.goodwe_inverter_meter_total_energy_export, status: verified}  # kWh lifetime
@@ -62,7 +63,8 @@ doors:
 # peak/off-peak windows come from energy_monitoring/entity_map.yaml (the same source as the energy package).
 # `rates` is append-only: add a new entry when prices change; older periods keep the rate in force then.
 device_energy:
-  platforms: [tplink, tapo]         # integrations whose devices are considered
+  platforms: auto                   # auto = every integration that meters energy (derived helpers, the whole-house
+                                    # sources and the controllers are skipped); or an explicit list, e.g. [tplink, tapo, shelly]
   exclude: []                       # device names or entity IDs to leave out
   include_only: []                  # if set, only these devices
   exclude_label: ""                 # or: any Home Assistant label ID that marks a device as excluded
@@ -74,3 +76,21 @@ device_energy:
   # once the start date of the current prices is known, put it here to make history after that date verified.
   rates:
     - {effective_from: null, offpeak: 0.1419, peak: 0.1907}
+
+# System page health groups. Each input is optional: a group is shown only when its entities are named here.
+# `energy_source` is the shared selector sensor (state inverter | hk1000 | no_data, with validity attributes).
+system_health:
+  energy_source: sensor.home_energy_source
+  energy_data_age: sensor.home_energy_data_age
+  shelly_circuits:                  # power entity of each dedicated circuit meter
+    - {name: Hot water meter, entity: sensor.hot_water_meter_power}
+    - {name: Aircon meter, entity: sensor.aircon_meter_power}
+    - {name: Oven meter, entity: sensor.oven_meter_power}
+  emhass_generated: input_datetime.emhass_forecast_generated
+  pv_forecast: sensor.p_pv_forecast
+
+# Dedicated hot water circuit meter (Shelly Pro 3EM channel A). Optional: the Home hot water summary shows the measured
+# element power and today's energy when named here; today's energy is a daily utility meter added to the energy package.
+hot_water_meter:
+  power: sensor.hot_water_meter_power
+  energy: sensor.hot_water_meter_energy

@@ -18,19 +18,31 @@ whole-house Energy view and **read-only**: it never sends a command and never po
 
 ## Layout
 
-The view is one full-width **page card** (`thermowatt-device-energy-page`, in a panel view) that arranges six
-parts with container queries: on a wide screen the whole-house **balance hero** (two columns) sits beside a column
-with the **summary**, the **last seven days** and the **month to date**, with the **Today** table and the
-**monthly history** underneath; on a laptop it is two columns and on a phone one. The parts are instances of the
-same card with a `part` option (`balance`, `summary`, `week`, `monthly`, `daily`, `history`; default `all`) and
-they **share one statistics load**, so the page makes the same number of queries as a single card would. (A
-panel view is used because Home Assistant's sections grid does not always honour a wide section.)
+The view is one full-width **page card** (`thermowatt-device-energy-page`, in a panel view) that arranges four
+stacked sections with container queries: a top row placing **summary** beside the **last seven days** (stacking
+into a single full-width column on narrow screens), a full-width **whole-house balance hero** (`balance`), and a
+full-width **device list** (`list`) with **Today**, **Month**, and **Monthly** tabs (sortable by power, today, or
+month, with expandable per-device detail rows). The parts are instances of the same card with a `part` option
+(`summary`, `week`, `balance`, `list`; legacy parts `monthly`, `daily`, `history` and default `all` remain
+supported) and they **share one statistics load**, so the page makes the same number of queries as a single card
+would. (A panel view is used because Home Assistant's sections grid does not always honour a wide section.)
 
 ## Discovery (nothing hardcoded)
 
-At run time the card reads Home Assistant's device and entity registries and finds every device of the configured
-platforms (default `tplink` and `tapo`, i.e. the core TP-Link/Tapo integration and the common custom Tapo
-integration) that has energy-monitoring sensors:
+At run time the card reads Home Assistant's device and entity registries and finds every device that has
+energy-monitoring sensors. Discovery is **capability based** (`platforms: auto`, the default): any integration is
+considered (TP-Link/Tapo, Shelly, and any future one) except those whose energy sensors are not a device's own
+consumption: helpers derived from other sensors (`template`, `utility_meter`, `integration`, `statistics`,
+`derivative`, `min_max`, `filter`, `trend`), the whole-house sources (`goodwe`, `goodwe_local_server`) and this
+project's controllers (`thermann_shadow`, `tapo_smart_controller`, `emhass`). Change that list with
+`exclude_platforms`, or restrict discovery to named integrations with an explicit `platforms: [tplink, tapo]`:
+
+0. **Aggregate meters are not counted on top of their circuits.** A device that other metering devices of the same
+   integration hang off (`via_device`) is an aggregate. A Shelly Pro 3EM in monophase mode is a parent device
+   (the whole 3EM) with three circuit devices; only the three circuits are counted, and the parent is shown in a
+   note ("1 aggregate meter not counted"). A single-circuit meter with no children is counted as itself.
+   **Returned, exported or produced energy is never a source**; neither are today/yesterday counters of another
+   period (see below).
 
 1. **One source per device**, so today / month / lifetime counters of the same device are never added together:
    the best cumulative counter (`device_class: energy`, state class `total` or `total_increasing`, unit kWh/Wh/MWh;
@@ -43,7 +55,9 @@ integration) that has energy-monitoring sensors:
 
 **Include / exclude.** In `homeowner/home_mapping.yaml` (`device_energy`): `exclude` (device names or entity IDs),
 `include_only`, or `exclude_label` (any Home Assistant label ID). Regenerate and paste the dashboard again. **Adding a
-device** needs nothing: new energy-capable Tapo devices appear automatically.
+device** needs nothing: new energy-capable devices from any metering integration appear automatically.
+`exclude_platforms` and the label also keep an unwanted integration or circuit out (for example an upstream
+whole-house meter from a future integration).
 
 ## Whole-house energy balance
 

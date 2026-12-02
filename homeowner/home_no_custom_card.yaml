@@ -948,9 +948,9 @@ views:
       title: Power, last 24 hours
       hours_to_show: 24
       entities:
-      - sensor.goodwe_inverter_pv_power
-      - sensor.goodwe_inverter_house_consumption
-      - sensor.goodwe_inverter_meter_active_power
+      - sensor.home_energy_solar_power
+      - sensor.home_energy_household_power
+      - sensor.home_energy_grid_power
       grid_options:
         columns: 12
     column_span: 3
@@ -1421,7 +1421,7 @@ views:
 
         {% set boost = states(''sensor.thermann_shadow_solar_boost_status'') %}
 
-        {% set why = states(''sensor.thermann_shadow_why_thermowatt_made_this_decision'') %}
+        {% set why = state_attr(''sensor.thermann_shadow_decision_code'', ''why'') %}
 
         {% set last = states(''sensor.thermann_shadow_last_command_result'') %}
 
@@ -1435,7 +1435,7 @@ views:
 
         - **Solar boost** {{ nice(boost) if boost not in bad else ''—'' }}
 
-        - **Why this decision** {{ nice(why) if why not in bad else ''—'' }}
+        - **Why this decision** {{ why if (why is not none and why not in bad) else ''—'' }}
 
         - **Last command** {{ nice(last) if last not in bad else ''—'' }}
 
@@ -2318,11 +2318,6 @@ views:
       hold_action:
         action: none
       vertical: false
-      grid_options:
-        columns: 12
-    - type: markdown
-      content: 'Monitoring only: no garage Open/Close/Stop and no lock controls. The garage is operated
-        by its physical Tapo button, and a closed door contact does not mean the front door is locked.'
       grid_options:
         columns: 12
   - type: grid
