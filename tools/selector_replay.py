@@ -134,7 +134,7 @@ def meter_gate(series):
 
 
 def summarise(selected, start):
-    switches = sum(1 for a, b in zip(selected, selected[1:]) if a != b)
+    switches = sum(1 for a, b in zip(selected, selected[1:], strict=False) if a != b)
     stretches, begin = [], None
     for i, s in enumerate(selected):
         if s == "hk1000" and begin is None:

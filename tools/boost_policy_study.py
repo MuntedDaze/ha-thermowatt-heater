@@ -465,7 +465,7 @@ def real_surplus_by_minute(csv_path, tz_hours=11):
     rows.sort(key=lambda r: r[0])
     out = {}
     local = timezone(timedelta(hours=tz_hours))
-    for (t, v), (t2, _) in zip(rows, rows[1:]):
+    for (t, v), (t2, _) in zip(rows, rows[1:], strict=False):
         if v is None:
             continue
         end = min(t2, t + timedelta(minutes=10))
