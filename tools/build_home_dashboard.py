@@ -1018,8 +1018,37 @@ HOT_WATER_PANEL_TEMPLATE = (
 {% set poll = states('@@POLL@@') %}
 {% set last = states('@@LAST@@') %}
 {% set ends = states('@@ENDS@@') %}
+{% set el_state = states('@@ELSTATE@@') %}
+{% set qual = states('@@QUAL@@') %}
+{% set surplus = states('@@SURPLUS@@') %}
+{% set b_on = states('@@BENABLED@@') %}
+{% set b_why = state_attr('@@BREASON@@', 'why') %}
+{% set c_why = state_attr('@@CREASON@@', 'why') %}
+{% set cmds = states('@@CMDS@@') %}
+{% set reqs = states('@@REQS@@') %}
+{% set interval = states('@@INTERVAL@@') %}
+@@METER_SETS@@
 {% set ctrl_names = {'automatic': 'Automatic', 'guest': '12 h override', 'holiday': 'Holiday', 'disabled': 'Off'} %}
 {% set tariff_names = {'off_peak': 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder'} %}
+{% set qual_names = {'verified': 'Commissioned', 'unverified': 'Not yet commissioned', 'missing': 'No circuit meter qualified'} %}
+{% set groups = [
+  {'title': 'Heating element', 'rows': [
+    {'label': 'Element', 'value': nice(el_state) if el_state not in bad else none, 'tone': 'info' if el_state == 'on' else 'idle'},
+@@METER_ROWS@@    {'label': 'Circuit meter', 'value': qual_names.get(qual, nice(qual)) if qual not in bad else none, 'tone': 'ok' if qual == 'verified' else 'warn'}
+  ]},
+  {'title': 'Solar boost', 'rows': [
+    {'label': 'Optional boost', 'value': 'Allowed' if b_on == 'on' else ('Switched off' if b_on == 'off' else none)},
+    {'label': 'Status', 'value': nice(boost) if boost not in bad else none},
+    {'label': 'Why', 'value': b_why if b_why else none},
+    {'label': 'Surplus before the heater', 'value': (('%.1f' | format(surplus | float(0))) ~ ' kW') if surplus not in bad else none}
+  ]},
+  {'title': 'Controller', 'rows': [
+    {'label': 'Why the heater is in this state', 'value': c_why if c_why else none},
+    {'label': 'Commands in 24 h', 'value': cmds if cmds not in bad else none},
+    {'label': 'Cloud requests in 24 h', 'value': reqs if reqs not in bad else none},
+    {'label': 'Cloud check interval', 'value': ((interval | int(0)) ~ ' s') if interval not in bad else none}
+  ]}
+] %}
 {% set target = ('Target ' ~ ('%d' | format(tgt_r | float(0) | round(0)) ) ~ ' °C') if tgt_r not in bad else none %}
 {% set desired = (' · desired ' ~ ('%d' | format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not in bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0))) else '' %}
 {% set stats = [
@@ -1036,6 +1065,7 @@ HOT_WATER_PANEL_TEMPLATE = (
   'hero': {'label': 'Water temperature', 'value': ('%.1f' | format(t | float(0))) if t not in bad else none, 'unit': '°C',
            'caption': (('Updated ' ~ (age | int(0)) ~ ' min ago') if age not in bad else 'Age unknown') ~ ' · last poll ' ~ (hhmm(last) if last not in bad else '—')},
   'stats': stats,
+  'groups': groups,
   'columns': 2
 } | tojson }}
 """
@@ -1059,7 +1089,31 @@ def hot_water_panel(ent, columns=12):
         .replace("@@POLL@@", ent.thermowatt("sensor", "Next cloud poll"))
         .replace("@@LAST@@", last_poll)
         .replace("@@ENDS@@", ent.thermowatt("sensor", "12hr Override ends"))
+        .replace("@@ELSTATE@@", ent.thermowatt("sensor", "Hot water measured element state"))
+        .replace("@@QUAL@@", ent.thermowatt("sensor", "Hot water meter quality"))
+        .replace("@@SURPLUS@@", ent.thermowatt("sensor", "Measured surplus excluding element"))
+        .replace("@@BENABLED@@", ent.thermowatt("switch", "Enable optional solar boost"))
+        .replace("@@BREASON@@", ent.thermowatt("sensor", "Solar boost reason"))
+        .replace("@@CREASON@@", ent.thermowatt("sensor", "Automatic control reason"))
+        .replace("@@CMDS@@", ent.thermowatt("sensor", "Commands in last 24 hours"))
+        .replace("@@REQS@@", ent.thermowatt("sensor", "Cloud requests in last 24 hours"))
+        .replace("@@INTERVAL@@", ent.thermowatt("sensor", "Cloud poll interval"))
     )
+    meter = hot_water_meter_entities(ent)
+    sets, rows = "", ""
+    if meter.get("element_power"):
+        sets += "{% set el_w = states('" + meter["element_power"] + "') %}\n"
+        rows += (
+            "    {'label': 'Circuit meter reading', 'value': (('%d' | format(el_w | float(0) | round(0))) ~ ' W')"
+            " if el_w not in bad else none},\n"
+        )
+    if meter.get("energy_today"):
+        sets += "{% set el_kwh = states('" + meter["energy_today"] + "') %}\n"
+        rows += (
+            "    {'label': 'Energy today', 'value': (('%.2f' | format(el_kwh | float(0))) ~ ' kWh')"
+            " if el_kwh not in bad else none},\n"
+        )
+    template = template.replace("@@METER_SETS@@\n", sets).replace("@@METER_ROWS@@", rows)
     return panel_card(template, columns)
 
 
@@ -1070,7 +1124,7 @@ DIAGNOSTICS_PANEL_TEMPLATE = (
 {% set nxt = states('@@NEXT@@') %}
 {% set start = states('@@START@@') %}
 {% set boost = states('@@BOOST@@') %}
-{% set why = states('@@WHY@@') %}
+{% set why = state_attr('@@WHY@@', 'why') %}
 {% set last = states('@@LAST@@') %}
 {% set reqs = states('@@REQS@@') %}
 {{ {
@@ -1081,7 +1135,7 @@ DIAGNOSTICS_PANEL_TEMPLATE = (
     {'label': 'Next action', 'value': nice(nxt) if nxt not in bad else none},
     {'label': 'Next heating start', 'value': hhmm(start) if start not in bad else 'none planned'},
     {'label': 'Solar boost', 'value': nice(boost) if boost not in bad else none},
-    {'label': 'Why this decision', 'value': nice(why) if why not in bad else none},
+    {'label': 'Why this decision', 'value': why if why else none},
     {'label': 'Last command', 'value': nice(last) if last not in bad else none},
     {'label': 'Cloud requests in 24 h', 'value': reqs if reqs not in bad else none}
   ]
@@ -1097,7 +1151,7 @@ def diagnostics_panel(ent, columns=12):
         .replace("@@NEXT@@", ent.thermowatt("sensor", "Next intended action"))
         .replace("@@START@@", ent.thermowatt("sensor", "Next heating start"))
         .replace("@@BOOST@@", ent.thermowatt("sensor", "Solar boost status"))
-        .replace("@@WHY@@", ent.thermowatt("sensor", "Why Thermowatt made this decision"))
+        .replace("@@WHY@@", ent.thermowatt("sensor", "Decision code"))
         .replace("@@LAST@@", ent.thermowatt("sensor", "Last command result"))
         .replace("@@REQS@@", ent.thermowatt("sensor", "Cloud requests in last 24 hours"))
     )

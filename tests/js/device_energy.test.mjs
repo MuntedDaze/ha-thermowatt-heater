@@ -373,6 +373,22 @@ test("a multi-circuit meter counts its circuits and never the parent total on to
   for (const d of devices) assert.equal(d.source.kind, "energy");
 });
 
+test("after Monophase the parent exposes nothing: its circuits are still found and nothing is an aggregate", () => {
+  const hass = shelly3em();
+  // The parent device keeps no entities once the circuits are separate devices.
+  for (const id of Object.keys(hass.entities)) {
+    if (hass.entities[id].device_id === "p") {
+      delete hass.entities[id];
+      delete hass.states[id];
+    }
+  }
+  const { devices, aggregates, withoutMonitoring } = discoverDevices(hass, {});
+  assert.deepEqual(devices.map((d) => d.name), ["Aircon Meter", "Hot Water Meter", "Oven Meter"]);
+  assert.deepEqual(aggregates, []);
+  assert.equal(withoutMonitoring, 0);
+  for (const d of devices) assert.equal(d.source.kind, "energy");
+});
+
 test("returned energy is never the consumption source, even when it is the only counter", () => {
   const hass = shelly3em();
   for (const id of ["sensor.hot_water_meter_energy"]) delete hass.states[id], delete hass.entities[id];

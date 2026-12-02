@@ -1403,6 +1403,64 @@ def test_hot_water_panel_is_large_type_plain_english(home):
     assert m["columns"] == 2
 
 
+def _hot_water_group_rows(model):
+    return {g["title"]: {r["label"]: r for r in g["rows"]} for g in model["groups"]}
+
+
+def test_hot_water_panel_explains_element_boost_and_controller_from_controller_attributes(home):
+    data, ent = home
+    ids = {name: eid for eid, name in ent.thermowatt_names.items()}
+    card = view(data, "hot-water")["sections"][0]["cards"][0]
+    states = {
+        **HW_STATES,
+        ids["Hot water measured element state"]: "off",
+        ids["Hot water meter quality"]: "missing",
+        ids["Measured surplus excluding element"]: "2.4",
+        ids["Enable optional solar boost"]: "on",
+        ids["Solar boost reason"]: {
+            "state": "forecast_doubts_sun_needs_longer_surplus",
+            "attributes": {
+                "why": "The forecast doubts the sun, so it waits for 30 minutes of surplus."
+            },
+        },
+        ids["Automatic control reason"]: {
+            "state": "baseline_45",
+            "attributes": {"why": "Holding the 45 degree baseline."},
+        },
+        ids["Commands in last 24 hours"]: "3",
+        ids["Cloud requests in last 24 hours"]: "31",
+        ids["Cloud poll interval"]: "1200",
+        "sensor.hot_water_meter_power": "0.0",
+        "sensor.home_hot_water_meter": "1.254",
+    }
+    groups = _hot_water_group_rows(panel_json(card, states))
+    assert set(groups) == {"Heating element", "Solar boost", "Controller"}
+    element = groups["Heating element"]
+    assert element["Element"]["value"] == "Off"
+    assert element["Circuit meter reading"]["value"] == "0 W"  # a genuine zero is shown, not hidden
+    assert element["Energy today"]["value"] == "1.25 kWh"
+    # Qualification is not claimed: the meter is read but not commissioned.
+    assert element["Circuit meter"]["value"] == "No circuit meter qualified"
+    assert element["Circuit meter"]["tone"] == "warn"
+    boost = groups["Solar boost"]
+    assert boost["Optional boost"]["value"] == "Allowed"
+    assert boost["Why"]["value"].startswith("The forecast doubts the sun")
+    assert boost["Surplus before the heater"]["value"] == "2.4 kW"
+    ctrl = groups["Controller"]
+    assert ctrl["Why the heater is in this state"]["value"] == "Holding the 45 degree baseline."
+    assert ctrl["Commands in 24 h"]["value"] == "3"
+    assert ctrl["Cloud check interval"]["value"] == "1200 s"
+
+
+def test_hot_water_panel_groups_show_dashes_when_the_controller_is_silent(home):
+    data, _ = home
+    card = view(data, "hot-water")["sections"][0]["cards"][0]
+    groups = _hot_water_group_rows(panel_json(card, {}))
+    for rows in groups.values():
+        for label, row in rows.items():
+            assert row["value"] is None, label  # never a guessed number or text
+
+
 def test_hot_water_panel_reported_and_desired_targets_and_override_expiry(home):
     data, _ = home
     card = view(data, "hot-water")["sections"][0]["cards"][0]
@@ -1468,17 +1526,25 @@ def test_diagnostics_panel_shows_plain_english_not_internal_codes(home):
         "sensor.thermann_shadow_next_intended_action": "wait_for_off_peak",
         "sensor.thermann_shadow_next_heating_start": "2026-11-22T23:00:00+11:00",
         "sensor.thermann_shadow_solar_boost_status": "no_qualified_session",
-        "sensor.thermann_shadow_why_thermowatt_made_this_decision": "peak_no_grid_heating",
+        "sensor.thermann_shadow_decision_code": {
+            "state": "peak_no_grid_heating",
+            "attributes": {"why": "Peak: no grid heating"},
+        },
         "sensor.thermann_shadow_last_command_result": "confirmed",
         "sensor.thermann_shadow_cloud_requests_in_last_24_hours": "31",
     }
     rows = {r["label"]: r["value"] for r in panel_json(card, states)["rows"]}
     assert rows["Next action"] == "Wait for off peak" and rows["Next heating start"] == "23:00"
     assert (
-        rows["Why this decision"] == "Peak no grid heating"
+        rows["Why this decision"] == "Peak: no grid heating"
         and rows["Cloud requests in 24 h"] == "31"
     )
     assert "_" not in json.dumps(rows)
+    # No frontend decision logic: the sentence comes from the controller's own `why` attribute.
+    quiet = panel_json(
+        card, {**states, "sensor.thermann_shadow_decision_code": "peak_no_grid_heating"}
+    )
+    assert {r["label"]: r["value"] for r in quiet["rows"]}["Why this decision"] is None
     blank = {r["label"]: r["value"] for r in panel_json(card, {})["rows"]}
     assert blank["Next heating start"] == "none planned" and blank["Plan"] is None
 
