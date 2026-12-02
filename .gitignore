@@ -35,3 +35,6 @@ request_usage.json
 # Local exact-commit owner handoffs (not public releases).
 /owner-staging/
 /.audit-remediation-*.txt
+
+# uv is not part of this project's dependency policy (pip + pinned requirements-dev.txt)
+uv.lock
