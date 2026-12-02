@@ -19,7 +19,6 @@ from bisect import bisect_right
 from dataclasses import replace
 from datetime import timedelta
 import json
-import math
 from pathlib import Path
 import sys
 
