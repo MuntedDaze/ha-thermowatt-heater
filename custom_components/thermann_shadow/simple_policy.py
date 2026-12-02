@@ -74,6 +74,12 @@ class PolicySettings:
     optional_heat_margin: float = 0.02  # $/kWh saving needed for heat not otherwise needed
     pause_min_saving: float = 0.30  # $ a later window must save to justify a pause
     qualify: timedelta = QUALIFY
+    # Owner decision D-08 (pending). What a pessimistic EMHASS forecast does to a boost that the
+    # MEASURED surplus already pays for: "veto" (established: the boost is rejected on value) or
+    # "persist" (the measured surplus must instead be sustained for ``qualify_doubtful``). Setting
+    # ``qualify_doubtful`` equal to ``qualify`` makes the forecast purely advisory.
+    forecast_doubt: str = "veto"
+    qualify_doubtful: timedelta = 3 * QUALIFY
     withdraw: timedelta = WITHDRAW
     command_spacing: timedelta = SPACING
     # One decision tick (1 min) plus the bridge's pre-command refresh, POST and
@@ -94,7 +100,12 @@ class PolicySettings:
             or not 0 <= self.boost_useful_fraction <= 1
         ):
             raise ValueError("policy_preferences_invalid")
-        if self.peak_start_kw < self.element_kw or self.solar_floor_kw <= 0:
+        if (
+            self.peak_start_kw < self.element_kw
+            or self.solar_floor_kw <= 0
+            or self.qualify_doubtful < self.qualify
+            or self.forecast_doubt not in ("veto", "persist")
+        ):
             raise ValueError("policy_solar_thresholds_invalid")
         if not timedelta(minutes=1) <= self.peak_lead <= self.command_spacing:
             raise ValueError("policy_peak_lead_invalid")
@@ -348,7 +359,7 @@ class SimplePolicy:
         self.samples.append(
             (at, max(0.0, grid_kw), available, measured >= self.s.element_kw * 2 / 3)
         )
-        cutoff = at - 2 * max(self.s.qualify, self.s.withdraw)
+        cutoff = at - 2 * max(self.s.qualify, self.s.withdraw, self.s.qualify_doubtful)
         while self.samples and self.samples[0][0] < cutoff:
             self.samples.popleft()
         while self.unmeasured and self.unmeasured[0][1] < cutoff:
@@ -418,8 +429,8 @@ class SimplePolicy:
             and all(smp[1] > self.s.peak_import_tolerance_kw for smp in recent)
         )
 
-    def surplus_qualified(self, now: datetime) -> bool:
-        """At least ``qualify`` of MEASURED time with every report passing.
+    def surplus_qualified(self, now: datetime, qualify: timedelta | None = None) -> bool:
+        """At least ``qualify`` (default ``self.s.qualify``) of MEASURED time with every report passing.
 
         Walk back from the latest report. Every report on the way must be
         genuine (no report gap over the meter age), after the last reset and
@@ -444,7 +455,7 @@ class SimplePolicy:
             if available < self.s.peak_start_kw:
                 return False
             measured = (latest - at) - self._unmeasured_within(at, latest)
-            if measured >= self.s.qualify:
+            if measured >= (qualify or self.s.qualify):
                 return True
             newer = at
         return False
@@ -669,37 +680,56 @@ class SimplePolicy:
             return reject("boost_cannot_finish_before_peak")
         horizon = now + timedelta(hours=max(hours, SLOT.total_seconds() / 3600))
         measured = self.typical_available(now)
-        if snap.forecast:
-            # A usable forecast refines the measured surplus after its first 30 min.
-            profile = self.surplus_profile(now, horizon, snap.forecast, measured)
-        else:
-            # 0.18.1 (forecast independence): without a usable forecast the boost
-            # is priced on the qualified measured surplus alone. Solar boosting
-            # must not depend on EMHASS; if the sun fades, the measured-import
-            # withdrawal (WITHDRAW) ends it, so the assumption is bounded.
-            profile = [measured or 0.0] * max(1, math.ceil((horizon - now) / SLOT))
         later = min((t.rate for t in self.tariffs if t.kind != "peak"), default=0)
         price = tariff_at(now, self.tariffs, s.tariff_clock, s.time_zone).rate
-        cost = sum(
-            self.mixed_cost(kw, p)
-            for kw, p in zip(profile, self._prices(now, len(profile)), strict=True)
-        ) / len(profile)
-        if peak:
-            cost = self.mixed_cost(self.typical_available(now), price)
         extra = info["boost_extra_kwh"]
         # Explicit demand assumption and a bounded standby allowance. Neither
         # is learned evidence or permission to weaken measured import guards.
         use_hours = min(12, max(0, ((end - now).total_seconds() / 3600 if end else 12)))
         loss = extra * min(0.25, 0.01 * use_hours) * later
-        saving = extra * s.boost_useful_fraction * later - extra * cost - loss
+        threshold = max(s.boost_min_saving, extra * s.optional_heat_margin)
+
+        def priced(profile):
+            cost = sum(
+                self.mixed_cost(kw, p)
+                for kw, p in zip(profile, self._prices(now, len(profile)), strict=True)
+            ) / len(profile)
+            if peak:
+                cost = self.mixed_cost(measured, price)
+            return extra * s.boost_useful_fraction * later - extra * cost - loss, cost
+
+        # Pricing on the measured surplus alone: what the sun is doing now, held for
+        # the whole boost. This is the whole price when no usable forecast exists.
+        slots = max(1, math.ceil((horizon - now) / SLOT))
+        saving, cost = priced([measured or 0.0] * slots)
+        doubted = False
+        if snap.forecast:
+            # A usable forecast refines the measured surplus after its first 30 min.
+            f_saving, f_cost = priced(self.surplus_profile(now, horizon, snap.forecast, measured))
+            if f_saving >= threshold or s.forecast_doubt == "veto":
+                # Forecast agrees (the normal 10-minute test), or the established policy: a
+                # forecast that doubts the sun vetoes the boost on value.
+                saving, cost = f_saving, f_cost
+            else:
+                # "persist": the forecast doubts the sun will last but no longer vetoes a boost
+                # the MEASURED surplus pays for (1 Dec 2026: 3.8-4.6 kW export for over an hour
+                # was rejected on forecast value alone). The measured surplus must instead prove
+                # itself for ``qualify_doubtful``. A fading sun still ends the boost through the
+                # measured-import withdrawal, cooldown and command spacing.
+                doubted = True
+                info["boost_forecast_saving_aud"] = round(f_saving, 4)
         info.update(
             boost_expected_saving_aud=round(saving, 4),
             boost_standby_allowance_aud=round(loss, 4),
             boost_useful_fraction=s.boost_useful_fraction,
             boost_cost_aud_per_kwh=round(cost, 4),
         )
-        if saving < max(s.boost_min_saving, extra * s.optional_heat_margin):
+        if saving < threshold:
             return reject("boost_value_below_switching_margin")
+        if doubted:
+            info["boost_forecast_doubted"] = True
+            if not self.surplus_qualified(now, s.qualify_doubtful):
+                return reject("forecast_doubts_sun_needs_longer_surplus")
         info["boost_heating_hours"] = round(hours, 2)
         info.update(boost_eligible=True, boost_reason="useful_solar_value_exceeds_margin")
         return True, info
