@@ -13,9 +13,22 @@
  *              source_entity (optional active energy source sensor).
  */
 
-export const GREEN = "#43a047";
-export const ORANGE = "#fb8c00";
+export const GREEN = "#4caf50"; // solar and direct use
+export const ORANGE = "#ffb300"; // grid import and attention
+export const CYAN = "#26c6da"; // grid export
 export const GREY = "#9e9e9e";
+/** The one colour language. Green = solar / direct use, amber = grid import / attention, cyan = export,
+ *  blue = household, purple = measured devices, grey = unmeasured. Labels and signs always accompany colour. */
+export const PALETTE = {
+  solar: "#4caf50",
+  import: "#ffb300",
+  export: "#26c6da",
+  house: "#4f8ff7",
+  devices: "#a37ee8",
+  unmeasured: "#8b95a1",
+};
+const PALETTE_CSS = `--tw-solar:${PALETTE.solar};--tw-import:${PALETTE.import};--tw-export:${PALETTE.export};--tw-house:${PALETTE.house};--tw-devices:${PALETTE.devices};--tw-unmeasured:${PALETTE.unmeasured};`;
+const paletteColour = (name, fallback = "var(--primary-color,#03a9f4)") => (PALETTE[name] ? PALETTE[name] : name || fallback);
 const SPEED_KW_SECONDS = 3; // chevron travel time = 3 / kW seconds ...
 const MIN_SECONDS = 0.5; // ... never faster than 0.5 s
 const MAX_SECONDS = 8; // ... never slower than 8 s
@@ -109,7 +122,7 @@ const GEOMETRY = {
   solarToGrid: { p: [[222, 86], [260, 120], [300, 135], [318, 156]] },
   gridToHouse: { p: [[296, 190], [104, 190]] },
 };
-const COLOURS = { solarToHouse: GREEN, solarToGrid: GREEN, gridToHouse: ORANGE };
+const COLOURS = { solarToHouse: GREEN, solarToGrid: CYAN, gridToHouse: ORANGE };
 
 function pathD(key) {
   const p = GEOMETRY[key].p;
@@ -165,12 +178,12 @@ export function renderSvg(model, reduceMotion = false) {
       return `<path id="tw-${key}" d="${pathD(key)}" fill="none" stroke="${colour}" stroke-width="${active ? 3 : 2}" stroke-linecap="round" opacity="${active ? 0.9 : 0.55}"/>${moving}`;
     })
     .join("");
-  const gridColour = { import: ORANGE, export: GREEN }[model.gridState] || GREY;
+  const gridColour = { import: ORANGE, export: CYAN }[model.gridState] || GREY;
   const solarColour = model.solarW > 5 ? GREEN : GREY;
   const node = (cx, cy, colour, icon, title, value) =>
-    `<circle cx="${cx}" cy="${cy}" r="40" fill="var(--card-background-color,#fff)" stroke="${colour}" stroke-width="3"/>` +
+    `<circle cx="${cx}" cy="${cy}" r="43" fill="var(--card-background-color,#fff)" stroke="${colour}" stroke-width="3"/>` +
     `<g transform="translate(${cx} ${cy - 10})" fill="none" stroke="${colour}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${icon}</g>` +
-    `<text x="${cx}" y="${cy + 18}" text-anchor="middle" font-size="15.5" font-weight="600" fill="var(--primary-text-color,#212121)">${value}</text>` +
+    `<text x="${cx}" y="${cy + 18}" text-anchor="middle" font-size="14" font-weight="600" fill="var(--primary-text-color,#212121)">${value}</text>` +
     `<text x="${cx}" y="${cy + 58}" text-anchor="middle" font-size="15" fill="var(--secondary-text-color,#727272)">${title}</text>`;
   const sun = '<circle r="7"/><path d="M0 -14V-11M0 11V14M-14 0H-11M11 0H14M-10 -10l2 2M8 8l2 2M-10 10l2 -2M8 -8l2 -2"/>';
   const house = '<path d="M-13 3L0 -9L13 3M-9 0V12H9V0"/>';
@@ -306,7 +319,7 @@ class ThermowattPowerFlowCard extends Base {
     if (!this._root) {
       this._root = this.attachShadow({ mode: "open" });
     }
-    const gridTone = { import: "warn", export: "ok", idle: "idle", unavailable: "bad" }[model.gridState];
+    const gridTone = { import: "warn", export: "export", idle: "idle", unavailable: "bad" }[model.gridState];
     const kpi = (label, value, tone) => {
       if (value === null || value === undefined) return `<div class="kpi t-${tone}"><div class="lab">${label}</div><div class="val">—</div></div>`;
       const kwh = typeof value === "number" ? value : value.kwh;
@@ -315,21 +328,21 @@ class ThermowattPowerFlowCard extends Base {
     };
     const withUsed = Boolean(c.today && c.today.used);
     const strip = today
-      ? `<div class="kpis${withUsed ? " k4" : ""}">${kpi("Solar today", today.solar, "ok")}${withUsed ? kpi("Used directly", today.used, "ok") : ""}${kpi("Imported today", today.import, "warn")}${kpi("Exported today", today.export, "info")}</div>`
+      ? `<div class="kpis${withUsed ? " k4" : ""}">${kpi("Solar today", today.solar, "ok")}${withUsed ? kpi("Used directly", today.used, "ok") : ""}${kpi("Imported today", today.import, "warn")}${kpi("Exported today", today.export, "export")}</div>`
       : "";
     const compact = c.compact
       ? `ha-card{padding:calc(var(--u,11px)*1.15) calc(var(--u,11px)*1.3);gap:calc(var(--u,11px)*.6)}
         .head{min-height:0;gap:calc(var(--u,11px)*.65)}.head ha-icon{--mdc-icon-size:calc(var(--u,11px)*1.9)}
         .title{font-size:max(13.5px,calc(var(--u,11px)*1.12))}.chip{font-size:max(13.5px,calc(var(--u,11px)*1.14));padding:calc(var(--u,11px)*.2) calc(var(--u,11px)*.75)}
-        .flow{flex:1;min-height:0;max-width:none;margin:0;display:flex;align-items:center;justify-content:center}
-        .flow svg{width:auto;max-width:100%;height:100%;max-height:100%}
+        .flow{flex:none;min-height:0;max-width:none;margin:0;display:flex;align-items:center;justify-content:center}
+        .flow svg{width:auto;max-width:100%;height:calc(var(--u,11px)*17.5)}
         .flow svg text{font-size:17px}.flow svg text:nth-of-type(n+1):not([font-weight]){font-size:16px}
         .kpis{margin-top:0;gap:calc(var(--u,11px)*.48)}
         .kpi{padding:calc(var(--u,11px)*.55) calc(var(--u,11px)*.62);border-radius:calc(var(--u,11px)*1.05)}
         .kpi .lab{font-size:max(13px,calc(var(--u,11px)*1.06));text-transform:none;letter-spacing:.01em;line-height:1.15}
         .kpi .val{font-size:max(18.5px,calc(var(--u,11px)*1.58));margin-top:calc(var(--u,11px)*.18);white-space:nowrap}
         .kpi .unit{font-size:max(12.5px,.6em);margin-left:.14em}
-        @media (max-width:759px){.flow svg{width:100%;height:auto}}`
+        @media (max-width:759px){.flow svg{width:100%;height:auto;max-height:calc(var(--u,11px)*24)}}`
       : "";
     this._root.innerHTML =
       `<ha-card><style>${UI_CSS}
@@ -413,53 +426,53 @@ if (typeof customElements !== "undefined" && !customElements.get("thermowatt-pow
  * Everything is themed with Home Assistant's own CSS variables, so it follows the dark and light themes.
  * Typography scale: 15 px small caps titles, 40-68 px hero numbers, 20 px stat values, 15-17 px body.
  * ============================================================================================== */
-const TONES = ["ok", "warn", "bad", "info", "idle"];
+const TONES = ["ok", "warn", "bad", "info", "idle", "export"];
 
 const UI_CSS = `
   :host{display:block;height:100%}
   *{box-sizing:border-box}
-  ha-card{height:100%;display:flex;flex-direction:column;gap:16px;padding:20px 22px 22px;container-type:inline-size;overflow:hidden;
+  ha-card{height:100%;display:flex;flex-direction:column;gap:12px;padding:14px 16px 16px;container-type:inline-size;overflow:hidden;${PALETTE_CSS}
     --tw-ok:var(--success-color,#43a047);--tw-warn:var(--warning-color,#fb8c00);--tw-bad:var(--error-color,#e53935);
     --tw-info:var(--primary-color,#03a9f4);--tw-idle:var(--secondary-text-color,#9e9e9e)}
   .t-ok{--tw-tone:var(--tw-ok)}.t-warn{--tw-tone:var(--tw-warn)}.t-bad{--tw-tone:var(--tw-bad)}
-  .t-info{--tw-tone:var(--tw-info)}.t-idle{--tw-tone:var(--tw-idle)}
-  .head{display:flex;align-items:center;gap:12px;min-height:30px}
-  .head ha-icon{--mdc-icon-size:24px;color:var(--primary-color);flex:none}
-  .title{flex:1;min-width:0;font-size:15px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color)}
-  .chip{display:inline-flex;align-items:center;gap:6px;padding:4px 13px;border-radius:999px;font-size:14px;font-weight:500;white-space:nowrap;
+  .t-info{--tw-tone:var(--tw-info)}.t-idle{--tw-tone:var(--tw-idle)}.t-export{--tw-tone:var(--tw-export)}
+  .head{display:flex;align-items:center;gap:10px;min-height:26px}
+  .head ha-icon{--mdc-icon-size:20px;color:var(--primary-color);flex:none}
+  .title{flex:1;min-width:0;font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--secondary-text-color)}
+  .chip{display:inline-flex;align-items:center;gap:6px;padding:3px 11px;border-radius:999px;font-size:13px;font-weight:500;white-space:nowrap;
     color:var(--tw-tone,var(--tw-idle));background:color-mix(in srgb,var(--tw-tone,var(--tw-idle)) 16%,transparent)}
   .chips{display:flex;flex-wrap:wrap;gap:8px}
   .heroes{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px 20px}
-  .hero .lab{font-size:15px;color:var(--secondary-text-color)}
-  .hero .val{font-size:clamp(40px,13cqw,68px);font-weight:500;line-height:1.05;letter-spacing:-.02em;color:var(--primary-text-color)}
-  .heroes.multi .val{font-size:clamp(34px,10cqw,58px)}
+  .hero .lab{font-size:14px;color:var(--secondary-text-color)}
+  .hero .val{font-size:clamp(34px,10cqw,48px);font-weight:500;line-height:1.05;letter-spacing:-.02em;color:var(--primary-text-color)}
+  .heroes.multi .val{font-size:clamp(30px,8cqw,42px)}
   .hero .unit{font-size:.4em;font-weight:400;color:var(--secondary-text-color);margin-left:.18em;letter-spacing:0}
   .hero .cap{font-size:15px;color:var(--secondary-text-color);margin-top:2px}
   .hero.t-ok .val,.hero.t-warn .val,.hero.t-bad .val,.hero.t-info .val{color:var(--tw-tone)}
   .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
   .stats.cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.stats.cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}.stats.cols-4{grid-template-columns:repeat(4,minmax(0,1fr))}
   @container (max-width:360px){.stats.cols-3,.stats.cols-4{grid-template-columns:repeat(2,minmax(0,1fr))}}
-  .stat{padding:12px 15px;border-radius:14px;background:color-mix(in srgb,var(--primary-text-color) 6%,transparent)}
+  .stat{padding:9px 12px;border-radius:12px;background:color-mix(in srgb,var(--primary-text-color) 6%,transparent)}
   .stat .lab{font-size:12.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--secondary-text-color)}
-  .stat .val{font-size:20px;font-weight:600;margin-top:4px;color:var(--primary-text-color)}
+  .stat .val{font-size:18px;font-weight:600;margin-top:3px;color:var(--primary-text-color)}
   .stat.t-ok .val,.stat.t-warn .val,.stat.t-bad .val,.stat.t-info .val{color:var(--tw-tone)}
   .stat .det{font-size:14.5px;color:var(--secondary-text-color);margin-top:2px}
   .group+.group{margin-top:6px}
   .group h4{margin:0 0 4px;font-size:13px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color)}
-  .row{display:flex;justify-content:space-between;align-items:center;gap:18px;padding:12px 0;border-top:1px solid var(--divider-color,#444)}
+  .row{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:8px 0;border-top:1px solid var(--divider-color,#444)}
   .row:first-of-type{border-top:0}
-  .row .k{font-size:16px;color:var(--secondary-text-color)}
-  .row .v{font-size:17px;font-weight:500;text-align:right;display:flex;align-items:center;gap:9px;color:var(--primary-text-color)}
+  .row .k{font-size:14.5px;color:var(--secondary-text-color)}
+  .row .v{font-size:15.5px;font-weight:500;text-align:right;display:flex;align-items:center;gap:9px;color:var(--primary-text-color)}
   .dot{flex:none;width:10px;height:10px;border-radius:50%;background:var(--tw-tone,var(--tw-idle))}
-  .note{margin:0;font-size:15px;line-height:1.5;color:var(--secondary-text-color)}
+  .note{margin:0;font-size:13.5px;line-height:1.45;color:var(--secondary-text-color)}
   .note b,.note strong{color:var(--primary-text-color)}
-  .actions{display:grid;gap:12px}
-  .action{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:14px;padding:14px 16px;border-radius:14px;
+  .actions{display:grid;gap:8px}
+  .action{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:12px;padding:10px 14px;min-height:48px;border-radius:12px;
     background:color-mix(in srgb,var(--primary-text-color) 6%,transparent);color:var(--primary-text-color)}
   .action:hover{background:color-mix(in srgb,var(--primary-color) 16%,transparent)}
   .action:focus-visible{outline:2px solid var(--primary-color)}
   .action ha-icon{--mdc-icon-size:26px;color:var(--primary-color);flex:none}
-  .action .t{font-size:17px;font-weight:500}.action .d{font-size:14.5px;color:var(--secondary-text-color)}
+  .action .t{font-size:15.5px;font-weight:500}.action .d{font-size:13.5px;color:var(--secondary-text-color)}
 `;
 
 const ICON_PATTERN = /^[a-z0-9-]+:[a-z0-9-]+$/;
@@ -469,11 +482,14 @@ const chipHtml = (chip) =>
   chip && chip.text ? `<span class="chip${toneClass(chip.tone)}">${chip.icon ? iconHtml(chip.icon) : ""}${escapeHtml(chip.text)}</span>` : "";
 
 /** Render one panel model (see thermowatt-panel-card). Every dynamic string is escaped; a missing value is a dash, never 0. */
-export function renderPanel(model, actions = []) {
+export function renderPanel(model, actions = [], opts = {}) {
   const m = model && typeof model === "object" && !Array.isArray(model) ? model : {};
   const show = (v) => (v === null || v === undefined || v === "" ? "—" : String(v));
-  let html = `<div class="head">${iconHtml(m.icon)}<div class="title">${escapeHtml(m.title || "")}</div>${chipHtml(m.badge)}</div>`;
-  const heroes = Array.isArray(m.heroes) ? m.heroes : m.hero ? [m.hero] : [];
+  const skip = new Set(opts.skip || []);
+  const grid = opts.layout === "grid";
+  let html = `<div class="head">${iconHtml(opts.icon || m.icon)}<div class="title">${escapeHtml(opts.title || m.title || "")}</div>${grid || skip.has("badge") ? "" : chipHtml(m.badge)}</div>`;
+  if (grid) html += attentionBanner(m);
+  const heroes = skip.has("heroes") ? [] : Array.isArray(m.heroes) ? m.heroes : m.hero ? [m.hero] : [];
   if (heroes.length) {
     html += `<div class="heroes${heroes.length > 1 ? " multi" : ""}">`;
     for (const h of heroes) {
@@ -487,21 +503,28 @@ export function renderPanel(model, actions = []) {
     html += "</div>";
   }
   if (Array.isArray(m.chips) && m.chips.length) html += `<div class="chips">${m.chips.map(chipHtml).join("")}</div>`;
-  if (Array.isArray(m.stats) && m.stats.length) {
+  if (!skip.has("stats") && Array.isArray(m.stats) && m.stats.length) {
     html += `<div class="stats${[2, 3, 4].includes(m.columns) ? ` cols-${m.columns}` : ""}">`;
     for (const s of m.stats) {
       html += `<div class="stat${toneClass(s.tone)}"><div class="lab">${escapeHtml(s.label || "")}</div><div class="val">${escapeHtml(show(s.value))}</div>${s.detail ? `<div class="det">${escapeHtml(s.detail)}</div>` : ""}</div>`;
     }
     html += "</div>";
   }
-  const groups = Array.isArray(m.groups) ? m.groups : Array.isArray(m.rows) ? [{ rows: m.rows }] : [];
+  let groups = [...(Array.isArray(m.rows) && m.rows.length ? [{ rows: m.rows }] : []), ...(Array.isArray(m.groups) ? m.groups : [])];
+  if (grid) groups = groups.filter((g) => g.title !== "Needs attention"); // the banner shows it
+  if (Array.isArray(opts.only_groups) && opts.only_groups.length) groups = groups.filter((g) => opts.only_groups.includes(g.title));
+  const rowsHtml = (g) => (g.rows || []).map((r) => `<div class="row"><span class="k">${escapeHtml(r.label || "")}</span><span class="v${toneClass(r.tone)}">${r.tone ? '<span class="dot"></span>' : ""}${escapeHtml(show(r.value))}</span></div>`).join("");
+  if (grid) html += `<div class="gridgroups">`;
+  const collapsedGroups = [];
   for (const g of groups) {
-    html += `<div class="group">${g.title ? `<h4>${escapeHtml(g.title)}</h4>` : ""}`;
-    for (const r of g.rows || []) {
-      html += `<div class="row"><span class="k">${escapeHtml(r.label || "")}</span><span class="v${toneClass(r.tone)}">${r.tone ? '<span class="dot"></span>' : ""}${escapeHtml(show(r.value))}</span></div>`;
+    if (g.collapsed) {
+      collapsedGroups.push(`<details class="group collapsed"><summary>${escapeHtml(g.title || "More")}</summary>${rowsHtml(g)}</details>`);
+      continue;
     }
-    html += "</div>";
+    html += `<div class="group${grid ? " gcard" : ""}">${g.title ? `<h4>${escapeHtml(g.title)}</h4>` : ""}${rowsHtml(g)}</div>`;
   }
+  if (grid) html += "</div>";
+  html += collapsedGroups.join("");
   for (const line of Array.isArray(m.lines) ? m.lines : []) html += `<p class="note">${escapeHtml(line)}</p>`;
   if (actions.length) {
     html += '<div class="actions">';
@@ -511,6 +534,15 @@ export function renderPanel(model, actions = []) {
     html += "</div>";
   }
   return html;
+}
+
+/** The System page's attention banner: every item with its tone, or one calm line when there is nothing. */
+function attentionBanner(m) {
+  const items = Array.isArray(m.attention) ? m.attention.filter((i) => i && i.text) : null;
+  if (items === null) return "";
+  if (!items.length) return `<div class="banner t-ok">${iconHtml("mdi:check-circle-outline")}<span>Nothing needs attention</span></div>`;
+  const worst = items.some((i) => i.tone === "bad") ? "bad" : "warn";
+  return `<div class="banner t-${worst}">${iconHtml("mdi:alert-outline")}<span>${items.map((i) => `<span class="chip${toneClass(i.tone)}">${escapeHtml(i.text)}</span>`).join(" ")}</span></div>`;
 }
 
 /** Parse what a rendered template returned: a JSON string, or the object Home Assistant already parsed. */
@@ -523,7 +555,9 @@ export function parsePanelResult(result) {
 }
 
 function navigateTo(path) {
-  window.history.pushState(null, "", path);
+  // a bare view path ("system") is relative to the dashboard that is open, so it works under any dashboard URL
+  const target = String(path).startsWith("/") ? path : window.location.pathname.replace(/[^/]*\/?$/, path);
+  window.history.pushState(null, "", target);
   window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
 }
 
@@ -613,14 +647,25 @@ class ThermowattPanelCard extends BaseUi {
     const body = this._error
       ? `<div class="head"><div class="title">${escapeHtml((this._model && this._model.title) || this._config.title || "Unavailable")}</div></div><p class="note">This card could not be shown (${escapeHtml(this._error)}). The rest of the dashboard is unaffected.</p>`
       : this._model
-        ? renderPanel(this._model, this._config.actions || [])
+        ? renderPanel(this._model, this._config.actions || [], this._config)
         : `<div class="head"><div class="title">${escapeHtml(this._config.title || "")}</div></div><p class="note">Loading…</p>`;
     const key = body;
     if (key === this._key) return; // unchanged: no DOM work, focus and hover survive
     this._key = key;
-    this._root.innerHTML = `<ha-card><style>${UI_CSS}</style>${body}</ha-card>`;
+    this._root.innerHTML = `<ha-card><style>${UI_CSS}${PANEL_EXTRA_CSS}</style>${body}</ha-card>`;
   }
 }
+
+const PANEL_EXTRA_CSS = `
+  .banner{display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:12px;font-size:15px;font-weight:500;color:var(--tw-tone);background:color-mix(in srgb,var(--tw-tone) 14%,transparent)}
+  .banner ha-icon{--mdc-icon-size:22px;flex:none}
+  .banner .chip{margin:2px 4px 2px 0}
+  .gridgroups{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px;align-items:start}
+  .gcard{padding:12px 14px;border-radius:14px;background:color-mix(in srgb,var(--primary-text-color) 5%,transparent)}
+  .gcard h4{margin:0 0 4px}
+  details.collapsed{margin-top:2px}
+  details.collapsed summary{cursor:pointer;font-size:14px;color:var(--secondary-text-color);min-height:34px;display:flex;align-items:center}
+`;
 
 /* ------------------------------------------------------------------------------------------------
  * <thermowatt-lights-card>: every eligible light, discovered at run time (nothing to regenerate when a light is
@@ -738,12 +783,21 @@ class ThermowattLightsCard extends BaseUi {
     if (!this._config || !this._hass) return;
     const found = discoverLights(this._hass, this._config);
     const lights = found.lights;
-    const key = JSON.stringify([found.unavailable, this._config.diagnostics ? [found.excluded, found.candidates] : 0, lights.map((l) => [l.entityId, l.name, l.state.state, l.state.attributes.brightness, isDimmable(l.state)])]);
+    const key = JSON.stringify([this._config.all_off, found.unavailable, this._config.diagnostics ? [found.excluded, found.candidates] : 0, lights.map((l) => [l.entityId, l.name, l.state.state, l.state.attributes.brightness, isDimmable(l.state)])]);
     if (key === this._key) return;
     this._key = key;
     if (!this._root) {
       this._root = this.attachShadow({ mode: "open" });
       this._root.addEventListener("click", (event) => {
+        const all = event.target.closest("button[data-alloff]");
+        if (all && all.dataset && all.dataset.alloff !== undefined) {
+          // exactly the lights this card shows that are on now: nothing excluded, hidden or unavailable is touched
+          const shown = discoverLights(this._hass, this._config).lights.filter((l) => l.state.state === "on");
+          const byDomain = new Map();
+          for (const l of shown) byDomain.set(l.domain, [...(byDomain.get(l.domain) || []), l.entityId]);
+          for (const [domain, ids] of byDomain) this._hass.callService(domain === "light" ? "light" : "homeassistant", "turn_off", { entity_id: ids });
+          return;
+        }
         const tile = event.target.closest("button[data-toggle]");
         if (!tile || tile.disabled) return;
         const id = tile.dataset.toggle;
@@ -772,6 +826,7 @@ class ThermowattLightsCard extends BaseUi {
         "</div>";
     }
     body += "</div>";
+    if (this._config.all_off && on > 0) body += `<button class="alloff" data-alloff aria-label="Turn off the ${on} displayed light${on === 1 ? "" : "s"} that are on">${iconHtml("mdi:lightbulb-off-outline")}All displayed lights off</button>`;
     if (found.unavailable && !this._config.diagnostics) body += `<p class="note small">${found.unavailable} unavailable light${found.unavailable === 1 ? " is" : "s are"} not shown.</p>`;
     if (this._config.diagnostics) {
       const row = (r) => `<li><b>${escapeHtml(r.name)}</b> <code>${escapeHtml(r.entityId)}</code><br><span>${escapeHtml(r.reason)}</span></li>`;
@@ -798,6 +853,8 @@ class ThermowattLightsCard extends BaseUi {
       .lt:focus-visible{outline:2px solid var(--primary-color);border-radius:8px}
       input[type=range]{width:100%;accent-color:var(--state-light-active-color,#ffc107);margin:2px 0 0}
       .small{font-size:13.5px}
+      .alloff{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;min-height:46px;border-radius:12px;font-size:15px;font-weight:600;background:color-mix(in srgb,var(--primary-text-color) 8%,transparent);color:var(--primary-text-color)}
+      .alloff:hover{background:color-mix(in srgb,var(--primary-color) 18%,transparent)}.alloff:focus-visible{outline:2px solid var(--primary-color)}.alloff ha-icon{--mdc-icon-size:20px;color:var(--secondary-text-color)}
       .diag{margin-top:6px;font-size:14.5px;color:var(--primary-text-color)}
       .diag summary{cursor:pointer;font-weight:600}
       .diag ul{margin:8px 0 0;padding-left:20px}.diag li{margin:0 0 8px}.diag li span{color:var(--secondary-text-color)}
@@ -906,8 +963,15 @@ export function hotWaterModel(hass, c, timeZone = "Australia/Hobart") {
           ? { text: `${fmtPowerKw(watts / 1000)} (unqualified)`, tone: "idle" }
           : { text: "Meter unavailable", tone: "warn" };
   const boostShort = c.boost_reason ? ((stateOf(hass, c.boost_reason) || {}).attributes || {}).short || null : null;
+  const ageState = c.age ? validState(hass, c.age) : null;
+  const ageMin = ageState && Number.isFinite(Number(ageState.state)) ? Math.round(Number(ageState.state)) : null;
+  const holdState = c.control_state ? String((stateOf(hass, c.control_state) || {}).state || "").toLowerCase() : "";
   const control =
-    operating && operating.state === "guest"
+    holdState === "fault_locked"
+      ? { text: "Fault: acknowledge", tone: "bad" }
+      : holdState === "owner_override"
+        ? { text: "On hold", tone: "warn" }
+        : operating && operating.state === "guest"
       ? { text: "12 h override", tone: "warn" }
       : autoState === "on"
         ? { text: "Automatic on", tone: "ok" }
@@ -918,6 +982,8 @@ export function hotWaterModel(hass, c, timeZone = "Australia/Hobart") {
     temperature: tempValue === null ? null : tempValue.toFixed(1),
     element,
     energyToday: todayKwh === null ? null : fmtKwh(todayKwh),
+    ageText: ageMin === null ? null : `updated ${ageMin} min ago${ageMin > 45 ? " (stale)" : ""}`,
+    stale: ageMin !== null && ageMin > 45,
     boostShort,
     mode: mode ? niceText(mode.state) : null,
     target: targetValue,
@@ -977,55 +1043,59 @@ export function bathroomModel(hass, b) {
 
 const HOME_CSS = `
   :host{display:block;--u:11px}
-  .grid{height:100%;display:grid;gap:calc(var(--u)*.82);grid-template-columns:minmax(0,1.06fr) minmax(0,.92fr) minmax(0,1.06fr);grid-template-rows:minmax(0,1.22fr);grid-auto-rows:minmax(0,1fr)}
+  *{box-sizing:border-box}
+  .grid{display:grid;gap:calc(var(--u)*.8);padding:calc(var(--u)*.6) calc(var(--u)*.7);align-content:start;
+    grid-template-columns:minmax(0,1.08fr) minmax(0,.96fr) minmax(0,1fr);grid-template-rows:auto auto auto;
+    grid-template-areas:"energy hot wx" "b0 b1 wx" "strip strip strip"}
+  .grid[data-mode=two]{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"energy hot" "b0 b1" "wx wx" "strip strip"}
+  .grid[data-mode=one]{grid-template-columns:minmax(0,1fr);grid-template-areas:"strip" "energy" "hot" "b0" "b1" "wx"}
+  #c-energy{grid-area:energy}#hotcell{grid-area:hot}#c-wx{grid-area:wx}#c-b0{grid-area:b0}#c-b1{grid-area:b1}#c-strip{grid-area:strip}
+  #c-wx{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:calc(var(--u)*.7)}
+  .grid[data-mode=two] #c-wx{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto}
+  .wxa{display:flex;flex-direction:column;gap:calc(var(--u)*.7);min-width:0}
+  #c-wx>thermowatt-lights-card{min-height:calc(var(--u)*9)}
   .cell{min-width:0;min-height:0;display:flex;flex-direction:column;gap:calc(var(--u)*.7);overflow:hidden}
   .cell>*{min-height:0}
-  .cell>thermowatt-power-flow-card,.cell>thermowatt-lights-card{flex:1}
-  .cell>.wx{flex:1;overflow:hidden;border-radius:var(--ha-card-border-radius,12px)}
-  .wx{min-width:0}.wx>*{display:block;height:100%;min-width:0;max-width:100%}
-  ha-card.pg{flex:1;display:flex;flex-direction:column;justify-content:space-between;gap:calc(var(--u)*.65);padding:calc(var(--u)*1.15) calc(var(--u)*1.3);overflow:hidden;container-type:inline-size;
+  .cell>thermowatt-power-flow-card,.cell>thermowatt-bathroom-card{flex:1}
+  ha-card.pg{flex:1;display:flex;flex-direction:column;gap:calc(var(--u)*.6);padding:calc(var(--u)*1.1) calc(var(--u)*1.3);overflow:hidden;container-type:inline-size;${PALETTE_CSS}
     --tw-ok:var(--success-color,#43a047);--tw-warn:var(--warning-color,#fb8c00);--tw-bad:var(--error-color,#e53935);--tw-info:var(--primary-color,#03a9f4);--tw-idle:var(--secondary-text-color,#9e9e9e)}
-  ha-card.strip{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:calc(var(--u)*.45) calc(var(--u)*.65);min-width:0;overflow:hidden;padding:calc(var(--u)*.6) calc(var(--u)*1.05);
+  ha-card.strip{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:calc(var(--u)*.4) calc(var(--u)*.6);min-width:0;overflow:hidden;padding:calc(var(--u)*.55) calc(var(--u)*1.05);cursor:pointer;
     --tw-ok:var(--success-color,#43a047);--tw-warn:var(--warning-color,#fb8c00);--tw-bad:var(--error-color,#e53935);--tw-info:var(--primary-color,#03a9f4);--tw-idle:var(--secondary-text-color,#9e9e9e)}
-  .strip ha-icon{--mdc-icon-size:calc(var(--u)*1.85);color:var(--primary-color)}
-  .strip .k{flex:1 1 auto;min-width:0;font-size:max(13.5px,calc(var(--u)*1.12));font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--secondary-text-color)}
-  .h{display:flex;align-items:center;gap:calc(var(--u)*.65)}
-  .h ha-icon{--mdc-icon-size:calc(var(--u)*1.85);color:var(--primary-color);flex:none}
-  .t{flex:1;min-width:0;font-size:max(13.5px,calc(var(--u)*1.12));font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .chip{display:inline-flex;align-items:center;padding:calc(var(--u)*.2) calc(var(--u)*.75);border-radius:999px;font-size:max(13.5px,calc(var(--u)*1.14));font-weight:500;white-space:nowrap;color:var(--tw-tone,var(--tw-idle));background:color-mix(in srgb,var(--tw-tone,var(--tw-idle)) 16%,transparent)}
+  .strip ha-icon{--mdc-icon-size:calc(var(--u)*1.8);color:var(--primary-color)}
+  .strip .k{flex:1 1 auto;min-width:0;font-size:max(13px,calc(var(--u)*1.1));font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--secondary-text-color)}
+  .h{display:flex;align-items:center;gap:calc(var(--u)*.6)}
+  .h ha-icon{--mdc-icon-size:calc(var(--u)*1.8);color:var(--primary-color);flex:none}
+  .t{flex:1;min-width:0;font-size:max(13px,calc(var(--u)*1.1));font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  button.nav{all:unset;cursor:pointer;flex:1;min-width:0;display:flex;align-items:center;gap:calc(var(--u)*.4);font-size:max(13px,calc(var(--u)*1.1));font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:max(30px,calc(var(--u)*2.4))}
+  button.nav:hover{color:var(--primary-text-color)}button.nav:focus-visible{outline:2px solid var(--primary-color);border-radius:6px}
+  .chip{display:inline-flex;align-items:center;padding:calc(var(--u)*.2) calc(var(--u)*.7);border-radius:999px;font-size:max(13px,calc(var(--u)*1.1));font-weight:500;white-space:nowrap;color:var(--tw-tone,var(--tw-idle));background:color-mix(in srgb,var(--tw-tone,var(--tw-idle)) 16%,transparent)}
   .t-ok{--tw-tone:var(--tw-ok)}.t-warn{--tw-tone:var(--tw-warn)}.t-bad{--tw-tone:var(--tw-bad)}.t-info{--tw-tone:var(--tw-info)}.t-idle{--tw-tone:var(--tw-idle)}
-  .big{font-size:calc(var(--u)*3.9);font-weight:500;line-height:1;letter-spacing:-.02em;color:var(--primary-text-color);white-space:nowrap}
+  .big{font-size:calc(var(--u)*3.7);font-weight:500;line-height:1;letter-spacing:-.02em;color:var(--primary-text-color);white-space:nowrap}
   .big .unit{font-size:.42em;font-weight:400;color:var(--secondary-text-color);margin-left:.15em;letter-spacing:0}
-  .lab{font-size:max(13.5px,calc(var(--u)*1.12));color:var(--secondary-text-color)}
-  .top{display:grid;grid-template-columns:auto 1fr;gap:calc(var(--u)*1.0);align-items:center}
-  .facts{display:grid;gap:calc(var(--u)*.6) calc(var(--u)*.85);grid-template-columns:repeat(var(--n,2),minmax(0,1fr))}
+  .lab{font-size:max(13px,calc(var(--u)*1.08));color:var(--secondary-text-color)}
+  .lab.warn{color:var(--tw-warn)}
+  .top{display:grid;grid-template-columns:auto 1fr;gap:calc(var(--u)*1.1);align-items:center}
+  .facts{display:grid;gap:calc(var(--u)*.55) calc(var(--u)*.8);grid-template-columns:repeat(var(--n,2),minmax(0,1fr))}
   .fact{min-width:0}
-  .fact .k{font-size:max(13px,calc(var(--u)*1.06));font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--secondary-text-color)}
-  .fact .v{font-size:max(16.5px,calc(var(--u)*1.46));font-weight:600;color:var(--primary-text-color);line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .fact .s{font-size:max(13.5px,calc(var(--u)*1.12));color:var(--primary-text-color);opacity:.82}
+  .fact .k{font-size:max(12.5px,calc(var(--u)*1.02));font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--secondary-text-color)}
+  .fact .v{font-size:max(16px,calc(var(--u)*1.42));font-weight:600;color:var(--primary-text-color);line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .fact .s{font-size:max(13px,calc(var(--u)*1.06));color:var(--secondary-text-color);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .fact.t-ok .v,.fact.t-warn .v,.fact.t-info .v,.fact.t-bad .v{color:var(--tw-tone)}
-  .foot{margin-top:auto;font-size:max(13px,calc(var(--u)*1.08));color:var(--secondary-text-color)}
-  .nums{display:grid;grid-template-columns:1fr 1fr;gap:calc(var(--u)*.85)}
-  .nums .big{font-size:calc(var(--u)*3.15)}
-  .line{font-size:max(14px,calc(var(--u)*1.22));color:var(--secondary-text-color);line-height:1.24;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-  .line b{color:var(--primary-text-color);font-weight:600;margin-right:.4em}
-  button.fan{all:unset;box-sizing:border-box;cursor:pointer;margin-top:auto;display:flex;align-items:center;justify-content:center;gap:calc(var(--u)*.6);min-height:max(44px,calc(var(--u)*3.7));padding:0 calc(var(--u)*1.1);border-radius:calc(var(--u)*1.15);font-size:max(15.5px,calc(var(--u)*1.35));font-weight:600;
-    background:color-mix(in srgb,var(--primary-color) 18%,transparent);color:var(--primary-color)}
-  button.fan ha-icon{--mdc-icon-size:calc(var(--u)*1.9)}
-  button.fan.cancel{background:color-mix(in srgb,var(--warning-color,#fb8c00) 22%,transparent);color:var(--warning-color,#fb8c00)}
-  button.fan.inert{cursor:default;background:color-mix(in srgb,var(--primary-text-color) 8%,transparent);color:var(--secondary-text-color)}
-  button.fan:focus-visible{outline:2px solid var(--primary-color)}
-  @container (max-width:240px){.top{grid-template-columns:1fr}.big{font-size:calc(var(--u)*3.5)}}
-  @media (max-width:759px){
-    :host{height:auto!important}
-    .grid{display:flex;flex-direction:column;height:auto}
-    .cell{flex:none}
-    .cell>thermowatt-power-flow-card{min-height:calc(var(--u)*30)}
-    .cell>thermowatt-lights-card{min-height:calc(var(--u)*12)}
-    .cell>.wx{min-height:calc(var(--u)*24)}
-    ha-card.pg{flex:none}
-  }
+  .foot{margin-top:auto;font-size:max(13px,calc(var(--u)*1.04));color:var(--secondary-text-color)}
+  button.ovr{all:unset;box-sizing:border-box;cursor:pointer;margin-top:auto;display:flex;align-items:center;justify-content:center;gap:calc(var(--u)*.55);min-height:max(44px,calc(var(--u)*3.6));padding:0 calc(var(--u)*1.1);border-radius:calc(var(--u)*1.1);font-size:max(15px,calc(var(--u)*1.32));font-weight:600;
+    background:color-mix(in srgb,var(--tw-tone,var(--primary-color)) 16%,transparent);color:var(--tw-tone,var(--primary-color))}
+  button.ovr ha-icon{--mdc-icon-size:calc(var(--u)*1.8)}
+  button.ovr[disabled]{cursor:default;background:color-mix(in srgb,var(--primary-text-color) 8%,transparent);color:var(--secondary-text-color)}
+  button.ovr:focus-visible{outline:2px solid var(--primary-color)}
+  .doorrow{display:flex;align-items:center;gap:calc(var(--u)*.5);flex-wrap:wrap}
+  @container (max-width:250px){.top{grid-template-columns:1fr}.big{font-size:calc(var(--u)*3.3)}}
+  .grid[data-mode=one] .big{font-size:40px}
+  .grid[data-mode=one] ha-card.pg,.grid[data-mode=two] ha-card.pg{flex:none}
 `;
+
+export function homeMode(width) {
+  return width >= 1000 ? "fit" : width >= 640 ? "two" : "one";
+}
 
 class ThermowattHomePage extends BaseUi {
   setConfig(config) {
@@ -1046,6 +1116,7 @@ class ThermowattHomePage extends BaseUi {
     if (typeof ResizeObserver !== "undefined") {
       this._observer = new ResizeObserver(() => this._fit());
       this._observer.observe(document.documentElement);
+      this._observer.observe(this);
     }
     if (this._built) requestAnimationFrame(() => this._fit());
   }
@@ -1065,21 +1136,38 @@ class ThermowattHomePage extends BaseUi {
     this._update();
   }
 
-  /** Fit to the space the browser really offers: window height below this card's top edge (not the panel's pixels). */
+  /** Fit to the space the browser really offers: the width and the window height below this card's top edge. */
   _fit() {
     if (!this._root || typeof window === "undefined") return;
-    if (window.innerWidth < 760) {
+    const width = this.clientWidth || window.innerWidth;
+    const mode = homeMode(width);
+    const grid = this._root.querySelector(".grid");
+    if (grid && grid.dataset.mode !== mode) grid.dataset.mode = mode;
+    if (mode !== "fit") {
       this.style.height = "auto";
-      this.style.setProperty("--u", "13px");
+      this.style.setProperty("--u", mode === "one" ? "13px" : "12px");
       return;
     }
     const rect = this.getBoundingClientRect();
-    const available = Math.max(280, Math.floor(window.innerHeight - rect.top - 8));
-    this.style.height = `${available}px`;
-    // type scales with both measured height and width inside a readable range so 1280x800 never truncates headers
-    const byWidth = rect.width > 0 ? rect.width / 78 : 14;
-    const u = Math.min(14, Math.max(9.6, Math.min(available / 52, byWidth)));
+    const available = Math.max(280, Math.floor(window.innerHeight - rect.top - 4));
+    this.style.height = "auto";
+    // type scales with the measured width, then shrinks (never below a readable size) until the page fits the height
+    const byWidth = rect.width > 0 ? rect.width / 84 : 14;
+    let u = Math.min(15, Math.max(9.6, byWidth));
+    for (let pass = 0; pass < 4 && grid; pass += 1) {
+      this.style.setProperty("--u", `${u.toFixed(2)}px`);
+      const needed = grid.getBoundingClientRect().height;
+      if (needed <= available + 1 || u <= 9.6) break;
+      u = Math.max(9.6, u * (available / needed) * 0.995);
+    }
     this.style.setProperty("--u", `${u.toFixed(2)}px`);
+  }
+
+  _kid(tag, config, parent) {
+    const el = document.createElement(tag);
+    el.setConfig(config);
+    parent.appendChild(el);
+    return el;
   }
 
   _build() {
@@ -1087,46 +1175,38 @@ class ThermowattHomePage extends BaseUi {
     const c = this._config;
     const root = this.shadowRoot || this.attachShadow({ mode: "open" }); // setConfig can run again on a live element
     this._root = root;
-    this._weather = null;
-    root.innerHTML = `<style>${HOME_CSS}</style><div class="grid">
+    const baths = c.bathrooms || [];
+    root.innerHTML = `<style>${HOME_CSS}</style><div class="grid" data-mode="fit">
       <div class="cell" id="c-energy"></div>
-      <div class="cell"><ha-card class="pg" id="hot"></ha-card></div>
-      <div class="cell"><div class="wx" id="weather"></div><ha-card class="strip" id="doors"></ha-card></div>
-      ${(c.bathrooms || []).map((_, i) => `<div class="cell"><ha-card class="pg" id="bath${i}"></ha-card></div>`).join("")}
-      <div class="cell" id="c-lights"></div>
+      <div class="cell" id="hotcell"><ha-card class="pg" id="hot"></ha-card></div>
+      <div class="cell" id="c-wx"><div class="wxa" id="wxa"></div></div>
+      ${baths.map((_, i) => `<div class="cell" id="c-b${Math.min(i, 1)}"></div>`).join("")}
+      <div class="cell" id="c-strip"></div>
     </div>`;
-    // the animated flow diagram and the lights are the existing cards, embedded in compact mode
-    this._flow = document.createElement("thermowatt-power-flow-card");
-    this._flow.setConfig({ ...c.flow, title: c.flow.title || "Energy now", compact: true });
-    root.getElementById("c-energy").appendChild(this._flow);
-    this._lights = document.createElement("thermowatt-lights-card");
-    this._lights.setConfig({ ...(c.lights || { discover: true }), compact: true, title: "Lights" });
-    root.getElementById("c-lights").appendChild(this._lights);
+    this._kids = [];
+    // the animated flow diagram, the lights, the weather and the bathrooms are the shared cards, embedded compact
+    this._flow = this._kid("thermowatt-power-flow-card", { ...c.flow, title: c.flow.title || "Energy now", compact: true }, root.getElementById("c-energy"));
+    this._kids.push(this._flow);
+    const wx = root.getElementById("wxa");
+    if (c.weather && c.weather.entity) this._kids.push(this._kid("thermowatt-weather-card", { timezone: c.timezone, ...c.weather }, wx));
+    else wx.insertAdjacentHTML("afterbegin", '<ha-card class="pg"><div class="lab">Weather is not configured.</div></ha-card>');
+    wx.insertAdjacentHTML("beforeend", '<ha-card class="strip" id="doors"></ha-card>');
+    this._lights = this._kid("thermowatt-lights-card", { ...(c.lights || { discover: true }), compact: true, title: "Lights" }, root.getElementById("c-wx"));
+    this._kids.push(this._lights);
+    baths.forEach((b, i) => this._kids.push(this._kid("thermowatt-bathroom-card", { ...b, compact: true, timezone: c.timezone }, root.getElementById(`c-b${Math.min(i, 1)}`))));
+    if (c.health && c.health.template) this._kids.push(this._kid("thermowatt-attention-strip", { template: c.health.template, path: c.health.path }, root.getElementById("c-strip")));
     root.addEventListener("click", (event) => {
-      const button = event.target.closest("button[data-fan]");
-      if (!button || button.classList.contains("inert")) return;
-      const b = (this._config.bathrooms || [])[Number(button.dataset.fan)];
-      if (!b || !b.fan_switch || !this._hass) return;
-      this._hass.callService("switch", button.classList.contains("cancel") ? "turn_off" : "turn_on", { entity_id: b.fan_switch });
+      const nav = event.target.closest("button[data-nav]");
+      if (nav) return navigateTo(nav.dataset.nav);
+      const doors = event.target.closest("#doors");
+      if (doors && c.nav && c.nav.doors) return navigateTo(c.nav.doors);
+      const override = event.target.closest("button[data-override]");
+      if (override && !override.disabled) {
+        const view = this._override;
+        if (view && view.action) runAction(this._hass, view.action);
+      }
     });
-    this._mountWeather(root.getElementById("weather"));
     requestAnimationFrame(() => this._fit());
-  }
-
-  async _mountWeather(host) {
-    const w = this._config.weather;
-    if (!w || !w.entity) {
-      host.innerHTML = '<ha-card class="pg"><div class="line">Weather is not configured.</div></ha-card>';
-      return;
-    }
-    try {
-      const helpers = await window.loadCardHelpers();
-      this._weather = await helpers.createCardElement({ type: "weather-forecast", entity: w.entity, ...(w.name ? { name: w.name } : {}), show_current: true, show_forecast: true, forecast_type: "daily" });
-      host.appendChild(this._weather);
-      if (this._hass) this._weather.hass = this._hass;
-    } catch (error) {
-      host.innerHTML = '<ha-card class="pg"><div class="line">Weather could not be shown.</div></ha-card>';
-    }
   }
 
   _set(id, key, html) {
@@ -1138,24 +1218,23 @@ class ThermowattHomePage extends BaseUi {
   _update() {
     const hass = this._hass;
     const c = this._config;
-    this._flow.hass = hass;
-    this._lights.hass = hass;
-    if (this._weather) this._weather.hass = hass;
+    for (const kid of this._kids) kid.hass = hass;
     const hw = hotWaterModel(hass, c.hot_water, c.timezone);
     const fact = (k, v, tone, sub) => `<div class="fact${toneClass(tone)}"><div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(v ?? "—")}</div>${sub ? `<div class="s">${escapeHtml(sub)}</div>` : ""}</div>`;
-    const setting = hw.element ? `${hw.mode ?? "—"}${hw.target === null ? "" : `, target ${hw.target} °C`} · ` : "";
-    const polls = `${setting}Last poll ${hw.lastPoll || "—"} · next ${hw.nextPoll || "—"}`;
-    const heaterFact = hw.element
-      ? fact("Element", hw.element.text, hw.element.tone, hw.energyToday === null ? null : `Today ${hw.energyToday}`)
-      : fact("Heater", hw.mode, null, hw.target === null ? null : `Target ${hw.target} °C`);
+    const heater = `${hw.mode ?? "—"}${hw.target === null ? "" : ` · ${hw.target} °C`}`;
+    const element = hw.element ? fact("Element", hw.element.text, hw.element.tone, hw.energyToday === null ? null : `Today ${hw.energyToday}`) : fact("Heater", heater, null, null);
+    // the 12-hour override: the same authorised controller action as the Hot water page, with its confirmation
+    const ovr = c.hot_water.override ? controlView(hass, c.hot_water.override) : null;
+    this._override = ovr;
+    const ovrLabel = !ovr ? null : ovr.value === "ON" ? "12 h override on · tap to cancel" : ovr.value === "OFF" ? "12 h 62 °C override" : `12 h override: ${ovr.value || "unavailable"}`;
+    const ovrButton = ovr ? `<button class="ovr${toneClass(ovr.value === "ON" ? "warn" : "info")}" data-override${ovr.action ? "" : " disabled"}>${iconHtml("mdi:water-boiler")}${escapeHtml(ovrLabel)}</button>` : "";
     this._set(
       "hot",
-      JSON.stringify(hw),
-      `<div class="h">${iconHtml("mdi:water-boiler")}<div class="t">Hot water</div><span class="chip${toneClass(hw.control.tone)}">${escapeHtml(hw.control.text)}</span></div>
-       <div class="top"><div><div class="big">${escapeHtml(hw.temperature ?? "—")}${hw.temperature === null ? "" : '<span class="unit">°C</span>'}</div><div class="lab">Water temperature</div></div>
-       <div class="facts" style="--n:1">${heaterFact}</div></div>
-       <div class="facts" style="--n:2">${fact("Tariff", hw.tariff.text, hw.tariff.tone)}${fact("Solar boost", hw.boost.text, hw.boost.tone, hw.boostShort)}<div style="grid-column:1 / -1">${fact("Next", hw.nextAction)}</div></div>
-       <div class="foot">${escapeHtml(polls)}</div>`
+      JSON.stringify([hw, ovr && [ovr.value, Boolean(ovr.action)], c.nav && c.nav.hot_water]),
+      `<div class="h">${iconHtml("mdi:water-boiler")}${c.nav && c.nav.hot_water ? `<button class="nav" data-nav="${escapeHtml(c.nav.hot_water)}" aria-label="Open Hot water">Hot water ›</button>` : '<div class="t">Hot water</div>'}<span class="chip${toneClass(hw.control.tone)}">${escapeHtml(hw.control.text)}</span></div>
+       <div class="top"><div><div class="big">${escapeHtml(hw.temperature ?? "—")}${hw.temperature === null ? "" : '<span class="unit">°C</span>'}</div><div class="lab${hw.stale ? " warn" : ""}">Bottom tank${hw.ageText ? ` · ${escapeHtml(hw.ageText)}` : ""}</div></div>
+       <div class="facts" style="--n:1">${element}</div></div>
+       <div class="facts" style="--n:2">${fact("Heater", heater, null, null)}${fact("Tariff", hw.tariff.text, hw.tariff.tone)}${fact("Solar boost", hw.boost.text, hw.boost.tone, hw.boostShort)}${fact("Next", hw.nextAction, null, hw.nextPoll ? `poll ${hw.nextPoll}` : null)}</div>${ovrButton}`
     );
     const doors = c.doors || {};
     const garage = validState(hass, doors.garage_position);
@@ -1167,20 +1246,6 @@ class ThermowattHomePage extends BaseUi {
       JSON.stringify([garageText, frontText]),
       `${iconHtml("mdi:shield-home")}<span class="k">Doors</span><span class="chip${toneClass(garageText.t)}">Garage ${garageText.v}</span><span class="chip${toneClass(frontText.t)}">Front ${frontText.v}</span>`
     );
-    (c.bathrooms || []).forEach((b, i) => {
-      const m = bathroomModel(hass, b);
-      const shower = m.shower === null ? { text: "Shower unknown", tone: "idle" } : m.shower ? { text: "Shower detected", tone: "info" } : { text: "No shower", tone: "idle" };
-      this._set(
-        `bath${i}`,
-        JSON.stringify(m),
-        `<div class="h">${iconHtml("mdi:shower-head")}<div class="t">${escapeHtml(m.name)}</div><span class="chip${toneClass(shower.tone)}">${escapeHtml(shower.text)}</span></div>
-         <div class="nums"><div><div class="big">${escapeHtml(m.humidity ?? "—")}${m.humidity === null ? "" : '<span class="unit">%</span>'}</div><div class="lab">Humidity</div></div>
-         <div><div class="big">${escapeHtml(m.temperature ?? "—")}${m.temperature === null ? "" : '<span class="unit">°C</span>'}</div><div class="lab">Temperature</div></div></div>
-         <div class="line"><b>Fan</b>${escapeHtml(m.fanText)}</div>
-         <div class="line"><b>Towel rail</b>${escapeHtml(m.towelText)}${m.dryingLeft ? ` · ${escapeHtml(m.dryingLeft)}` : ""}</div>
-         <button class="fan ${m.button.kind}" data-fan="${i}"${m.button.kind === "inert" ? " disabled" : ""}>${iconHtml("mdi:fan")}${escapeHtml(m.button.label)}</button>`
-      );
-    });
   }
 }
 
@@ -1699,54 +1764,102 @@ const COMPILE_LAG_MS = 10 * 60e3; // hourly statistics are compiled a few minute
  * - Differences within the counters' resolution are shown as rounded with a note; larger inconsistencies
  *   (export above generation, monitored above household) are WITHHELD with the reason, never clamped.
  * - Incomplete device statistics make M a lower bound and U an upper bound (never a confirmed figure).
+ * - With `subset: true`, a period whose sources have missing hours is NOT withheld outright: the balance covers only
+ *   the completed hours that EVERY source recorded (and the hour after a gap is left out too, because Home
+ *   Assistant puts the energy a counter gained across a gap into the first hour after it). Totals and percentages
+ *   then describe exactly those hours, `subset` is true and the missing hours are reported, never filled in.
  */
-export function energyBalance({ sources, devices, from, to, now, battery, unusableDevices = 0, timeZone = DEFAULT_TIMEZONE }) {
-  // the newest hour is only trusted once Home Assistant has had time to compile its hourly row
+export function energyBalance(args) {
+  const strict = energyBalanceStrict(args);
+  if (!args.subset || strict.status !== "withheld" || !strict.rescuable) return strict;
+  return subsetBalance(args, strict);
+}
+
+/** Hour -> energy for the hours a statistic really recorded (a whole-hour row or all twelve 5-minute rows). */
+function recordedHours(buckets) {
+  const map = new Map();
+  for (const b of buckets || []) {
+    const h = Math.floor(b.start / HOUR_MS) * HOUR_MS;
+    const entry = map.get(h) || { whole: false, fine: 0, kwh: 0 };
+    if (b.end - b.start >= HOUR_MS) entry.whole = true;
+    else entry.fine += 1;
+    entry.kwh += b.kwh;
+    map.set(h, entry);
+  }
+  const present = new Map();
+  let first = Infinity;
+  for (const [h, e] of map) {
+    if (e.whole || e.fine >= 12) {
+      present.set(h, e.kwh);
+      first = Math.min(first, h);
+    }
+  }
+  return { present, first };
+}
+
+/** An hour is trustworthy when it was recorded AND so was the hour before it (or it is the very first hour ever). */
+const usableHour = (rec, h) => rec.present.has(h) && (h === rec.first || rec.present.has(h - HOUR_MS));
+
+function subsetBalance({ sources, devices, from, to, now, unusableDevices = 0, timeZone = DEFAULT_TIMEZONE }, strict) {
   const end = Math.min(to, Math.floor((now - COMPILE_LAG_MS) / HOUR_MS) * HOUR_MS);
-  const base = { from, end, notes: [] };
-  const withheld = (reason) => ({ ...base, status: "withheld", reason });
-  if (battery !== false) {
-    return withheld("a battery is not confirmed absent, so household energy cannot be derived from generation, import and export");
-  }
-  if (end <= from) return { ...base, status: "pending", reason: "no complete hour in this period yet" };
+  const base = { from, end, notes: [], subset: true };
+  const keys = ["solar", "import", "export"];
   const labels = { solar: "solar generation", import: "grid import", export: "grid export" };
-  const values = {};
-  let start = from;
-  const lateSources = [];
-  for (const key of ["solar", "import", "export"]) {
-    const src = (sources || {})[key];
-    if (!src || !src.buckets) return withheld(`${labels[key]}: ${(src && src.reason) || "not configured"}`);
-    if (!sumKwh(src.buckets, from, end)) return withheld(`${labels[key]} has no statistics in this period`);
-    const cov = coverage(src.buckets, from, end, end);
-    if (cov.firstPresent === null) return withheld(`${labels[key]} has no complete hour of statistics in this period`);
-    if (cov.leading > 0) {
-      lateSources.push(labels[key]);
-      start = Math.max(start, cov.firstPresent); // statistics begin part-way through: use the window every source covers
+  const rec = {};
+  for (const key of keys) rec[key] = recordedHours(sources[key].buckets);
+  const expected = [];
+  for (let h = Math.ceil(from / HOUR_MS) * HOUR_MS; h < end; h += HOUR_MS) expected.push(h);
+  const shared = expected.filter((h) => keys.every((k) => usableHour(rec[k], h)));
+  // where the missing hours are and which source lacked them (nothing is filled in)
+  const excluded = [];
+  for (const h of expected) {
+    if (shared.includes(h)) continue;
+    const lacking = keys.filter((k) => !usableHour(rec[k], h)).map((k) => labels[k]);
+    const last = excluded[excluded.length - 1];
+    if (last && last.end === h) {
+      last.end = h + HOUR_MS;
+      last.hours += 1;
+      for (const l of lacking) if (!last.sources.includes(l)) last.sources.push(l);
+    } else excluded.push({ start: h, end: h + HOUR_MS, hours: 1, sources: lacking });
+  }
+  const coverageInfo = { expectedHours: expected.length, validHours: shared.length, excluded };
+  if (!shared.length) {
+    return { ...base, status: "withheld", reason: strict.reason, ...coverageInfo, gaps: strict.gaps };
+  }
+  const sum = (key) => shared.reduce((total, h) => total + rec[key].present.get(h), 0);
+  const dev = { M: null, incomplete: false, estimated: false, withData: 0, total: (devices || []).length };
+  for (const d of devices || []) {
+    const drec = recordedHours(d.buckets);
+    let total = 0;
+    let have = 0;
+    for (const h of shared) {
+      if (usableHour(drec, h)) {
+        total += drec.present.get(h);
+        have += 1;
+      }
     }
-  }
-  for (const key of ["solar", "import", "export"]) {
-    const src = sources[key];
-    const total = sumKwh(src.buckets, start, end);
-    const cov = coverage(src.buckets, start, end, end);
-    if (!total || cov.leading || cov.missing) {
-      return {
-        ...withheld(`${labels[key]} statistics are incomplete (${cov.leading + cov.missing} h without data)`),
-        gaps: { source: labels[key], runs: missingRuns(src.buckets, start, end, end) },
-      };
+    if (!have) {
+      dev.incomplete = true;
+      continue;
     }
-    values[key] = total.kwh;
+    if (have < shared.length) dev.incomplete = true;
+    if (d.estimated) dev.estimated = true;
+    dev.withData += 1;
+    dev.M = (dev.M === null ? 0 : dev.M) + total;
   }
-  base.requestedFrom = from;
-  base.from = start;
-  base.partial = start > from;
-  if (base.partial) {
-    const when = new Date(start).toLocaleString("en-AU", { timeZone, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-    base.notes.push(`The ${lateSources.join(" and ")} statistics start part-way through the period, so this balance covers ${when} onwards.`);
-  }
-  const G = values.solar;
-  const I = values.import;
-  const E = values.export;
+  const result = deriveBalance({ ...base, ...coverageInfo, usedHours: shared }, { G: sum("solar"), I: sum("import"), E: sum("export") }, dev, unusableDevices);
+  if (result.status !== "ok") return result;
+  const lost = expected.length - shared.length;
+  if (lost > 0) {
+    result.notes.unshift(`Covers ${shared.length} of ${expected.length} completed hours: the ${lost} hour${lost === 1 ? "" : "s"} where a source has no statistics (and the hour after each gap) are left out, not estimated.`);
+  } else result.subset = false;
+  return result;
+}
+
+/** G, I, E and the monitored-device sums -> every derived figure. Shared by the strict and the subset path. */
+function deriveBalance(base, { G, I, E }, dev, unusableDevices) {
   const tol = BALANCE_TOLERANCE_KWH;
+  const withheld = (reason) => ({ ...base, status: "withheld", reason });
   if (E > G + tol) {
     return withheld(`grid export (${E.toFixed(2)} kWh) exceeds solar generation (${G.toFixed(2)} kWh) by more than the counter resolution`);
   }
@@ -1756,23 +1869,8 @@ export function energyBalance({ sources, devices, from, to, now, battery, unusab
     S = 0;
   }
   const H = S + I;
-  let M = null;
-  let incomplete = false;
-  let estimated = false;
-  let withData = 0;
-  if (unusableDevices > 0) incomplete = true; // monitored devices whose statistics cannot be used
-  for (const d of devices || []) {
-    const total = sumKwh(d.buckets, start, end);
-    if (!total) {
-      incomplete = true;
-      continue;
-    }
-    const cov = coverage(d.buckets, start, end, end);
-    if (cov.leading || cov.missing) incomplete = true;
-    if (d.estimated) estimated = true;
-    withData += 1;
-    M = (M === null ? 0 : M) + total.kwh;
-  }
+  const incomplete = dev.incomplete || unusableDevices > 0;
+  const M = dev.M;
   const result = {
     ...base,
     status: "ok",
@@ -1785,9 +1883,9 @@ export function energyBalance({ sources, devices, from, to, now, battery, unusab
     U: null,
     uStatus: "none",
     deviceIncomplete: incomplete,
-    estimated,
-    devicesWithData: withData,
-    devicesTotal: (devices || []).length + unusableDevices,
+    estimated: dev.estimated,
+    devicesWithData: dev.withData,
+    devicesTotal: dev.total + unusableDevices,
     selfPct: G >= 1 ? (S / G) * 100 : null,
     indepPct: H >= 0.5 ? (S / H) * 100 : null,
     monPct: null,
@@ -1806,6 +1904,73 @@ export function energyBalance({ sources, devices, from, to, now, battery, unusab
     }
   }
   return result;
+}
+
+function energyBalanceStrict({ sources, devices, from, to, now, battery, unusableDevices = 0, timeZone = DEFAULT_TIMEZONE }) {
+  // the newest hour is only trusted once Home Assistant has had time to compile its hourly row
+  const end = Math.min(to, Math.floor((now - COMPILE_LAG_MS) / HOUR_MS) * HOUR_MS);
+  const base = { from, end, notes: [] };
+  const withheld = (reason, extra = {}) => ({ ...base, status: "withheld", reason, ...extra });
+  if (battery !== false) {
+    return withheld("a battery is not confirmed absent, so household energy cannot be derived from generation, import and export");
+  }
+  if (end <= from) return { ...base, status: "pending", reason: "no complete hour in this period yet" };
+  const labels = { solar: "solar generation", import: "grid import", export: "grid export" };
+  const values = {};
+  let start = from;
+  const lateSources = [];
+  for (const key of ["solar", "import", "export"]) {
+    const src = (sources || {})[key];
+    if (!src || !src.buckets) return withheld(`${labels[key]}: ${(src && src.reason) || "not configured"}`);
+    if (!sumKwh(src.buckets, from, end)) return withheld(`${labels[key]} has no statistics in this period`, { rescuable: true });
+    const cov = coverage(src.buckets, from, end, end);
+    if (cov.firstPresent === null) return withheld(`${labels[key]} has no complete hour of statistics in this period`, { rescuable: true });
+    if (cov.leading > 0 && src.buckets.some((b) => b.start < from)) {
+      // the hours before the first row are a GAP (the statistic existed earlier), not a late start: the first row after
+      // a gap also holds the energy the counter gained during it, so the strict balance cannot use it
+      return {
+        ...withheld(`${labels[key]} statistics are incomplete (${cov.leading} h without data)`, { rescuable: true }),
+        gaps: { source: labels[key], runs: missingRuns(src.buckets, from, end, end) },
+      };
+    }
+    if (cov.leading > 0) {
+      lateSources.push(labels[key]);
+      start = Math.max(start, cov.firstPresent); // statistics begin part-way through: use the window every source covers
+    }
+  }
+  for (const key of ["solar", "import", "export"]) {
+    const src = sources[key];
+    const total = sumKwh(src.buckets, start, end);
+    const cov = coverage(src.buckets, start, end, end);
+    if (!total || cov.leading || cov.missing) {
+      return {
+        ...withheld(`${labels[key]} statistics are incomplete (${cov.leading + cov.missing} h without data)`, { rescuable: true }),
+        gaps: { source: labels[key], runs: missingRuns(src.buckets, start, end, end) },
+      };
+    }
+    values[key] = total.kwh;
+  }
+  base.requestedFrom = from;
+  base.from = start;
+  base.partial = start > from;
+  if (base.partial) {
+    const when = new Date(start).toLocaleString("en-AU", { timeZone, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+    base.notes.push(`The ${lateSources.join(" and ")} statistics start part-way through the period, so this balance covers ${when} onwards.`);
+  }
+  const dev = { M: null, incomplete: false, estimated: false, withData: 0, total: (devices || []).length };
+  for (const d of devices || []) {
+    const total = sumKwh(d.buckets, start, end);
+    if (!total) {
+      dev.incomplete = true;
+      continue;
+    }
+    const cov = coverage(d.buckets, start, end, end);
+    if (cov.leading || cov.missing) dev.incomplete = true;
+    if (d.estimated) dev.estimated = true;
+    dev.withData += 1;
+    dev.M = (dev.M === null ? 0 : dev.M) + total.kwh;
+  }
+  return deriveBalance(base, { G: values.solar, I: values.import, E: values.export }, dev, unusableDevices);
 }
 
 /** The devices' own live daily and monthly counters and live power, summed (a cross-check, never a source). */
@@ -1946,6 +2111,7 @@ export function sortList(rows, key, direction) {
     power: (r) => r.powerKw,
     today: (r) => (r.today ? r.today.kwh : null),
     month: (r) => (r.month ? r.month.kwh : null),
+    selected: (r) => (r.selected ? r.selected.kwh : null),
     lifetime: (r) => r.lifetimeKwh,
   }[key] || ((r) => r.name.toLowerCase());
   return [...rows].sort((a, b) => {
@@ -1993,11 +2159,12 @@ export function fmtPowerKw(kw) {
 
 const ELECTRICAL_LABELS = { voltage: "Voltage", current: "Current", frequency: "Frequency", power_factor: "Power factor" };
 
-function listHtml(rows, sort, tz, narrow, openIds) {
+function listHtml(rows, sort, tz, narrow, openIds, selected = null) {
   const arrow = (key) => (sort.key === key ? (sort.direction === "asc" ? " ▲" : " ▼") : "");
   const sinceLabel = (ms) => new Date(ms).toLocaleDateString("en-AU", { timeZone: tz, day: "numeric", month: "short", year: "numeric" });
   const button = (key, text) => `<button data-table="list" data-sort="${key}" aria-label="Sort by ${text}">${text}${arrow(key)}</button>`;
-  const head = `<div class="dl-head" role="row"><span>${button("name", "Device")}</span><span>${button("power", "Now")}</span><span>${button("today", "Today")}</span><span>${button("month", "Month")}</span><span>${button("lifetime", narrow ? "Total" : "Since monitoring began")}</span></div>`;
+  const extra = selected && !selected.same;
+  const head = `<div class="dl-head${extra ? " sel" : ""}" role="row"><span>${button("name", "Device")}</span><span>${button("power", "Now")}</span>${extra ? `<span class="c-sel">${button("selected", selected.label)}</span>` : ""}<span>${button("today", "Today")}</span><span>${button("month", selected && selected.key === "month" ? selected.label : "This month")}</span><span class="c-life">${button("lifetime", narrow ? "Total" : "Since monitoring began")}</span></div>`;
   const kwh = (v) => (v === null || v === undefined ? "—" : fmtKwh(v));
   const body = sortList(rows, sort.key, sort.direction)
     .map((r) => {
@@ -2018,7 +2185,7 @@ function listHtml(rows, sort, tz, narrow, openIds) {
       if (r.monthFrom) notes.push(`Statistics for this month start at ${escapeHtml(r.monthFrom)}; the month total covers the recorded part only.`);
       if (r.lifetimeKwh !== null) notes.push("Since monitoring began is the energy recorded by Home Assistant, not the device's own lifetime counter. Costs are tariff-valued estimates, not grid spending.");
       if (notes.length) detail.push(`<p class="note">${notes.join(" ")}</p>`);
-      return `<details class="dl-row" data-id="${escapeHtml(r.deviceId)}"${open}><summary><span class="n">${escapeHtml(r.name)}${flags}</span><span>${fmtPowerKw(r.powerKw)}</span><span>${kwh(r.today && r.today.kwh)}</span><span>${kwh(r.month && r.month.kwh)}</span><span>${kwh(r.lifetimeKwh)}</span></summary><div class="dl-body">${detail.join("")}</div></details>`;
+      return `<details class="dl-row" data-id="${escapeHtml(r.deviceId)}"${open}><summary${extra ? " class=\"sel\"" : ""}><span class="n">${escapeHtml(r.name)}${flags}</span><span>${fmtPowerKw(r.powerKw)}</span>${extra ? `<span class="c-sel"><b>${kwh(r.selected && r.selected.kwh)}</b></span>` : ""}<span>${kwh(r.today && r.today.kwh)}</span><span>${kwh(r.month && r.month.kwh)}</span><span class="c-life">${kwh(r.lifetimeKwh)}</span></summary><div class="dl-body">${detail.join("")}</div></details>`;
     })
     .join("");
   return `<div class="dl" role="table">${head}${body}</div>`;
@@ -2064,6 +2231,7 @@ const DE_CSS = `
   .legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:14px;color:var(--secondary-text-color)}
   .legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;vertical-align:-1px}
   .bars{display:block;width:100%;max-width:640px;margin:0 auto}
+  .bars.wide{max-width:none}
   .bars text{fill:var(--secondary-text-color)}.bars .v{fill:var(--primary-text-color)}
   details summary{cursor:pointer;font-size:14px;color:var(--secondary-text-color)}
   details p{margin:8px 0 0}
@@ -2085,10 +2253,44 @@ const DE_CSS = `
   .dl-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px 14px;margin:6px 0 4px}
   .dl-facts span{display:block;font-size:12.5px;color:var(--secondary-text-color)}
   .dl-facts b{font-size:16px;font-weight:500}
+  .dl-head.sel,.dl-row>summary.sel{grid-template-columns:minmax(0,1.6fr) repeat(5,minmax(0,1fr))}
+  .dl-row>summary .c-sel b{font-weight:600;color:var(--tw-devices,#a37ee8)}
+  .dl-head .c-sel button{color:var(--tw-devices,#a37ee8)}
   @container (max-width:520px){
     .dl-head,.dl-row>summary{grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(0,1fr))}
-    .dl-head span:nth-child(5),.dl-row>summary span:nth-child(5){display:none}
+    .dl-head span:nth-child(5),.dl-row>summary span:nth-child(5),.dl-head .c-life,.dl-row>summary .c-life{display:none}
+    .dl-head.sel,.dl-row>summary.sel{grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(0,1fr))}
+    .dl-head.sel span:nth-child(4),.dl-row>summary.sel span:nth-child(4){display:none}
+    .dl-head.sel span:nth-child(5),.dl-row>summary.sel span:nth-child(5){display:block}
   }
+  .periods{display:flex;flex-wrap:wrap;gap:6px}
+  .periods button{all:unset;cursor:pointer;box-sizing:border-box;min-height:38px;padding:0 15px;border-radius:999px;font-size:14px;display:inline-flex;align-items:center;border:1px solid var(--divider-color,#555);color:var(--primary-text-color)}
+  .periods button.on{background:var(--primary-color);color:var(--text-primary-color,#fff);border-color:var(--primary-color)}
+  .periods button:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}
+  .range{display:flex;flex-wrap:wrap;gap:10px;font-size:14px;color:var(--secondary-text-color)}
+  .range input{font:inherit;min-height:36px;padding:0 8px;border-radius:8px;border:1px solid var(--divider-color,#555);background:var(--card-background-color,#1c1c1c);color:var(--primary-text-color);color-scheme:dark light}
+  .kts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+  @container (max-width:560px){.kts{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  .kt{padding:9px 12px;border-radius:12px;background:color-mix(in srgb,var(--primary-text-color) 6%,transparent);border-left:3px solid var(--kc)}
+  .kl{font-size:12px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--secondary-text-color)}
+  .kv2{font-size:clamp(20px,5cqw,28px);font-weight:500;line-height:1.15;margin-top:2px;color:var(--primary-text-color)}
+  .kv2 .unit{font-size:.5em;color:var(--secondary-text-color);margin-left:.2em}
+  .kc{font-size:12.5px;color:var(--secondary-text-color);min-height:1.2em;line-height:1.3}
+  .rks{display:flex;flex-direction:column;gap:7px}
+  .rk{display:grid;grid-template-columns:minmax(84px,1.2fr) minmax(50px,2.4fr) auto;gap:10px;align-items:center;font-size:14px}
+  .rn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .rb{height:10px;border-radius:5px;background:color-mix(in srgb,var(--primary-text-color) 8%,transparent);overflow:hidden}
+  .rb i{display:block;height:100%;border-radius:5px;background:var(--tw-devices,#a37ee8)}
+  .rv{text-align:right;font-variant-numeric:tabular-nums;color:var(--primary-text-color);white-space:nowrap}
+  .split{display:flex;height:12px;border-radius:6px;overflow:hidden;background:color-mix(in srgb,var(--primary-text-color) 8%,transparent)}
+  .split .m{background:var(--tw-devices,#a37ee8)}.split .u{background:var(--tw-unmeasured,#8b95a1)}
+  .kv{display:flex;justify-content:space-between;align-items:baseline;gap:14px;padding:7px 0;border-top:1px solid var(--divider-color,#3a3a3a);font-size:14.5px}
+  .kv:first-of-type{border-top:0}.kv .k{color:var(--secondary-text-color)}.kv .k small{font-size:12.5px}.kv .v{font-weight:500;text-align:right;color:var(--primary-text-color)}
+  .kv .v.t-warn{color:var(--tw-warn)}.kv .v.t-idle{color:var(--secondary-text-color)}
+  .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  @container (max-width:560px){.pair{grid-template-columns:minmax(0,1fr)}}
+  .gl{margin:6px 0 4px;padding-left:18px;font-size:13.5px;color:var(--secondary-text-color)}
+  .bars text.now{fill:var(--primary-text-color);font-weight:600}
   @container (max-width:520px){
     .c-off,.c-peak{display:none}
     table{font-size:14.5px}
@@ -2126,10 +2328,10 @@ function tableHtml(id, rows, total, sort, partialNote) {
 }
 
 /** Bar chart (dependency-free). `narrow` uses a taller, smaller canvas so the text stays readable on a phone. */
-function barsSvg(items, key, unit, narrow = false) {
+function barsSvg(items, key, unit, narrow = false, short = false) {
   if (!items.length) return "";
   const W = narrow ? 340 : 560;
-  const H = narrow ? 210 : 220;
+  const H = short ? 150 : narrow ? 210 : 220;
   const base = H - 30;
   const room = base - 34;
   const max = Math.max(...items.map((i) => i[key] || 0), 1e-9);
@@ -2156,15 +2358,16 @@ function barsSvg(items, key, unit, narrow = false) {
  * Household -> Monitored devices / Unmeasured. Widths are proportional to kWh. Only drawn for a valid balance.
  * `compact` (phones) drops the in-diagram labels, which would be unreadable, and adds a legend instead.
  */
-export function sankeySvg(b, { compact = false } = {}) {
+export function sankeySvg(b, { compact = false, width = null } = {}) {
   if (!b || b.status !== "ok") return "";
-  const W = compact ? 360 : 760;
+  const W = compact ? (width ? Math.min(width, 520) : 360) : width ? Math.max(480, Math.min(width, 900)) : 760;
   const Ht = compact ? 250 : 300;
   const nodeW = compact ? 12 : 14;
   const gap = 14;
   const pad = 10;
-  const left = compact ? 12 : 150;
-  const right = compact ? 12 : 214;
+  const roomy = W >= 700;
+  const left = compact ? 12 : roomy ? 150 : 118;
+  const right = compact ? 12 : roomy ? 214 : 176;
   const x0 = left;
   const x2 = W - right - nodeW;
   const x1 = (x0 + x2) / 2;
@@ -2173,14 +2376,7 @@ export function sankeySvg(b, { compact = false } = {}) {
   const k = (Ht - 2 * pad - 2 * gap) / total;
   const itemised = b.uStatus === "confirmed" || b.uStatus === "upper_bound";
   const kwh = (v) => `${v.toFixed(v < 10 ? 2 : 1)} kWh`;
-  const colors = {
-    solar: "var(--energy-solar-color,#ff9800)",
-    grid: "var(--energy-grid-consumption-color,#488fc2)",
-    export: "var(--energy-grid-return-color,#8353d1)",
-    house: "var(--primary-color,#03a9f4)",
-    devices: "var(--energy-battery-out-color,#4caf50)",
-    other: "var(--disabled-text-color,#9e9e9e)",
-  };
+  const colors = { solar: PALETTE.solar, grid: PALETTE.import, export: PALETTE.export, house: PALETTE.house, devices: PALETTE.devices, other: PALETTE.unmeasured };
   const nodes = {};
   const place = (id, x, y, value, color, label, anchor) => {
     nodes[id] = { id, x, y, h: Math.max(value * k, 2), value, color, label, anchor, out: 0, inn: 0 };
@@ -2212,7 +2408,7 @@ export function sankeySvg(b, { compact = false } = {}) {
     const xm = (xa + z.x) / 2;
     paths += `<path d="M${xa} ${ya} C${xm} ${ya} ${xm} ${yz} ${z.x} ${yz} L${z.x} ${yz + thick} C${xm} ${yz + thick} ${xm} ${ya + thick} ${xa} ${ya + thick} Z" fill="${color}" opacity="0.38"/>`;
   }
-  const fs = compact ? 12 : 16;
+  const fs = compact ? 12 : roomy ? 16 : 14.5;
   let drawn = "";
   for (const node of Object.values(nodes)) {
     if (!(node.value > 0)) continue;
@@ -2357,6 +2553,287 @@ function balanceHtml(s, view, compact) {
   if (parts.length) html += `<p class="note">Cross-check: ${parts.join("; ")}. The counters are a check only and are never added to the statistics.</p>`;
   html += '<p class="note">Monitored devices here use complete hours only, so they can be slightly below the Devices list below, which includes the hour in progress.</p>';
   return html;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Periods. Every period boundary is a LOCAL midnight (Australia/Hobart, daylight saving included: a day can be 23 or
+ * 25 hours). The statistics are hourly, so energy is only ever summed over whole hours.
+ * ---------------------------------------------------------------------------------------------- */
+export const ENERGY_PERIODS = ["last24", "today", "yesterday", "week", "month", "lastmonth"];
+export const DEVICE_PERIODS = ["today", "yesterday", "week", "month", "lastmonth", "custom"];
+
+const isoDay = /^\d{4}-\d{2}-\d{2}$/;
+
+/** {from, to, label, live} for a period key, or null for an invalid custom range. `live` = the period reaches into now. */
+export function periodBounds(key, now, tz = DEFAULT_TIMEZONE, custom = null) {
+  const dayStart = startOfLocalDay(now, tz);
+  const dayEnd = shiftDay(now, 1, tz);
+  const monthStart = startOfLocalMonth(now, tz);
+  switch (key) {
+    case "last24": {
+      const end = Math.floor((now - COMPILE_LAG_MS) / HOUR_MS) * HOUR_MS;
+      return { from: end - 24 * HOUR_MS, to: end, label: "Last 24 h", live: false };
+    }
+    case "today":
+      return { from: dayStart, to: dayEnd, label: "Today", live: true };
+    case "yesterday":
+      return { from: shiftDay(now, -1, tz), to: dayStart, label: "Yesterday", live: false };
+    case "week":
+      return { from: shiftDay(now, -6, tz), to: dayEnd, label: "7 days", live: true };
+    case "month":
+      return { from: monthStart, to: shiftMonth(now, 1, tz), label: monthLabel(now, tz).split(" ")[0], live: true };
+    case "lastmonth":
+      return { from: shiftMonth(now, -1, tz), to: monthStart, label: "Last month", live: false };
+    case "custom": {
+      if (!custom || !isoDay.test(String(custom.from)) || !isoDay.test(String(custom.to))) return null;
+      const [fy, fm, fd] = custom.from.split("-").map(Number);
+      const [ty, tm, td] = custom.to.split("-").map(Number);
+      const from = localMidnight(fy, fm, fd, tz);
+      const lastDay = localMidnight(ty, tm, td, tz);
+      if (!(lastDay >= from)) return null;
+      const to = Math.min(shiftDay(lastDay, 1, tz), dayEnd);
+      if (to <= from || to - from > 367 * 24 * HOUR_MS) return null;
+      const short = (ms) => new Date(ms).toLocaleDateString("en-AU", { timeZone: tz, day: "numeric", month: "short" });
+      return { from, to, label: `${short(from)} – ${short(to - 1)}`, live: to > now };
+    }
+    default:
+      return null;
+  }
+}
+
+const hoursBetween = (from, to) => {
+  const list = [];
+  for (let h = Math.ceil(from / HOUR_MS) * HOUR_MS; h < to; h += HOUR_MS) list.push(h);
+  return list;
+};
+
+/** Energy import cost, export credit and net variable cost for the hours a balance really covers. Never a bill. */
+export function houseCost({ balance, buckets, ctx, exportRates, tz }) {
+  if (!balance || balance.status !== "ok") return null;
+  const hours = balance.usedHours || hoursBetween(balance.from, balance.end);
+  const part = (id) => {
+    const rec = recordedHours(buckets.get(id));
+    return hours.filter((h) => rec.present.has(h)).map((h) => ({ start: h, end: h + HOUR_MS, kwh: rec.present.get(h) }));
+  };
+  const imp = accumulate(part("house:import"), { from: -Infinity, to: Infinity, ...ctx });
+  const exp = exportRates ? accumulate(part("house:export"), { from: -Infinity, to: Infinity, tariff: ctx.tariff, rates: exportRates, timeZone: tz }) : null;
+  const net = imp && exp && imp.cost !== null && exp.cost !== null ? imp.cost - exp.cost : null;
+  return {
+    importKwh: imp ? imp.kwh : null,
+    importCost: imp ? imp.cost : null,
+    offKwh: imp ? imp.offKwh : null,
+    peakKwh: imp ? imp.peakKwh : null,
+    assumed: Boolean(imp && imp.assumed),
+    exportKwh: exp ? exp.kwh : null,
+    exportCredit: exp ? exp.cost : null,
+    exportRateConfigured: Boolean(exportRates),
+    net,
+  };
+}
+
+function makePeriodFactory({ now, tz, rowsFor, sources, deviceBuckets, buckets, unsupported, house, ctx, c }) {
+  const memo = new Map();
+  return (key, custom) => {
+    const id = key === "custom" ? `custom|${custom && custom.from}|${custom && custom.to}` : key;
+    if (memo.has(id)) return memo.get(id);
+    const bounds = periodBounds(key, now, tz, custom);
+    let out = null;
+    if (bounds) {
+      const rows = rowsFor(bounds.from, bounds.to);
+      const total = combine(rows);
+      const balance = energyBalance({ sources, devices: deviceBuckets, from: bounds.from, to: bounds.to, now, battery: house ? house.battery_present : undefined, unusableDevices: unsupported, timeZone: tz, subset: true });
+      out = { key, ...bounds, rows, total, balance, cost: houseCost({ balance, buckets, ctx, exportRates: c.export_rates, tz }), partial: Boolean((total && total.incomplete) || rows.some((r) => r.partialFrom || r.missingHours)) };
+    }
+    memo.set(id, out);
+    return out;
+  };
+}
+
+/** The hour in progress, kept OUT of the completed-hour balance: solar, import and export so far (null = no data). */
+function runningHour({ buckets, houseDefs, now }) {
+  const from = Math.floor(now / HOUR_MS) * HOUR_MS;
+  const out = { from, now };
+  for (const [k, key] of [["G", "solar"], ["I", "import"], ["E", "export"]]) {
+    if (!houseDefs.includes(key)) {
+      out[k] = null;
+      continue;
+    }
+    const list = (buckets.get(`house:${key}`) || []).filter((b) => b.start >= from && b.end - b.start < HOUR_MS);
+    out[k] = list.length ? list.reduce((sum, b) => sum + b.kwh, 0) : null;
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Parts of the Energy and Device energy pages (all drawn by <thermowatt-device-energy-card part="...">, sharing one
+ * statistics load). `periodHtml` is the chip row; the others read the selected period.
+ * ---------------------------------------------------------------------------------------------- */
+export const PERIOD_PARTS = ["periods", "energybalance", "energydaily", "energycost", "devicekpis", "ranking", "reconcile", "devicelist"];
+
+const kwhShort = (v, digits) => (v === null || v === undefined ? "—" : `${v.toFixed(digits ?? (v < 10 ? 2 : 1))}`);
+const pct = (v, mark = "") => (v === null || v === undefined ? "—" : `${mark}${v.toFixed(0)}%`);
+
+function periodChips(s, keys, selected, custom, label) {
+  const chips = keys
+    .map((key) => {
+      const b = key === "custom" ? { label: "Custom range" } : periodBounds(key, s.generatedAt, s.tz);
+      return `<button data-period="${key}" class="${key === selected ? "on" : ""}" aria-pressed="${key === selected}">${escapeHtml(b ? b.label : key)}</button>`;
+    })
+    .join("");
+  const range =
+    selected === "custom"
+      ? `<div class="range"><label>From <input type="date" data-range="from" value="${escapeHtml((custom && custom.from) || "")}" /></label><label>To <input type="date" data-range="to" value="${escapeHtml((custom && custom.to) || "")}" /></label></div>`
+      : "";
+  return `<div class="periods" role="group" aria-label="${escapeHtml(label)}">${chips}</div>${range}`;
+}
+
+function coverageLine(s, p) {
+  const b = p.balance;
+  const fmt = (ms) => new Date(ms).toLocaleString("en-AU", { timeZone: s.tz, weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+  if (b.status === "pending") return `Collecting: ${escapeHtml(b.reason)}.`;
+  if (b.status !== "ok") return `<b>Not available:</b> ${escapeHtml(b.reason)}.`;
+  const from = b.requestedFrom && b.requestedFrom < b.from ? b.from : b.from;
+  const hours = b.subset || b.expectedHours ? `${b.validHours ?? "?"} of ${b.expectedHours ?? "?"} completed hours` : `${Math.max(0, Math.round((b.end - from) / HOUR_MS))} completed hours`;
+  return `<b>Same period for every figure:</b> ${escapeHtml(fmt(from))} to ${escapeHtml(fmt(b.end))} (${hours}). The hour in progress is not included.`;
+}
+
+/** Sankey + KPI tiles + coverage for the selected period, drawn at the card's real width. */
+function energyBalancePart(s, p, width) {
+  const b = p.balance;
+  const compact = width < 520;
+  let html = `<div class="head">${iconHtml("mdi:chart-sankey")}<div class="title">Household energy distribution</div><span class="chip t-idle">${escapeHtml(p.label)}</span></div>`;
+  if (s.balanceReason) return `${html}<p class="note">Not available: ${escapeHtml(s.balanceReason)}.</p>`;
+  if (b.status !== "ok") {
+    html += `<p class="note">${coverageLine(s, p)}</p>`;
+    if (b.status === "withheld" && b.gaps && b.gaps.runs && b.gaps.runs.length) {
+      const g = describeGaps(b.gaps.runs, s.tz);
+      html += `<details class="more"><summary>The ${g.total} hour${g.total === 1 ? "" : "s"} with no ${escapeHtml(b.gaps.source)} statistics</summary><ul class="gl">${g.lines.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul><p class="note">Nothing is estimated and no zero is invented.</p></details>`;
+    }
+    return html;
+  }
+  const drawing = sankeySvg(b, { compact, width: Math.max(280, width - 32) });
+  const lower = b.deviceIncomplete ? "≥ " : b.estimated ? "≈ " : "";
+  const tile = (label, value, unit, cap, colour) => `<div class="kt" style="--kc:${colour}"><div class="kl">${label}</div><div class="kv2">${value}${unit ? `<span class="unit">${unit}</span>` : ""}</div><div class="kc">${cap || "&nbsp;"}</div></div>`;
+  const unmeasuredNote = b.uStatus === "withheld" ? "withheld" : b.U === null ? "no device data" : `${b.uStatus === "upper_bound" ? "≤ " : b.estimated ? "≈ " : ""}${kwhShort(b.U)} kWh unmeasured`;
+  html += drawing || '<p class="note">No energy flowed in this period.</p>';
+  html += `<div class="kts">${tile("Solar generated", kwhShort(b.G), "kWh", "", PALETTE.solar)}${tile("Household used", kwhShort(b.H), "kWh", pct(b.indepPct) === "—" ? "" : `${pct(b.indepPct)} from solar`, PALETTE.house)}${tile("Grid import", kwhShort(b.I), "kWh", "", PALETTE.import)}${tile("Grid export", kwhShort(b.E), "kWh", "", PALETTE.export)}${tile("Solar used directly", kwhShort(b.S), "kWh", `${pct(b.selfPct)} of generation`, PALETTE.solar)}${tile("Solar independence", pct(b.indepPct), "", "of household use", PALETTE.solar)}${tile("Devices measured", b.M === null ? "—" : `${lower}${kwhShort(b.M)}`, b.M === null ? "" : "kWh", b.monPct === null ? escapeHtml(unmeasuredNote) : `${pct(b.monPct, lower)} of household`, PALETTE.devices)}${tile("Unmeasured", b.U === null || b.uStatus === "withheld" ? "—" : `${b.uStatus === "upper_bound" ? "≤ " : b.estimated ? "≈ " : ""}${kwhShort(b.U)}`, b.U === null || b.uStatus === "withheld" ? "" : "kWh", b.uStatus === "withheld" ? "withheld, see notes" : "not individually metered", PALETTE.unmeasured)}</div>`;
+  html += `<p class="note">${coverageLine(s, p)}</p>`;
+  for (const note of b.notes || []) html += `<p class="note">${escapeHtml(note)}</p>`;
+  if (b.uStatus === "withheld") html += `<p class="note"><b>Unmeasured:</b> ${escapeHtml(b.uReason)}.</p>`;
+  if (b.deviceIncomplete) html += `<p class="note">${b.devicesWithData} of ${b.devicesTotal} devices have complete statistics for these hours, so measured device energy is a lower bound (≥) and unmeasured use an upper bound (≤). No solar is attributed to individual devices.</p>`;
+  if (b.excluded && b.excluded.length) {
+    const g = describeGaps(b.excluded.map((r) => ({ start: r.start, end: r.end, hours: r.hours })), s.tz);
+    html += `<details class="more"><summary>Missing hours (${g.total})</summary><ul class="gl">${b.excluded.slice(0, 10).map((r) => `<li>${escapeHtml(new Date(r.start).toLocaleString("en-AU", { timeZone: s.tz, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }))} to ${escapeHtml(new Date(r.end).toLocaleString("en-AU", { timeZone: s.tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }))} (${r.hours} h): no ${escapeHtml(r.sources.join(" or "))} statistics</li>`).join("")}${b.excluded.length > 10 ? `<li>and ${b.excluded.length - 10} more</li>` : ""}</ul><p class="note">${g.overnight ? "These are overnight hours, typical of an inverter that switches off without sun. " : ""}The hour after each gap is also left out because Home Assistant adds the energy a counter gained across a gap to it. Nothing is estimated or filled in; totals and percentages above describe the remaining hours only.</p></details>`;
+  }
+  const r = s.running;
+  if (r && (r.G !== null || r.I !== null || r.E !== null) && p.live) {
+    html += `<p class="note"><b>Hour in progress</b> (provisional, kept out of the diagram): solar ${r.G === null ? "—" : kwhShort(r.G, 2)} · import ${r.I === null ? "—" : kwhShort(r.I, 2)} · export ${r.E === null ? "—" : kwhShort(r.E, 2)} kWh so far.</p>`;
+  }
+  return html;
+}
+
+function dailyBarsSvg(days, width) {
+  const W = Math.max(280, width);
+  const H = 200;
+  const base = H - 26;
+  const room = base - 24;
+  const slot = W / days.length;
+  const groupW = Math.min(88, slot * 0.82);
+  const defs = [["G", PALETTE.solar, "Solar"], ["H", PALETTE.house, "Household"], ["I", PALETTE.import, "Import"], ["E", PALETTE.export, "Export"]];
+  const max = Math.max(1e-9, ...days.flatMap((d) => (d.balance.status === "ok" ? defs.map(([k]) => d.balance[k]) : [])));
+  const bw = groupW / defs.length;
+  let svg = `<svg class="bars wide" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Daily solar, household, import and export energy for the last seven days">`;
+  days.forEach((d, i) => {
+    const x0 = i * slot + (slot - groupW) / 2;
+    const ok = d.balance.status === "ok";
+    if (!ok) {
+      svg += `<rect x="${(i * slot + slot * 0.18).toFixed(1)}" y="${base - 2}" width="${(slot * 0.64).toFixed(1)}" height="2" fill="var(--divider-color,#666)"><title>${escapeHtml(d.label)}: ${escapeHtml(d.balance.status === "pending" ? "collecting" : d.balance.reason)}</title></rect>`;
+    } else {
+      defs.forEach(([key, color, name], j) => {
+        const v = d.balance[key];
+        const h = Math.max(v > 0 ? 2 : 0, (v / max) * room);
+        svg += `<rect x="${(x0 + j * bw).toFixed(1)}" y="${(base - h).toFixed(1)}" width="${Math.max(2, bw - 1.5).toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${color}" opacity="${d.balance.subset || d.today ? 0.55 : 0.95}"><title>${escapeHtml(d.label)} ${name}: ${v.toFixed(2)} kWh${d.balance.subset ? " (covered hours only)" : d.today ? " (completed hours so far)" : ""}</title></rect>`;
+      });
+    }
+    svg += `<text x="${(i * slot + slot / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="12.5" class="${d.today ? "now" : ""}">${escapeHtml(d.label)}</text>`;
+  });
+  svg += `<text x="4" y="12" font-size="12">kWh · tallest bar ${max < 1e-6 ? "—" : max.toFixed(max < 10 ? 1 : 0)}</text></svg>`;
+  return svg;
+}
+
+function energyDailyPart(s, width) {
+  const legend = [["Solar", PALETTE.solar], ["Household", PALETTE.house], ["Import", PALETTE.import], ["Export", PALETTE.export]].map(([n, c]) => `<span><i style="background:${c}"></i>${n}</span>`).join("");
+  const partial = s.daily7.some((d) => d.balance.status === "ok" && (d.balance.subset || d.today));
+  const missing = s.daily7.filter((d) => d.balance.status === "withheld").length;
+  return `<div class="head">${iconHtml("mdi:chart-bar")}<div class="title">Daily energy · last 7 days</div></div>${s.balanceReason ? `<p class="note">Not available: ${escapeHtml(s.balanceReason)}.</p>` : dailyBarsSvg(s.daily7, width - 32)}<div class="legend">${legend}</div>${partial ? '<p class="note">Faded bars cover only the completed hours that every source recorded (today, or a day with a gap).</p>' : ""}${missing ? `<p class="note">${missing} day${missing === 1 ? "" : "s"} could not be balanced and ${missing === 1 ? "is" : "are"} shown as a flat line, not zero.</p>` : ""}`;
+}
+
+function energyCostPart(s, p) {
+  const cost = p.cost;
+  const head = `<div class="head">${iconHtml("mdi:cash-multiple")}<div class="title">Energy cost · ${escapeHtml(p.label)}</div></div>`;
+  if (!cost) return `${head}<p class="note">Not available for this period: ${escapeHtml(p.balance.reason || "no balance")}.</p>`;
+  const money = (v, assumed) => fmtMoney(v, assumed);
+  const row = (k, v, sub) => `<div class="kv"><span class="k">${k}${sub ? `<br><small>${sub}</small>` : ""}</span><span class="v">${v}</span></div>`;
+  return (
+    head +
+    row("Energy import cost", money(cost.importCost, cost.assumed), `${kwhShort(cost.importKwh)} kWh at peak and off-peak rates`) +
+    row("Export credit", cost.exportRateConfigured ? money(cost.exportCredit, false) : "Rate not configured", cost.exportRateConfigured ? `${kwhShort(cost.exportKwh)} kWh exported` : "Add a feed-in rate in the dashboard mapping to show this") +
+    row("Net variable energy cost", cost.net === null ? "—" : money(cost.net, cost.assumed), cost.net === null ? "Needs both rates" : "import cost minus export credit") +
+    `<p class="note">Variable energy only, over the same hours as the diagram${p.balance.subset ? " (covered hours)" : ""}. Not a bill: no supply charge, no fees${cost.assumed ? "; ≈ marks an assumed rate with an unconfirmed start date" : ""}.</p>`
+  );
+}
+
+function deviceKpisPart(s, p, asOf) {
+  const t = p.total;
+  const monitored = s.devices.length;
+  const withData = t ? t.devices : 0;
+  const b = p.balance;
+  const coverage = b && b.status === "ok" && b.monPct !== null ? `${pct(b.monPct, b.deviceIncomplete ? "≥ " : "")} of household use` : null;
+  const kbox = (lab, value, unit, sub, extra = "") => `<div class="kbox${extra}"><div class="lab">${lab}</div><div class="val">${value}${unit ? `<span class="unit">${unit}</span>` : ""}</div><div class="sub">${sub}</div></div>`;
+  const partial = p.partial || (t && t.incomplete);
+  return (
+    `<div class="head">${iconHtml("mdi:meter-electric")}<div class="title">Device energy · ${escapeHtml(p.label)}</div><span class="chip t-idle">As of ${escapeHtml(asOf)}</span></div>` +
+    '<div class="kpis3">' +
+    kbox(`${escapeHtml(p.label)}${partial ? " (partial)" : ""}`, t ? kwhShort(t.kwh) : "—", t ? "kWh" : "", `${fmtMoney(t && t.cost, Boolean(t && t.assumed))} est. at tariff rates`) +
+    kbox("Devices measured", `${withData}<span class="unit">of ${monitored}</span>`, "", withData < monitored ? `${monitored - withData} without statistics in this period` : "all report in this period") +
+    kbox("Share of household", b && b.status === "ok" && b.monPct !== null ? pct(b.monPct, b.deviceIncomplete ? "≥ " : "") : "—", "", coverage ? "measured by these devices" : "balance not available") +
+    "</div>" +
+    `<p class="note">${p.live ? "Includes the hour in progress. " : ""}Estimated tariff-valued operating cost (consumption × peak/off-peak rate), not grid spending. ${s.withoutMonitoring ? `${s.withoutMonitoring} device${s.withoutMonitoring === 1 ? " has" : "s have"} no energy monitoring and ${s.withoutMonitoring === 1 ? "is" : "are"} not shown. ` : ""}${s.aggregates && s.aggregates.length ? `Not double counted: ${escapeHtml(s.aggregates.join(", "))} (measured through its circuits).` : ""}</p>`
+  );
+}
+
+function rankingPart(s, p) {
+  const rows = p.rows.filter((r) => r.data).sort((a, b) => b.data.kwh - a.data.kwh);
+  const head = `<div class="head">${iconHtml("mdi:chart-bar-stacked")}<div class="title">Energy by device · ${escapeHtml(p.label)}</div></div>`;
+  if (!rows.length) return `${head}<p class="note">No device recorded energy in this period.</p>`;
+  const max = Math.max(1e-9, rows[0].data.kwh);
+  const items = rows
+    .map((r) => `<div class="rk"><span class="rn">${escapeHtml(r.name)}${r.estimated ? ' <span class="est">est.</span>' : ""}${r.partialFrom ? ' <span class="part">partial</span>' : ""}</span><span class="rb"><i style="width:${Math.max(1.5, (r.data.kwh / max) * 100).toFixed(1)}%"></i></span><span class="rv">${fmtKwh(r.data.kwh)}</span></div>`)
+    .join("");
+  const missing = p.rows.length - rows.length;
+  return `${head}<div class="rks" role="list">${items}</div>${missing ? `<p class="note">${missing} device${missing === 1 ? " has" : "s have"} no statistics in this period (not zero).</p>` : ""}`;
+}
+
+function reconcilePart(s, p) {
+  const b = p.balance;
+  const head = `<div class="head">${iconHtml("mdi:scale-balance")}<div class="title">Whole-house reconciliation · ${escapeHtml(p.label)}</div></div>`;
+  if (s.balanceReason) return `${head}<p class="note">Not available: ${escapeHtml(s.balanceReason)}.</p>`;
+  if (b.status !== "ok") return `${head}<p class="note">${coverageLine(s, p)}</p>`;
+  const lower = b.deviceIncomplete ? "≥ " : b.estimated ? "≈ " : "";
+  const total = Math.max(b.H, 1e-9);
+  const mw = b.M === null ? 0 : Math.min(100, (b.M / total) * 100);
+  const uw = b.U === null ? 0 : Math.min(100 - mw, (b.U / total) * 100);
+  const row = (k, v, tone) => `<div class="kv"><span class="k">${k}</span><span class="v${tone ? ` t-${tone}` : ""}">${v}</span></div>`;
+  return (
+    head +
+    `<div class="split" role="img" aria-label="Household use split into measured devices and unmeasured"><i class="m" style="width:${mw.toFixed(1)}%"></i><i class="u" style="width:${uw.toFixed(1)}%"></i></div>` +
+    row("Household consumption", `${kwhShort(b.H)} kWh`) +
+    row("Measured devices", b.M === null ? "no device data" : `${lower}${kwhShort(b.M)} kWh · ${pct(b.monPct, lower)}`) +
+    row("Unmeasured", b.uStatus === "withheld" ? "withheld" : b.U === null ? "—" : `${b.uStatus === "upper_bound" ? "≤ " : b.estimated ? "≈ " : ""}${kwhShort(b.U)} kWh`) +
+    `<p class="note">${coverageLine(s, p)}</p>` +
+    (b.uStatus === "withheld" ? `<p class="note"><b>Check needed:</b> ${escapeHtml(b.uReason)}.</p>` : "") +
+    (b.deviceIncomplete ? `<p class="note">${b.devicesWithData} of ${b.devicesTotal} devices have complete statistics here, so the split is a bound, not a confirmed figure.</p>` : "")
+  );
 }
 
 const BaseElement = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
@@ -2533,7 +3010,20 @@ export async function computeState(hass, c) {
   for (const [name, from, to] of [["day", dayStart, dayEnd], ["month", monthStart, monthEnd]]) {
     balance[name] = energyBalance({ sources, devices: deviceBuckets, from, to, now, battery: house ? house.battery_present : undefined, unusableDevices: unsupported, timeZone: tz });
   }
+  // Any period (Today, Yesterday, 7 days, month, custom range...), computed on demand from the buckets already loaded.
+  const periods = makePeriodFactory({ now, tz, rowsFor, sources, deviceBuckets, buckets, unsupported, house, ctx, c });
+  const running = runningHour({ buckets, houseDefs, now });
+  const daily7 = [];
+  for (let delta = -6; delta <= 0; delta += 1) {
+    const from = shiftDay(now, delta, tz);
+    const to = shiftDay(now, delta + 1, tz);
+    const b = energyBalance({ sources, devices: [], from, to, now, battery: house ? house.battery_present : undefined, timeZone: tz, subset: true });
+    daily7.push({ label: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][zonedParts(from, tz).weekday], from, to, balance: b, today: delta === 0 });
+  }
   return {
+    period: periods,
+    running,
+    daily7,
     devices,
     withoutMonitoring: found.withoutMonitoring,
     aggregates: found.aggregates || [],
@@ -2569,7 +3059,7 @@ export async function computeState(hass, c) {
 }
 
 function sharedFor(config) {
-  const { part, ...rest } = config;
+  const { part, view, ...rest } = config;
   const key = JSON.stringify(rest);
   if (!SHARED.has(key)) SHARED.set(key, { state: null, loadedAt: 0, loading: false, listeners: new Set() });
   return SHARED.get(key);
@@ -2596,6 +3086,7 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
     if (!config || !Array.isArray(config.rates) || !config.rates.length) throw new Error("rates are required");
     if (!config.tariff) throw new Error("tariff is required");
     validateRates(config.rates);
+    if (config.export_rates) validateRates(config.export_rates);
     if (this._config) sharedFor(this._config).listeners.delete(this);
     const { house, problem } = normalizeHouse(config.house);
     this._config = { timezone: DEFAULT_TIMEZONE, refresh_minutes: 5, part: "all", ...config, house, house_problem: problem };
@@ -2645,7 +3136,19 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
         },
         true
       );
+      this._root.addEventListener("change", (event) => {
+        const input = event.target && event.target.closest ? event.target.closest("input[data-range]") : null;
+        if (!input) return;
+        const shared = sharedFor(this._config);
+        shared.custom = { ...(shared.custom || {}), [input.dataset.range]: input.value };
+        this._select(shared, "custom");
+      });
       this._root.addEventListener("click", (event) => {
+        const chip = event.target.closest("button[data-period]");
+        if (chip) {
+          this._select(sharedFor(this._config), chip.dataset.period);
+          return;
+        }
         const toggle = event.target.closest("button[data-balance]");
         if (toggle) {
           this._balanceView = toggle.dataset.balance === "month" ? "month" : "day";
@@ -2670,7 +3173,20 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
   }
 
   getCardSize() {
-    return { summary: 4, balance: 12, balancemini: 7, week: 4, list: 14, daily: 7, monthly: 9, history: 9 }[this._config && this._config.part] || 14;
+    return { summary: 4, balance: 12, balancemini: 7, week: 4, list: 14, daily: 7, monthly: 9, history: 9, periods: 1, energybalance: 10, energydaily: 4, energycost: 4, devicekpis: 3, ranking: 6, reconcile: 4, devicelist: 14 }[this._config && this._config.part] || 14;
+  }
+
+  /** The selected period of one view (the Energy and Device energy pages remember their own choice). */
+  _selected(shared, view, keys) {
+    const chosen = (shared.sel || {})[view];
+    return keys.includes(chosen) ? chosen : keys.includes(this._config.default_period) ? this._config.default_period : keys[view === "energy" ? 0 : 0];
+  }
+
+  _select(shared, key) {
+    const view = this._config.view || "device";
+    shared.sel = { ...(shared.sel || {}), [view]: key };
+    shared.version = (shared.version || 0) + 1;
+    for (const card of shared.listeners) card._render();
   }
 
   async _load(shared) {
@@ -2722,6 +3238,28 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
     if (s.error) html += `<p class="note">Latest refresh failed (${escapeHtml(s.error)}). Showing statistics last loaded at ${escapeHtml(asOf)}.</p>`;
     else if (stale) html += `<p class="note">Statistics were last refreshed at ${escapeHtml(asOf)} and may be out of date.</p>`;
     const sections = [];
+    if (PERIOD_PARTS.includes(part)) {
+      const shared = sharedFor(this._config);
+      const view = this._config.view || "device";
+      const keys = view === "energy" ? ENERGY_PERIODS : DEVICE_PERIODS;
+      const sel = this._selected(shared, view, keys);
+      const p = s.period ? s.period(sel, shared.custom) : null;
+      const wide = Math.max(0, (this.clientWidth || 360));
+      if (part === "periods") sections.push(periodChips(s, keys, sel, shared.custom, view === "energy" ? "Energy period" : "Device energy period") + (p ? "" : `<p class="note">${sel === "custom" ? "Pick a start and an end date (at most one year, not in the future)." : "This period is not available."}</p>`));
+      else if (!p) sections.push(`<p class="note">${sel === "custom" ? "Choose a valid custom range above." : "No data for this period."}</p>`);
+      else if (part === "energybalance") sections.push(energyBalancePart(s, p, wide));
+      else if (part === "energydaily") sections.push(energyDailyPart(s, wide));
+      else if (part === "energycost") sections.push(energyCostPart(s, p));
+      else if (part === "devicekpis") sections.push(deviceKpisPart(s, p, asOf));
+      else if (part === "ranking") sections.push(rankingPart(s, p));
+      else if (part === "reconcile") sections.push(reconcilePart(s, p));
+      else if (part === "devicelist") {
+        const byId = new Map(p.rows.map((r) => [r.deviceId, r.data]));
+        const rows = (s.list || []).map((r) => ({ ...r, selected: byId.get(r.deviceId) || null }));
+        const selectedInfo = sel === "today" || sel === "month" ? { key: sel, label: p.label, same: true } : { key: sel, label: p.label, same: false };
+        sections.push(head("mdi:format-list-bulleted", "Devices", `<span class="chip t-idle">${rows.length} monitored</span>`) + (rows.length ? listHtml(rows, this._sort.list, s.tz, narrow, this._open, selectedInfo) : "<p class=\"note\">No energy-monitoring devices found yet.</p>"));
+      }
+    }
     if (want("summary")) {
       const kbox = (lab, value, unit, sub) => `<div class="kbox"><div class="lab">${lab}</div><div class="val">${value}${unit ? `<span class="unit">${unit}</span>` : ""}</div><div class="sub">${sub}</div></div>`;
       const kwhParts = (v) => (v === null || v === undefined ? ["—", ""] : [v.toFixed(v < 10 ? 2 : 1), "kWh"]);
@@ -2776,14 +3314,13 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
     if (want("history")) {
       let block = head("mdi:chart-timeline-variant", "Monthly history");
       if (s.months.length) {
-        block += "<h3>Monthly comparison (kWh)</h3>" + barsSvg(s.months.map((m) => ({ label: m.label, kwh: m.total.kwh, partial: m.partial })), "kwh", "kWh", narrow);
-        block += "<h3>Monthly comparison (est. cost)</h3>" + barsSvg(s.months.map((m) => ({ label: m.label, cost: m.total.cost, partial: m.partial, assumed: m.total.assumed })), "cost", "$", narrow);
-        block += "<h3>By device (kWh per month)</h3>";
+        block += '<div class="pair"><div><h3>Monthly comparison (kWh)</h3>' + barsSvg(s.months.map((m) => ({ label: m.label, kwh: m.total.kwh, partial: m.partial })), "kwh", "kWh", narrow, true) + '</div><div><h3>Monthly comparison (est. cost)</h3>' + barsSvg(s.months.map((m) => ({ label: m.label, cost: m.total.cost, partial: m.partial, assumed: m.total.assumed })), "cost", "$", narrow, true) + "</div></div>";
+        block += '<details class="more"><summary>By device (kWh per month)</summary>';
         block += '<div class="scroll"><table><thead><tr><th>Device</th>' + s.months.map((m) => `<th>${escapeHtml(m.label)}</th>`).join("") + "</tr></thead><tbody>";
         for (const d of s.devices) {
           block += `<tr><td>${escapeHtml(d.name)}</td>` + s.months.map((m) => { const row = m.rows.find((r) => r.deviceId === d.deviceId); return `<td>${row && row.data ? row.data.kwh.toFixed(row.data.kwh < 1 ? 3 : 2) : "—"}</td>`; }).join("") + "</tr>";
         }
-        block += "</tbody></table></div>";
+        block += "</tbody></table></div></details>";
       } else {
         block += '<p class="note">No completed month of statistics yet.</p>';
       }
@@ -2868,4 +3405,1365 @@ if (typeof customElements !== "undefined" && !customElements.get("thermowatt-dev
     name: "Thermowatt device energy",
     description: "Per-device energy and estimated tariff-valued operating cost from long-term statistics",
   });
+}
+
+/* ================================================================================================
+ * Dashboard refinement layer (December 2026)
+ *
+ * Shared pieces for the redesigned pages: one palette, a confirmation dialog, recorder history access and a
+ * dependency-free chart renderer; then the extra cards built on them (page container, chart, controls, bathroom,
+ * doors, weather, attention strip). Everything here is READ ONLY except the controls, which only call the
+ * existing authorised actions named in the dashboard configuration, always through a confirmation where the
+ * original native tile asked for one.
+ * ============================================================================================== */
+
+
+/* ------------------------------------------------------------------------------------------------
+ * Confirmation dialog. A native tile asked "Are you sure?" through Home Assistant's own dialog; the custom
+ * cards use this one for the same questions. Cancel is focused first, Escape and the backdrop cancel.
+ * ---------------------------------------------------------------------------------------------- */
+export function askConfirm(text, { confirmLabel = "Confirm", cancelLabel = "Cancel", title = "Please confirm" } = {}) {
+  if (typeof document === "undefined" || !document.body || !document.body.appendChild) return Promise.resolve(false); // no UI: never act
+  return new Promise((resolve) => {
+    const host = document.createElement("div");
+    host.setAttribute("data-tw-confirm", "");
+    const root = host.attachShadow({ mode: "open" });
+    root.innerHTML = `<style>
+      .back{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;font-family:var(--paper-font-body1_-_font-family,Roboto,system-ui,sans-serif)}
+      .box{max-width:420px;width:100%;background:var(--card-background-color,#1c1c1c);color:var(--primary-text-color,#e1e1e1);border-radius:16px;padding:20px 22px;box-shadow:0 12px 40px rgba(0,0,0,.5);border:1px solid var(--divider-color,#444)}
+      h2{margin:0 0 8px;font-size:18px;font-weight:600}
+      p{margin:0 0 18px;font-size:16px;line-height:1.45;color:var(--primary-text-color,#e1e1e1)}
+      .btns{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap}
+      button{all:unset;box-sizing:border-box;cursor:pointer;min-height:44px;min-width:96px;padding:0 18px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;font-size:15.5px;font-weight:600}
+      button.cancel{background:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 10%,transparent);color:var(--primary-text-color,#e1e1e1)}
+      button.ok{background:var(--primary-color,#03a9f4);color:var(--text-primary-color,#fff)}
+      button:focus-visible{outline:3px solid var(--primary-color,#03a9f4);outline-offset:2px}
+    </style><div class="back" part="backdrop"><div class="box" role="alertdialog" aria-modal="true" aria-labelledby="t" aria-describedby="d"><h2 id="t">${escapeHtml(title)}</h2><p id="d">${escapeHtml(text)}</p><div class="btns"><button class="cancel" data-answer="no">${escapeHtml(cancelLabel)}</button><button class="ok" data-answer="yes">${escapeHtml(confirmLabel)}</button></div></div></div>`;
+    let done = false;
+    const finish = (answer) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener("keydown", onKey, true);
+      if (host.remove) host.remove();
+      resolve(answer);
+    };
+    const onKey = (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        finish(false);
+      }
+    };
+    root.addEventListener("click", (event) => {
+      const button = event.target && event.target.closest ? event.target.closest("button[data-answer]") : null;
+      if (button) finish(button.dataset.answer === "yes");
+      else if (event.target && event.target.classList && event.target.classList.contains("back")) finish(false);
+    });
+    document.addEventListener("keydown", onKey, true);
+    document.body.appendChild(host);
+    const cancel = root.querySelector && root.querySelector("button.cancel");
+    if (cancel && cancel.focus) cancel.focus();
+    host.__tw = { finish, root }; // for tests
+  });
+}
+
+/** Run one authorised action from a card: confirm first when the original tile asked, then call the service once. */
+export async function runAction(hass, action) {
+  if (!action || !action.domain || !action.service || !action.entity_id) return false;
+  if (action.confirm && !(await askConfirm(action.confirm, { confirmLabel: action.confirm_label || "Confirm" }))) return false;
+  await hass.callService(action.domain, action.service, { entity_id: action.entity_id });
+  return true;
+}
+
+/** The generator turns each native conditional tile into one rule; the first rule whose conditions hold wins. */
+export function conditionHolds(hass, cond) {
+  if (!cond) return true;
+  if (Array.isArray(cond.or)) return cond.or.some((c) => conditionHolds(hass, c));
+  const state = (hass.states || {})[cond.entity];
+  const value = state ? String(state.state) : "unavailable";
+  if (cond.state !== undefined && value !== String(cond.state)) return false;
+  if (cond.state_not !== undefined && value === String(cond.state_not)) return false;
+  return true;
+}
+
+export function pickRule(hass, rules) {
+  for (const rule of rules || []) if ((rule.when || []).every((c) => conditionHolds(hass, c))) return rule;
+  return null;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Recorder history (state changes) with one shared cache: a card never queries per live update.
+ * ---------------------------------------------------------------------------------------------- */
+const HISTORY_CACHE = new Map();
+const HISTORY_REFRESH_MS = 5 * 60e3;
+
+function secondsOrMs(value) {
+  if (typeof value === "number") return value < 1e11 ? value * 1000 : value;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : NaN;
+}
+
+/** Compressed or full history rows -> [{t (ms), s (state text)}], oldest first. */
+export function normaliseHistoryRows(rows) {
+  const out = [];
+  for (const row of rows || []) {
+    const t = secondsOrMs(row.lu ?? row.lc ?? row.last_updated ?? row.last_changed);
+    const s = row.s ?? row.state;
+    if (!Number.isFinite(t) || s === undefined || s === null) continue;
+    out.push({ t, s: String(s) });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+export async function fetchHistory(hass, entityIds, from, to, { refreshMs = HISTORY_REFRESH_MS, now = Date.now() } = {}) {
+  const ids = [...new Set(entityIds.filter(Boolean))].sort();
+  const key = `${ids.join(",")}|${Math.floor(from / 60e3)}|${Math.floor(to / 3600e3)}`;
+  const hit = HISTORY_CACHE.get(key);
+  if (hit && hit.promise && now - hit.at < refreshMs) return hit.promise;
+  const promise = withTimeout(
+    hass.callWS({
+      type: "history/history_during_period",
+      start_time: new Date(from).toISOString(),
+      end_time: new Date(to).toISOString(),
+      entity_ids: ids,
+      minimal_response: true,
+      no_attributes: true,
+      significant_changes_only: false,
+    })
+  ).then((raw) => {
+    const map = new Map();
+    for (const id of ids) map.set(id, normaliseHistoryRows((raw || {})[id]));
+    return map;
+  });
+  HISTORY_CACHE.set(key, { at: now, promise });
+  promise.catch(() => HISTORY_CACHE.delete(key)); // a failure is retried by the next refresh
+  return promise;
+}
+
+export function clearHistoryCache() {
+  HISTORY_CACHE.clear();
+}
+
+const MISSING_TEXT = new Set(["unavailable", "unknown", "none", ""]);
+
+/** State rows -> numeric samples. An unavailable / unknown / non-numeric state is a GAP marker (v = null), never zero. */
+export function numericSamples(rows, factor = 1) {
+  return rows.map((r) => {
+    const text = r.s.trim().toLowerCase();
+    const n = MISSING_TEXT.has(text) ? NaN : Number(text);
+    return { t: r.t, v: Number.isFinite(n) ? n * factor : null, why: Number.isFinite(n) ? null : text || "unknown" };
+  });
+}
+
+/**
+ * Resample held samples into fixed steps. Each sample holds until the next one, but never longer than `maxHoldMs`
+ * (a sensor that stopped reporting is a gap, not a flat line). A bucket's value is the time-weighted mean of the
+ * held values it overlaps; a bucket with no valid coverage is null (not zero, not interpolated).
+ */
+export function resample(samples, from, to, stepMs, { maxHoldMs = 2 * 3600e3 } = {}) {
+  const out = [];
+  const n = samples.length;
+  let i = 0;
+  for (let start = from; start < to; start += stepMs) {
+    const end = Math.min(start + stepMs, to);
+    while (i + 1 < n && samples[i + 1].t <= start) i += 1;
+    let sum = 0;
+    let covered = 0;
+    for (let k = Math.max(0, i - 1); k < n && samples[k].t < end; k += 1) {
+      const cur = samples[k];
+      if (cur.v === null) continue;
+      const holdUntil = Math.min(k + 1 < n ? samples[k + 1].t : Infinity, cur.t + maxHoldMs);
+      const a = Math.max(cur.t, start);
+      const b = Math.min(holdUntil, end);
+      if (b > a) {
+        sum += cur.v * (b - a);
+        covered += b - a;
+      }
+    }
+    out.push({ t: start + (end - start) / 2, from: start, to: end, v: covered >= (end - start) * 0.25 ? sum / covered : null });
+  }
+  return out;
+}
+
+/** State rows -> intervals [{from, to, state}] clipped to the window; the window before the first row is unknown. */
+export function stateIntervals(rows, from, to) {
+  const out = [];
+  for (let k = 0; k < rows.length; k += 1) {
+    const a = Math.max(rows[k].t, from);
+    const b = Math.min(k + 1 < rows.length ? rows[k + 1].t : to, to);
+    if (b > a) out.push({ from: a, to: b, state: rows[k].s });
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Charts. Drawn at the container's real pixel width so text stays 12-13 px on every screen.
+ * ---------------------------------------------------------------------------------------------- */
+export function niceTicks(min, max, count = 4) {
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return [0, 1];
+  if (max - min < 1e-9) return [min - 1, max + 1].map((v) => Math.round(v * 100) / 100);
+  const span = max - min;
+  const rough = span / Math.max(1, count);
+  const pow = 10 ** Math.floor(Math.log10(rough));
+  const norm = rough / pow;
+  const step = (norm < 1.5 ? 1 : norm < 3 ? 2 : norm < 7 ? 5 : 10) * pow;
+  const ticks = [];
+  for (let v = Math.ceil(min / step - 1e-9) * step; v <= max + step * 1e-9; v += step) ticks.push(Math.round(v / step) * step + 0); // + 0 turns -0 into 0
+  return ticks;
+}
+
+/** Axis labels for a window: every 4 h for a day, 6 h for two days, each local midnight for a week or more. */
+export function timeTicks(from, to, timeZone = DEFAULT_TIMEZONE) {
+  const span = to - from;
+  const out = [];
+  const stepHours = span <= 26 * HOUR_MS ? 4 : span <= 50 * HOUR_MS ? 6 : 0;
+  if (stepHours) {
+    for (let t = Math.ceil(from / HOUR_MS) * HOUR_MS; t <= to; t += HOUR_MS) {
+      const p = zonedParts(t, timeZone);
+      if (p.hour % stepHours === 0 && p.minute === 0) out.push({ t, label: p.hour === 0 && span > 26 * HOUR_MS ? weekdayName(p.weekday) : `${String(p.hour).padStart(2, "0")}:00`, major: p.hour === 0 });
+    }
+  } else {
+    let day = startOfLocalDay(from, timeZone);
+    if (day < from) day = shiftDay(day, 1, timeZone);
+    const stride = Math.max(1, Math.ceil(span / (86400e3 * 8)));
+    for (let k = 0; day <= to; day = shiftDay(day, 1, timeZone), k += 1) if (k % stride === 0) out.push({ t: day, label: weekdayName(zonedParts(day, timeZone).weekday), major: true });
+  }
+  return out;
+}
+
+const weekdayName = (index) => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][index] || "";
+export const clockLabel = (ms, timeZone = DEFAULT_TIMEZONE) => new Date(ms).toLocaleTimeString("en-AU", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+export const dayClockLabel = (ms, timeZone = DEFAULT_TIMEZONE) => new Date(ms).toLocaleString("en-AU", { timeZone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+const fmtAxis = (v) => (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(Math.abs(v) % 1000 ? 1 : 0)}k` : String(Math.round(v * 100) / 100));
+
+/**
+ * One lane of a stacked chart. `lane` = {kind:"lines", unit, series:[{key,label,color,type:"line"|"area"|"step",
+ * points:[{t,from,to,v}], signed}], min?, max?, height} or {kind:"timeline", series:[{key,label,color,intervals,on}], height}.
+ * Returns {svg, plot:{x0,x1}} where the plot area is identical for every lane so the time axes line up exactly.
+ */
+export function laneSvg(lane, { width, from, to, timeZone = DEFAULT_TIMEZONE, showAxis = false, laneId = "l" }) {
+  const padL = 44;
+  const padR = 10;
+  const x0 = padL;
+  const x1 = Math.max(x0 + 40, width - padR);
+  const X = (t) => x0 + ((t - from) / (to - from)) * (x1 - x0);
+  const axisH = showAxis ? 18 : 0;
+  if (lane.kind === "timeline") {
+    const rowH = 16;
+    const gap = 6;
+    const H = lane.series.length * (rowH + gap) + axisH;
+    let svg = `<svg class="lane" width="${width}" height="${H}" viewBox="0 0 ${width} ${H}" role="img" aria-label="${escapeHtml(lane.label || "State timeline")}">`;
+    lane.series.forEach((s, i) => {
+      const y = i * (rowH + gap) + 2;
+      svg += `<text x="${x0 - 6}" y="${y + rowH - 4}" text-anchor="end" class="lbl">${escapeHtml(s.label)}</text>`;
+      svg += `<rect x="${x0}" y="${y}" width="${x1 - x0}" height="${rowH}" rx="4" class="track"/>`;
+      for (const seg of s.intervals) {
+        const known = seg.state !== "unavailable" && seg.state !== "unknown";
+        const on = String(seg.state) === String(s.on ?? "on");
+        const a = X(seg.from);
+        const w = Math.max(1.5, X(seg.to) - a);
+        if (!known) svg += `<rect x="${a.toFixed(1)}" y="${y}" width="${w.toFixed(1)}" height="${rowH}" class="gap"><title>${escapeHtml(s.label)}: no data</title></rect>`;
+        else if (on) svg += `<rect x="${a.toFixed(1)}" y="${y}" width="${w.toFixed(1)}" height="${rowH}" rx="3" fill="${paletteColour(s.color)}"><title>${escapeHtml(s.label)}: ${escapeHtml(s.onLabel || "on")} ${clockLabel(seg.from, timeZone)}–${clockLabel(seg.to, timeZone)}</title></rect>`;
+      }
+    });
+    if (showAxis) svg += axisSvg(x0, x1, X, from, to, timeZone, H - 4, 0);
+    return { svg: `${svg}</svg>`, plot: { x0, x1 }, height: H };
+  }
+  const plotH = lane.height || 96;
+  const top = 8;
+  const H = plotH + top + 6 + axisH;
+  const all = lane.series.flatMap((s) => s.points.filter((p) => p.v !== null).map((p) => p.v));
+  let min = lane.min !== undefined ? lane.min : all.length ? Math.min(...all) : 0;
+  let max = lane.max !== undefined ? lane.max : all.length ? Math.max(...all) : 1;
+  if (lane.zero !== false && lane.min === undefined) min = Math.min(min, 0);
+  if (lane.zero !== false && lane.max === undefined) max = Math.max(max, 0);
+  if (max - min < 1e-9) max = min + 1;
+  const pad = lane.min === undefined || lane.max === undefined ? (max - min) * 0.06 : 0;
+  if (lane.min === undefined) min -= lane.zero !== false && min === 0 ? 0 : pad;
+  if (lane.max === undefined) max += pad;
+  const ticks = niceTicks(min, max, plotH >= 110 ? 4 : 3);
+  const lo = Math.min(min, ticks[0]);
+  const hi = Math.max(max, ticks[ticks.length - 1]);
+  const Y = (v) => top + (1 - (v - lo) / (hi - lo)) * plotH;
+  const zeroY = lo < 0 && hi > 0 ? Y(0) : null;
+  let svg = `<svg class="lane" width="${width}" height="${H}" viewBox="0 0 ${width} ${H}" role="img" aria-label="${escapeHtml(lane.label || "Chart")}"><defs><clipPath id="${laneId}-up"><rect x="${x0}" y="${top}" width="${x1 - x0}" height="${(zeroY === null ? Y(lo) : zeroY) - top}"/></clipPath><clipPath id="${laneId}-dn"><rect x="${x0}" y="${zeroY === null ? Y(lo) : zeroY}" width="${x1 - x0}" height="${top + plotH - (zeroY === null ? Y(lo) : zeroY)}"/></clipPath></defs>`;
+  for (const v of ticks) {
+    const y = Y(v);
+    if (y < top - 1 || y > top + plotH + 1) continue;
+    svg += `<line x1="${x0}" x2="${x1}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" class="grid${v === 0 ? " zero" : ""}"/><text x="${x0 - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" class="lbl">${fmtAxis(v)}</text>`;
+  }
+  svg += `<text x="4" y="${top + 2}" class="unit">${escapeHtml(lane.unit || "")}</text>`;
+  // gap bands: where any series has no data the plot says so instead of drawing a line through it
+  const first = lane.series[0];
+  if (first) {
+    for (const p of first.points) {
+      if (p.v === null) svg += `<rect x="${X(p.from).toFixed(1)}" y="${top}" width="${Math.max(0.8, X(p.to) - X(p.from)).toFixed(1)}" height="${plotH}" class="gap"/>`;
+    }
+  }
+  for (const s of lane.series) {
+    const color = paletteColour(s.color);
+    const runs = [];
+    let run = [];
+    for (const p of s.points) {
+      if (p.v === null) {
+        if (run.length) runs.push(run);
+        run = [];
+      } else run.push(p);
+    }
+    if (run.length) runs.push(run);
+    const pathFor = (pts, close) => {
+      if (!pts.length) return "";
+      const step = s.type === "step";
+      let d = `M${X(pts[0].from).toFixed(1)} ${Y(pts[0].v).toFixed(1)}`;
+      for (const p of pts) d += step ? ` L${X(p.from).toFixed(1)} ${Y(p.v).toFixed(1)} L${X(p.to).toFixed(1)} ${Y(p.v).toFixed(1)}` : ` L${X(p.t).toFixed(1)} ${Y(p.v).toFixed(1)}`;
+      if (!close) return d;
+      const base = Y(Math.max(lo, Math.min(hi, 0)));
+      return `${d} L${X(pts[pts.length - 1].to).toFixed(1)} ${base.toFixed(1)} L${X(pts[0].from).toFixed(1)} ${base.toFixed(1)} Z`;
+    };
+    for (const pts of runs) {
+      if (s.type === "area" && s.signed) {
+        const area = pathFor(pts, true);
+        svg += `<path d="${area}" fill="${paletteColour(s.positiveColor || "import")}" opacity=".5" clip-path="url(#${laneId}-up)"/><path d="${area}" fill="${paletteColour(s.negativeColor || "export")}" opacity=".5" clip-path="url(#${laneId}-dn)"/>`;
+        svg += `<path d="${pathFor(pts, false)}" fill="none" stroke="${paletteColour(s.positiveColor || "import")}" stroke-width="1.6" clip-path="url(#${laneId}-up)"/><path d="${pathFor(pts, false)}" fill="none" stroke="${paletteColour(s.negativeColor || "export")}" stroke-width="1.6" clip-path="url(#${laneId}-dn)"/>`;
+      } else {
+        if (s.type === "area") svg += `<path d="${pathFor(pts, true)}" fill="${color}" opacity=".28"/>`;
+        svg += `<path d="${pathFor(pts, false)}" fill="none" stroke="${color}" stroke-width="${s.type === "area" ? 1.6 : 2}" stroke-linejoin="round" stroke-linecap="round"${s.dash ? ` stroke-dasharray="${s.dash}"` : ""}/>`;
+        if (pts.length === 1) svg += `<circle cx="${X(pts[0].t).toFixed(1)}" cy="${Y(pts[0].v).toFixed(1)}" r="2.5" fill="${color}"/>`;
+      }
+    }
+  }
+  if (showAxis) svg += axisSvg(x0, x1, X, from, to, timeZone, H - 4, top + plotH);
+  return { svg: `${svg}</svg>`, plot: { x0, x1 }, height: H, lo, hi };
+}
+
+function axisSvg(x0, x1, X, from, to, timeZone, labelY, lineY) {
+  let svg = "";
+  for (const tick of timeTicks(from, to, timeZone)) {
+    const x = X(tick.t);
+    if (x < x0 - 1 || x > x1 + 1) continue;
+    svg += `<line x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${lineY}" y2="${lineY + 4}" class="tick"/><text x="${x.toFixed(1)}" y="${labelY}" text-anchor="middle" class="lbl${tick.major ? " major" : ""}">${escapeHtml(tick.label)}</text>`;
+  }
+  return svg;
+}
+
+export const CHART_CSS = `
+  .lanes{position:relative}
+  .lane{display:block;max-width:100%}
+  .lane .lbl{font-size:11.5px;fill:var(--secondary-text-color,#9b9b9b)}
+  .lane .lbl.major{fill:var(--primary-text-color,#e1e1e1);font-weight:600}
+  .lane .unit{font-size:12px;font-weight:600;fill:var(--secondary-text-color,#9b9b9b)}
+  .lane .grid{stroke:var(--divider-color,#3a3a3a);stroke-width:1}
+  .lane .grid.zero{stroke:var(--secondary-text-color,#9b9b9b);stroke-width:1.2}
+  .lane .tick{stroke:var(--secondary-text-color,#9b9b9b);stroke-width:1}
+  .lane .track{fill:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 8%,transparent)}
+  .lane .gap{fill:color-mix(in srgb,var(--secondary-text-color,#9b9b9b) 20%,transparent)}
+  .cross{position:absolute;top:0;bottom:0;width:0;border-left:1px dashed var(--secondary-text-color,#9b9b9b);pointer-events:none;display:none}
+  .tip{position:absolute;z-index:3;pointer-events:none;display:none;min-width:130px;max-width:220px;padding:8px 10px;border-radius:10px;font-size:12.5px;line-height:1.4;background:color-mix(in srgb,var(--card-background-color,#1c1c1c) 94%,#fff);border:1px solid var(--divider-color,#444);box-shadow:0 4px 16px rgba(0,0,0,.4);color:var(--primary-text-color,#e1e1e1)}
+  .tip b{display:block;margin-bottom:2px;font-weight:600}
+  .tip i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+  .legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--secondary-text-color)}
+  .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+`;
+
+/**
+ * Lay the lanes of one chart out with a shared time axis and a crosshair tooltip. `lanes` already hold resampled
+ * points; the returned html is one block, `readout(t)` gives the tooltip rows for a time.
+ */
+export function stackedChart(lanes, { width, from, to, timeZone = DEFAULT_TIMEZONE, idPrefix = "c" }) {
+  let html = '<div class="lanes">';
+  const info = [];
+  lanes.forEach((lane, i) => {
+    const drawn = laneSvg(lane, { width, from, to, timeZone, showAxis: i === lanes.length - 1, laneId: `${idPrefix}${i}` });
+    html += drawn.svg;
+    info.push(drawn);
+  });
+  html += '<div class="cross"></div><div class="tip" role="status"></div></div>';
+  const plot = info[0] ? info[0].plot : { x0: 44, x1: width - 10 };
+  const readout = (t) => {
+    const rows = [];
+    for (const lane of lanes) {
+      if (lane.kind === "timeline") {
+        for (const s of lane.series) {
+          const seg = s.intervals.find((x) => t >= x.from && t < x.to);
+          const text = !seg || seg.state === "unavailable" || seg.state === "unknown" ? "no data" : String(seg.state) === String(s.on ?? "on") ? s.onLabel || "on" : s.offLabel || "off";
+          rows.push({ color: paletteColour(s.color), label: s.label, value: text });
+        }
+        continue;
+      }
+      for (const s of lane.series) {
+        const p = s.points.find((x) => t >= x.from && t < x.to);
+        rows.push({ color: paletteColour(s.signed ? (p && p.v < 0 ? s.negativeColor || "export" : s.positiveColor || "import") : s.color), label: s.label, value: !p || p.v === null ? "no data" : `${s.format ? s.format(p.v) : Math.round(p.v * 10) / 10} ${lane.unit || ""}`.trim() });
+      }
+    }
+    return rows;
+  };
+  return { html, plot, readout };
+}
+
+/** Wire the crosshair / tooltip of a stackedChart block inside `container` (idempotent per render). */
+export function attachChartHover(container, chart, { from, to, timeZone = DEFAULT_TIMEZONE }) {
+  const wrap = container.querySelector(".lanes");
+  if (!wrap || !chart) return;
+  const cross = wrap.querySelector(".cross");
+  const tip = wrap.querySelector(".tip");
+  const hide = () => {
+    cross.style.display = "none";
+    tip.style.display = "none";
+  };
+  const move = (event) => {
+    const rect = wrap.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    if (x < chart.plot.x0 || x > chart.plot.x1) return hide();
+    const t = from + ((x - chart.plot.x0) / (chart.plot.x1 - chart.plot.x0)) * (to - from);
+    cross.style.display = "block";
+    cross.style.left = `${x}px`;
+    tip.innerHTML = `<b>${escapeHtml(dayClockLabel(t, timeZone))}</b>${chart.readout(t).map((r) => `<div><i style="background:${r.color}"></i>${escapeHtml(r.label)}: ${escapeHtml(r.value)}</div>`).join("")}`;
+    tip.style.display = "block";
+    const tipW = tip.offsetWidth || 160;
+    tip.style.left = `${Math.min(Math.max(4, x + 12), Math.max(4, rect.width - tipW - 4))}px`;
+    tip.style.top = "4px";
+  };
+  wrap.onpointermove = move;
+  wrap.onpointerdown = move;
+  wrap.onpointerleave = hide;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Base class for the cards below: one shadow root, a width watcher, and a render key so an unchanged model
+ * touches no DOM (focus, scroll and hover survive Home Assistant's frequent state pushes).
+ * ---------------------------------------------------------------------------------------------- */
+class TwBase extends BaseUi {
+  _shadow() {
+    if (!this._r) this._r = this.shadowRoot || this.attachShadow({ mode: "open" });
+    return this._r;
+  }
+
+  _watchWidth(callback) {
+    if (typeof ResizeObserver === "undefined" || this._ro) return;
+    this._ro = new ResizeObserver((entries) => {
+      const width = Math.round(entries[0].contentRect.width);
+      if (width !== this._w) {
+        this._w = width;
+        callback(width);
+      }
+    });
+    this._ro.observe(this);
+  }
+
+  disconnectedCallback() {
+    if (this._ro) {
+      this._ro.disconnect();
+      this._ro = null;
+    }
+  }
+
+  _paint(key, html) {
+    if (key === this._key) return false;
+    this._key = key;
+    this._shadow().innerHTML = html;
+    return true;
+  }
+}
+
+const moreInfo = (host, entityId) => host.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true }));
+
+/** Compact density used by every redesigned card. Titles 13 px, body 14.5-16 px, numbers 28-44 px. */
+const COMPACT_CSS = `
+  :host{display:block;min-width:0}
+  *{box-sizing:border-box}
+  ha-card{display:flex;flex-direction:column;gap:12px;padding:14px 16px 16px;container-type:inline-size;overflow:hidden;${PALETTE_CSS}
+    --tw-ok:var(--success-color,#43a047);--tw-warn:var(--warning-color,#fb8c00);--tw-bad:var(--error-color,#e53935);--tw-info:var(--primary-color,#03a9f4);--tw-idle:var(--secondary-text-color,#9e9e9e)}
+  ha-card.fill{height:100%}
+  .t-ok{--tw-tone:var(--tw-ok)}.t-warn{--tw-tone:var(--tw-warn)}.t-bad{--tw-tone:var(--tw-bad)}.t-info{--tw-tone:var(--tw-info)}.t-idle{--tw-tone:var(--tw-idle)}
+  .head{display:flex;align-items:center;gap:10px;min-height:26px}
+  .head ha-icon{--mdc-icon-size:20px;color:var(--primary-color);flex:none}
+  .title{flex:1;min-width:0;font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--secondary-text-color);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .chip{display:inline-flex;align-items:center;gap:6px;padding:3px 11px;border-radius:999px;font-size:13px;font-weight:500;white-space:nowrap;color:var(--tw-tone,var(--tw-idle));background:color-mix(in srgb,var(--tw-tone,var(--tw-idle)) 16%,transparent)}
+  .chips{display:flex;flex-wrap:wrap;gap:6px}
+  .note{margin:0;font-size:13.5px;line-height:1.45;color:var(--secondary-text-color)}
+  .note b{color:var(--primary-text-color)}
+  .big{font-size:clamp(30px,9cqw,44px);font-weight:500;line-height:1;letter-spacing:-.02em;color:var(--primary-text-color);white-space:nowrap}
+  .big .unit{font-size:.42em;font-weight:400;color:var(--secondary-text-color);margin-left:.15em;letter-spacing:0}
+  .lab{font-size:13px;color:var(--secondary-text-color)}
+  .kv{display:flex;justify-content:space-between;align-items:baseline;gap:14px;padding:7px 0;border-top:1px solid var(--divider-color,#3a3a3a);font-size:14.5px}
+  .kv:first-of-type{border-top:0}
+  .kv .k{color:var(--secondary-text-color);flex:none}
+  .kv .v{font-weight:500;text-align:right;min-width:0;overflow-wrap:anywhere;color:var(--primary-text-color)}
+  .kv .v.t-ok,.kv .v.t-warn,.kv .v.t-bad,.kv .v.t-info{color:var(--tw-tone)}
+  button.act{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:10px;min-height:46px;padding:7px 12px;border-radius:12px;min-width:0;width:100%;
+    background:color-mix(in srgb,var(--tw-tone,var(--primary-text-color)) 11%,transparent);border:1px solid color-mix(in srgb,var(--tw-tone,var(--primary-text-color)) 22%,transparent);color:var(--primary-text-color)}
+  button.act:hover{background:color-mix(in srgb,var(--tw-tone,var(--primary-color)) 20%,transparent)}
+  button.act:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}
+  button.act[disabled]{cursor:default;opacity:.62;background:color-mix(in srgb,var(--primary-text-color) 6%,transparent);border-color:transparent}
+  button.act ha-icon{--mdc-icon-size:22px;flex:none;color:var(--tw-tone,var(--secondary-text-color))}
+  button.act .tx{min-width:0;display:flex;flex-direction:column}
+  button.act .n{font-size:15px;font-weight:600;line-height:1.2;overflow:hidden;text-overflow:ellipsis}
+  button.act .s{font-size:13px;color:var(--secondary-text-color);line-height:1.25}
+  details.more summary{cursor:pointer;font-size:13.5px;color:var(--secondary-text-color);min-height:32px;display:flex;align-items:center}
+  details.more[open] summary{margin-bottom:6px}
+`;
+
+/* ------------------------------------------------------------------------------------------------
+ * <thermowatt-chart-card>: compact history. Lanes (numeric, each with its own unit and axis, or an on/off timeline)
+ * share one time axis, so humidity, temperature and relay state line up exactly. Gaps are drawn as gaps.
+ *   hours | window:"today" | lanes:[{kind:"lines",label,unit,height,min,max,zero,series:[{entity,label,color,type,
+ *   factor,signed,maxHoldMs}]},{kind:"timeline",series:[{entity,label,color,on,onLabel,offLabel}]}] | forecast:{...}
+ * ---------------------------------------------------------------------------------------------- */
+export function chartWindow(config, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  if (config.window === "today") {
+    const from = startOfLocalDay(now, timeZone);
+    return { from, to: shiftDay(from, 1, timeZone), until: Math.min(now, shiftDay(from, 1, timeZone)) };
+  }
+  const step = 5 * 60e3;
+  const to = Math.ceil(now / step) * step;
+  return { from: to - (config.hours || 24) * HOUR_MS, to, until: now };
+}
+
+export function forecastPoints(state, spec = {}) {
+  const attrs = (state && state.attributes) || {};
+  const rows = attrs[spec.attribute || "forecasts"];
+  if (!Array.isArray(rows)) return null;
+  const unit = String(attrs.unit_of_measurement || "").toLowerCase();
+  const factor = unit === "kw" ? 1000 : unit === "w" ? 1 : null;
+  if (factor === null) return null;
+  const out = [];
+  for (const row of rows) {
+    const t = Date.parse(row && row.date);
+    const key = spec.key && row && spec.key in row ? spec.key : Object.keys(row || {}).find((k) => k !== "date");
+    const v = Number(row && key ? row[key] : NaN);
+    if (!Number.isFinite(t) || !Number.isFinite(v) || v < 0) continue;
+    out.push({ t, v: v * factor });
+  }
+  return out.length >= 2 ? out : null;
+}
+
+class ThermowattChartCard extends TwBase {
+  setConfig(config) {
+    if (!config || !Array.isArray(config.lanes) || !config.lanes.length) throw new Error("lanes are required");
+    this._config = { timezone: DEFAULT_TIMEZONE, hours: 24, refresh_minutes: 5, ...config };
+    this._key = null;
+    this._data = null;
+    this._loadedAt = 0;
+    this._error = null;
+  }
+
+  connectedCallback() {
+    this._watchWidth(() => this._render());
+    this._ensure();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._ensure();
+    if (this._config && this._config.forecast) this._render();
+  }
+
+  getCardSize() {
+    return 3;
+  }
+
+  _entities() {
+    const ids = [];
+    for (const lane of this._config.lanes) for (const s of lane.series || []) if (s.entity) ids.push(s.entity);
+    return ids;
+  }
+
+  async _ensure() {
+    const c = this._config;
+    if (!c || !this._hass || this._loading || typeof this._hass.callWS !== "function") return;
+    if (this._loadedAt && Date.now() - this._loadedAt < c.refresh_minutes * 60e3) return;
+    if (this._retryAt && Date.now() < this._retryAt) return;
+    this._loading = true;
+    const win = chartWindow(c, Date.now(), c.timezone);
+    try {
+      const map = await fetchHistory(this._hass, this._entities(), win.from, win.until);
+      this._data = { win, map };
+      this._loadedAt = Date.now();
+      this._error = null;
+      this._retryAt = 0;
+    } catch (error) {
+      this._error = String(error && error.message ? error.message : error);
+      this._retryAt = Date.now() + 60e3;
+    } finally {
+      this._loading = false;
+      this._key = null;
+      this._render();
+    }
+  }
+
+  _lanes(win) {
+    const c = this._config;
+    const span = win.to - win.from;
+    const step = span <= 26 * HOUR_MS ? 5 * 60e3 : span <= 50 * HOUR_MS ? 10 * 60e3 : HOUR_MS;
+    const lanes = [];
+    for (const lane of c.lanes) {
+      if (lane.kind === "timeline") {
+        lanes.push({
+          ...lane,
+          series: lane.series.map((s) => ({ ...s, intervals: stateIntervals((this._data.map.get(s.entity) || []).map((r) => ({ ...r })), win.from, win.until) })),
+        });
+        continue;
+      }
+      const series = lane.series.map((s) => {
+        if (s.forecast) {
+          const pts = forecastPoints(this._hass && this._hass.states ? this._hass.states[s.entity] : null, s.forecast);
+          const points = pts ? pts.filter((p) => p.t >= win.from && p.t <= win.to).map((p, i, all) => ({ t: p.t, from: p.t, to: all[i + 1] ? all[i + 1].t : p.t + 30 * 60e3, v: p.v * (s.factor ?? 1) })) : [];
+          return { ...s, type: "step", points };
+        }
+        const rows = this._data.map.get(s.entity) || [];
+        const hold = s.maxHoldMs === undefined ? lane.maxHoldMs ?? Infinity : s.maxHoldMs;
+        const points = resample(numericSamples(rows, s.factor ?? 1), win.from, win.until, step, { maxHoldMs: hold });
+        return { ...s, points };
+      });
+      lanes.push({ ...lane, series });
+    }
+    return lanes;
+  }
+
+  _render() {
+    const c = this._config;
+    if (!c) return;
+    const width = Math.max(240, Math.round((this.clientWidth || this._w || 360) - 32));
+    const head = `<div class="head">${c.icon ? iconHtml(c.icon) : ""}<div class="title">${escapeHtml(c.title || "")}</div>${c.badge ? `<span class="chip t-idle">${escapeHtml(c.badge)}</span>` : ""}</div>`;
+    let body;
+    let chart = null;
+    let win = null;
+    if (this._error && !this._data) body = `<p class="note">History is unavailable (${escapeHtml(this._error)}). The rest of the dashboard is unaffected.</p>`;
+    else if (!this._data) body = '<p class="note">Loading history…</p>';
+    else {
+      win = this._data.win;
+      const lanes = this._lanes(win);
+      chart = stackedChart(lanes, { width, from: win.from, to: win.to, timeZone: c.timezone, idPrefix: `ch${Math.abs(hashText(JSON.stringify(c.lanes))) % 9999}` });
+      const legend = lanes
+        .filter((l) => l.kind !== "timeline")
+        .flatMap((l) => l.series.map((s) => `<span><i style="background:${s.signed ? `linear-gradient(90deg,${paletteColour(s.positiveColor || "import")} 50%,${paletteColour(s.negativeColor || "export")} 50%)` : paletteColour(s.color)}"></i>${escapeHtml(s.label)}${s.signed ? " (import +, export −)" : ""}</span>`));
+      body = chart.html + (legend.length ? `<div class="legend">${legend.join("")}</div>` : "");
+      if (this._error) body += `<p class="note">Latest refresh failed (${escapeHtml(this._error)}); showing history loaded earlier.</p>`;
+      if (c.note) body += `<p class="note">${escapeHtml(c.note)}</p>`;
+    }
+    const painted = this._paint(`${width}|${this._loadedAt}|${this._error}|${c.forecast ? Math.floor(Date.now() / 300e3) : ""}`, `<ha-card class="fill"><style>${COMPACT_CSS}${CHART_CSS}</style>${head}${body}</ha-card>`);
+    if (painted && chart) attachChartHover(this._shadow(), chart, { from: win.from, to: win.to, timeZone: c.timezone });
+  }
+}
+
+const hashText = (text) => {
+  let h = 0;
+  for (let i = 0; i < text.length; i += 1) h = (h * 31 + text.charCodeAt(i)) | 0;
+  return h;
+};
+
+/* ------------------------------------------------------------------------------------------------
+ * <thermowatt-page>: the generic page container. Child cards are created once and moved between a wide, a medium
+ * and a narrow column layout as the available WIDTH changes (not the screen's resolution), so each card keeps
+ * its own height and the reading order stays sensible. Children may be any Thermowatt card or a native card.
+ *   cards:{id:{type,...}}  layouts:{wide:{top:[ids],columns:[[ids]]},mid:{...},narrow:{...}}  breakpoints:{wide,mid}
+ * ---------------------------------------------------------------------------------------------- */
+export function pickLayout(width, breakpoints = {}) {
+  const wide = breakpoints.wide ?? 1000;
+  const mid = breakpoints.mid ?? 640;
+  return width >= wide ? "wide" : width >= mid ? "mid" : "narrow";
+}
+
+class ThermowattPage extends TwBase {
+  setConfig(config) {
+    if (!config || !config.cards || !config.layouts || !config.layouts.narrow) throw new Error("cards and layouts (with a narrow layout) are required");
+    this._config = config;
+    this._kids = null;
+    this._layoutKey = null;
+  }
+
+  getCardSize() {
+    return 12;
+  }
+
+  connectedCallback() {
+    this._watchWidth(() => this._layout());
+    if (this._built) this._layout();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._config) return;
+    if (!this._built) this._build();
+    for (const kid of Object.values(this._kids || {})) kid.hass = hass;
+  }
+
+  _build() {
+    this._built = true;
+    const root = this._shadow();
+    root.innerHTML = `<style>
+      :host{display:block}
+      .page{max-width:${Number(this._config.max_width) || 1800}px;margin:0 auto;padding:8px 8px 16px;display:flex;flex-direction:column;gap:12px}
+      .top,.bottom{display:flex;flex-direction:column;gap:12px}
+      .top:empty,.bottom:empty,.cols:empty{display:none}
+      .cols{display:flex;gap:12px;align-items:flex-start}
+      .col{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:12px}
+      .slot{min-width:0}
+      .slot>*{display:block;min-width:0}
+      @media (max-width:640px){.page{padding:6px 6px 14px}}
+    </style><div class="page"><div class="top"></div><div class="cols"></div><div class="bottom"></div></div>`;
+    this._kids = {};
+    this._slots = {};
+    for (const [id, cfg] of Object.entries(this._config.cards)) this._mount(id, cfg);
+    this._layout();
+  }
+
+  async _mount(id, cfg) {
+    const slot = document.createElement("div");
+    slot.className = "slot";
+    this._slots[id] = slot;
+    const tag = String(cfg.type || "").startsWith("custom:") ? cfg.type.slice(7) : null;
+    try {
+      let el;
+      if (tag && customElements.get(tag)) {
+        el = document.createElement(tag);
+        el.setConfig(cfg);
+      } else {
+        const helpers = await window.loadCardHelpers();
+        el = await helpers.createCardElement(cfg);
+      }
+      slot.appendChild(el);
+      this._kids[id] = el;
+      if (this._hass) el.hass = this._hass;
+    } catch (error) {
+      slot.textContent = `This card could not be shown (${error && error.message ? error.message : error}).`;
+    }
+  }
+
+  _layout() {
+    if (!this._built) return;
+    const root = this._shadow();
+    const width = this.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 1200);
+    const name = pickLayout(width, this._config.breakpoints);
+    const layout = this._config.layouts[name] || this._config.layouts.narrow;
+    const key = `${name}`;
+    if (key === this._layoutKey) return;
+    this._layoutKey = key;
+    const top = root.querySelector(".top");
+    const cols = root.querySelector(".cols");
+    top.replaceChildren(...(layout.top || []).map((id) => this._slots[id]).filter(Boolean));
+    cols.replaceChildren(
+      ...(layout.columns || []).map((spec) => {
+        const ids = Array.isArray(spec) ? spec : spec.cards || [];
+        const col = document.createElement("div");
+        col.className = "col";
+        if (!Array.isArray(spec) && Number(spec.flex) > 0) col.style.flex = `${Number(spec.flex)} 1 0`;
+        col.append(...ids.map((id) => this._slots[id]).filter(Boolean));
+        return col;
+      })
+    );
+    root.querySelector(".bottom").replaceChildren(...(layout.bottom || []).map((id) => this._slots[id]).filter(Boolean));
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * <thermowatt-controls-card>: buttons for the existing authorised controller actions. The generator converts each
+ * native conditional tile (its states, label, icon, colour, service, target and confirmation text) into one rule
+ * with the same meaning, so nothing about WHAT can be operated changes. Nothing runs on load; a tap calls the
+ * rule's one service (after its confirmation) and a rule without an action is an inert, greyed button.
+ * ---------------------------------------------------------------------------------------------- */
+export function controlView(hass, control) {
+  const rule = pickRule(hass, control.rules);
+  if (!rule) return { name: control.name || "", value: "Status unknown", icon: control.icon || "mdi:help-circle-outline", tone: "idle", action: null, hidden: Boolean(control.optional) };
+  const text = String(rule.label || "");
+  const split = text.indexOf(": ");
+  const shown = rule.state_entity ? stateOf(hass, rule.state_entity) : null;
+  return {
+    name: split > 0 ? text.slice(0, split) : text,
+    value: split > 0 ? text.slice(split + 2) : shown ? niceText(shown.state) : "",
+    icon: rule.icon || "mdi:cog-outline",
+    tone: TONES.includes(rule.tone) ? rule.tone : "idle",
+    action: rule.tap || null,
+  };
+}
+
+class ThermowattControlsCard extends TwBase {
+  setConfig(config) {
+    if (!config || !Array.isArray(config.controls) || !config.controls.length) throw new Error("controls are required");
+    this._config = { columns: 1, ...config };
+    this._key = null;
+  }
+
+  getCardSize() {
+    return 2 + this._config.controls.length;
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  _render() {
+    const c = this._config;
+    if (!c || !this._hass) return;
+    const views = c.controls.map((control) => ({ control, view: controlView(this._hass, control) })).filter((v) => !v.view.hidden);
+    if (!views.length) {
+      this._paint("empty", "<style>:host{display:none}</style>");
+      return;
+    }
+    const key = JSON.stringify(views.map((v) => [v.view.name, v.view.value, v.view.icon, v.view.tone, Boolean(v.view.action)]));
+    if (!this._r) {
+      this._shadow().addEventListener("click", (event) => {
+        const button = event.target.closest("button[data-control]");
+        if (!button || button.disabled) return;
+        const item = this._current[Number(button.dataset.control)];
+        if (item && item.view.action) runAction(this._hass, item.view.action);
+      });
+    }
+    this._current = views;
+    const buttons = views
+      .map(({ view }, i) => `<button class="act${toneClass(view.tone)}" data-control="${i}"${view.action ? "" : " disabled"} aria-label="${escapeHtml(`${view.name}${view.value ? `: ${view.value}` : ""}`)}">${iconHtml(view.icon)}<span class="tx"><span class="n">${escapeHtml(view.name)}</span>${view.value ? `<span class="s">${escapeHtml(view.value)}</span>` : ""}</span></button>`)
+      .join("");
+    const head = c.title ? `<div class="head">${c.icon ? iconHtml(c.icon) : ""}<div class="title">${escapeHtml(c.title)}</div></div>` : "";
+    const cols = [2, 3].includes(Number(c.columns)) ? Number(c.columns) : 1;
+    this._paint(key + c.title + "v", `<style>:host{display:block}</style><ha-card class="${c.fill ? "fill" : ""}"><style>${COMPACT_CSS}
+      .ctl{display:grid;gap:8px;grid-template-columns:repeat(${cols},minmax(0,1fr))}
+      @container (max-width:420px){.ctl{grid-template-columns:minmax(0,1fr)}}
+    </style>${head}<div class="ctl">${buttons}</div>${c.note ? `<p class="note">${escapeHtml(c.note)}</p>` : ""}</ha-card>`);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * <thermowatt-bathroom-card>: one bathroom, used compact on Home and in full (with aligned history) on Bathrooms.
+ * ---------------------------------------------------------------------------------------------- */
+const fmtDurationShort = (seconds) => {
+  const total = Math.max(0, Math.round(seconds / 60));
+  const h = Math.floor(total / 60);
+  return h ? `${h}h ${total % 60}m` : `${total}m`;
+};
+
+const fmtDuration = (seconds) => {
+  const total = Math.max(0, Math.round(seconds / 60));
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return h ? (m ? `${h} h ${m} min` : `${h} h`) : `${m} min`;
+};
+
+/** The fan and towel-rail lines. The countdown appears ONCE, built from the structured remaining time, never also
+ *  from the summary text that already contains it. */
+export function towelLine(towelState, remainingState, switchState) {
+  const line = towelLineFull(towelState, remainingState, switchState);
+  const seconds = Number(((remainingState || {}).attributes || {}).remaining_seconds);
+  const short = line.on === true ? `Heating${Number.isFinite(seconds) && seconds > 0 ? ` · ${fmtDurationShort(seconds)} left` : ""}` : line.on === false ? (/Waiting/.test(line.text) ? "Waiting for off-peak" : "Rail off") : "Status unknown";
+  return { ...line, short };
+}
+
+function towelLineFull(towelState, remainingState, switchState) {
+  const bad = (s) => !s || BAD_STATES.includes(String(s.state).toLowerCase());
+  if (bad(towelState)) return { text: "Status unknown", tone: "idle", on: null };
+  const attrs = towelState.attributes || {};
+  const seconds = !bad(remainingState) ? Number(((remainingState || {}).attributes || {}).remaining_seconds) : NaN;
+  const left = Number.isFinite(seconds) && seconds > 0 ? fmtDuration(seconds) : null;
+  const waiting = Boolean(attrs.waiting_for_off_peak || (((remainingState || {}).attributes || {}).waiting_for_off_peak));
+  const manual = switchState && String(switchState.state).toLowerCase() === "on";
+  const mismatch = Boolean(attrs.relay_mismatch);
+  if (String(towelState.state).toLowerCase() === "on") {
+    return { text: `Heating${left ? ` · ${left} left` : ""}${manual ? " (requested)" : " (automatic)"}${mismatch ? " · relay differs from plan" : ""}`, tone: mismatch ? "warn" : "info", on: true };
+  }
+  if (waiting && left) return { text: `Waiting for off-peak · ${left} to dry`, tone: "idle", on: false };
+  return { text: mismatch ? "Off · relay differs from plan" : "Off", tone: mismatch ? "warn" : "idle", on: false };
+}
+
+export function fanLine(fanState, fanStatusState) {
+  const bad = (s) => !s || BAD_STATES.includes(String(s.state).toLowerCase());
+  if (bad(fanState)) return { text: "Status unknown", tone: "idle", on: null };
+  const attrs = fanState.attributes || {};
+  const summary = typeof attrs.summary === "string" ? attrs.summary : "";
+  const on = String(fanState.state).toLowerCase() === "on";
+  const tail = summary.includes(" — ") ? summary.split(" — ").slice(1).join(" — ") : "";
+  return { text: on ? `Running${tail ? ` · ${tail}` : ""}` : "Off", tone: on ? "info" : "idle", on };
+}
+
+export function towelButton(towelRelay, towelSwitch, configuredHours) {
+  const bad = (s) => !s || BAD_STATES.includes(String(s.state).toLowerCase());
+  if (bad(towelSwitch) || bad(towelRelay)) return { kind: "inert", label: "Towel drying unavailable" };
+  const hours = Number.isFinite(Number(configuredHours)) && Number(configuredHours) > 0 ? Number(configuredHours) : null;
+  if (String(towelSwitch.state).toLowerCase() === "on") return { kind: "cancel", label: "Cancel towel drying" };
+  return { kind: "run", label: `Dry towels${hours ? ` · ${hours % 1 ? hours.toFixed(1) : hours} h` : ""}` };
+}
+
+export const TOWEL_CONFIRM = "Request one towel-rail drying cycle? It only heats during off-peak.";
+
+class ThermowattBathroomCard extends TwBase {
+  setConfig(config) {
+    if (!config || !config.name || !config.humidity) throw new Error("name and humidity are required");
+    this._config = { timezone: DEFAULT_TIMEZONE, ...config };
+    this._key = null;
+  }
+
+  getCardSize() {
+    return this._config && this._config.compact ? 4 : 8;
+  }
+
+  connectedCallback() {
+    if (this._chart) this._mountChart();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+    if (this._chart) this._chart.hass = hass;
+  }
+
+  _model() {
+    const h = this._hass;
+    const c = this._config;
+    const base = bathroomModel(h, c);
+    const numberOf = (id) => {
+      const s = validState(h, id);
+      const v = s ? Number(s.state) : NaN;
+      return Number.isFinite(v) ? v : null;
+    };
+    const fanMinutes = numberOf(c.fan_duration);
+    const towelHours = numberOf(c.towel_duration);
+    const fanSwitch = stateOf(h, c.fan_switch);
+    const fanButtonModel = fanButton(fanSwitch && fanSwitch.state, ((fanSwitch || {}).attributes || {}).remaining_seconds, fanMinutes ?? ((fanSwitch || {}).attributes || {}).configured_minutes, (stateOf(h, c.fan_running) || {}).state);
+    const towelSwitch = stateOf(h, c.towel_switch);
+    return {
+      ...base,
+      fan: fanLine(stateOf(h, c.fan_running)),
+      towel: towelLine(stateOf(h, c.towel_heating), stateOf(h, c.towel_remaining), towelSwitch),
+      background: numberOf(c.background),
+      fanButton: fanButtonModel,
+      towelButton: towelButton(stateOf(h, c.towel_heating), towelSwitch, towelHours),
+      fanMinutes,
+      towelHours,
+    };
+  }
+
+  _mountChart() {
+    const c = this._config;
+    if (!c.history || this._chart) return;
+    const el = document.createElement("thermowatt-chart-card");
+    try {
+      el.setConfig({ ...c.history, title: `${c.name}: humidity, temperature and relays`, icon: "mdi:chart-line" });
+    } catch (error) {
+      return;
+    }
+    this._chart = el;
+    el.hass = this._hass;
+  }
+
+  _render() {
+    const c = this._config;
+    if (!c || !this._hass) return;
+    const m = this._model();
+    const shower = m.shower === null ? { text: "Shower unknown", tone: "idle" } : m.shower ? { text: "Shower detected", tone: "info" } : { text: "No shower", tone: "idle" };
+    const key = JSON.stringify([m, c.compact]);
+    if (!this._r) {
+      this._shadow().addEventListener("click", (event) => {
+        const fan = event.target.closest("button[data-fan]");
+        const towel = event.target.closest("button[data-towel]");
+        const info = event.target.closest("button[data-info]");
+        const mdl = this._model();
+        if (fan && !fan.disabled && c.fan_switch) this._hass.callService("switch", mdl.fanButton.kind === "cancel" ? "turn_off" : "turn_on", { entity_id: c.fan_switch });
+        else if (towel && !towel.disabled && c.towel_switch) {
+          if (mdl.towelButton.kind === "cancel") this._hass.callService("switch", "turn_off", { entity_id: c.towel_switch });
+          else runAction(this._hass, { domain: "switch", service: "turn_on", entity_id: c.towel_switch, confirm: TOWEL_CONFIRM, confirm_label: "Request drying" });
+        } else if (info) moreInfo(this, info.dataset.info);
+      });
+    }
+    const paintedChart = this._chart ? this._chart : null;
+    const button = (kind, attr, label, icon, status) => `<button class="act${kind === "cancel" ? " t-warn" : kind === "run" ? " t-info" : ""}" ${attr}${kind === "inert" ? " disabled" : ""}>${iconHtml(icon)}<span class="tx"><span class="n">${escapeHtml(label)}</span>${status ? `<span class="s${status.on ? " on" : ""}">${escapeHtml(status.text)}</span>` : ""}</span></button>`;
+    const settings = c.compact
+      ? ""
+      : `<div class="set">${c.fan_duration ? `<button class="chipbtn" data-info="${escapeHtml(c.fan_duration)}" aria-label="Change the manual fan length">Fan run ${m.fanMinutes === null ? "—" : `${Math.round(m.fanMinutes)} min`} <ha-icon icon="mdi:pencil-outline"></ha-icon></button>` : ""}${c.towel_duration ? `<button class="chipbtn" data-info="${escapeHtml(c.towel_duration)}" aria-label="Change the towel drying length">Towel drying ${m.towelHours === null ? "—" : `${m.towelHours % 1 ? m.towelHours.toFixed(1) : m.towelHours} h`} <ha-icon icon="mdi:pencil-outline"></ha-icon></button>` : ""}</div>`;
+    const html = `<ha-card class="fill"><style>${COMPACT_CSS}
+      .nums{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+      .bg{font-size:13px;color:var(--secondary-text-color);margin-top:4px}
+      .btns{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+      @container (max-width:300px){.btns{grid-template-columns:1fr}}
+      button.act .s.on{color:var(--primary-color)}
+      .set{display:flex;flex-wrap:wrap;gap:8px}
+      .chipbtn{all:unset;cursor:pointer;box-sizing:border-box;min-height:40px;padding:0 14px;border-radius:999px;display:inline-flex;align-items:center;gap:8px;font-size:14px;color:var(--primary-text-color);border:1px solid var(--divider-color,#444)}
+      .chipbtn ha-icon{--mdc-icon-size:16px;color:var(--secondary-text-color)}
+      .chipbtn:focus-visible{outline:2px solid var(--primary-color)}
+      .chart{margin-top:2px}
+    </style><div class="head">${iconHtml("mdi:shower-head")}<div class="title">${escapeHtml(m.name)}</div><span class="chip${toneClass(shower.tone)}">${escapeHtml(shower.text)}</span></div>
+      <div class="nums"><div><div class="big">${escapeHtml(m.humidity ?? "—")}${m.humidity === null ? "" : '<span class="unit">%</span>'}</div><div class="lab">Humidity${m.background === null ? "" : ` · background ${Math.round(m.background)} %`}</div></div>
+      <div><div class="big">${escapeHtml(m.temperature ?? "—")}${m.temperature === null ? "" : '<span class="unit">°C</span>'}</div><div class="lab">Temperature</div></div></div>
+      ${c.compact ? "" : `<div><div class="kv"><span class="k">Fan</span><span class="v${toneClass(m.fan.tone)}">${escapeHtml(m.fan.text)}</span></div><div class="kv"><span class="k">Towel rail</span><span class="v${toneClass(m.towel.tone)}">${escapeHtml(m.towel.text)}</span></div></div>`}
+      <div class="btns">${button(m.fanButton.kind, "data-fan", m.fanButton.label, "mdi:fan", c.compact ? { text: m.fan.on === null ? "Status unknown" : m.fan.on ? "Fan running" : "Fan is off", on: m.fan.on } : null)}${c.towel_switch ? button(m.towelButton.kind, "data-towel", m.towelButton.label, "mdi:radiator", c.compact ? { text: m.towel.short, on: m.towel.on } : null) : ""}</div>
+      ${settings}${c.compact ? "" : '<div class="chart"></div>'}</ha-card>`;
+    if (this._paint(key, html) && !c.compact && c.history) {
+      const slot = this._shadow().querySelector(".chart");
+      if (slot) {
+        if (!this._chart) this._mountChart();
+        if (this._chart) slot.appendChild(this._chart);
+      }
+    }
+    void paintedChart;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * <thermowatt-doors-card>: monitoring only. Shows what the contacts report, how long, a seven-day timeline and a
+ * short named event log. A closed garage contact does not say the door is fully open or moving; a closed front
+ * door is never "locked". No control of any kind.
+ * ---------------------------------------------------------------------------------------------- */
+export function doorEvents(rows, names, limit = 12) {
+  const events = [];
+  for (const [id, rowsOf] of rows) {
+    const label = names[id];
+    if (!label) continue;
+    let previous = null;
+    for (const r of rowsOf) {
+      const s = r.s.toLowerCase();
+      if (s !== "on" && s !== "off") {
+        previous = null; // a gap: the next change is not a trustworthy transition
+        continue;
+      }
+      if (previous !== null && previous !== s) events.push({ t: r.t, text: s === "on" ? label.open : label.close, open: s === "on" });
+      previous = s;
+    }
+  }
+  return events.sort((a, b) => b.t - a.t).slice(0, limit);
+}
+
+export function elapsedText(since, now = Date.now()) {
+  const t = Date.parse(since);
+  if (!Number.isFinite(t) || now < t) return null;
+  const mins = Math.floor((now - t) / 60e3);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 48) return `${hours} h ${mins % 60} min`;
+  return `${Math.floor(hours / 24)} days`;
+}
+
+class ThermowattDoorsCard extends TwBase {
+  setConfig(config) {
+    if (!config || !config.garage_position || !config.front_open) throw new Error("garage_position and front_open are required");
+    this._config = { timezone: DEFAULT_TIMEZONE, days: 7, refresh_minutes: 5, ...config };
+    this._key = null;
+    this._data = null;
+    this._loadedAt = 0;
+  }
+
+  getCardSize() {
+    return 6;
+  }
+
+  connectedCallback() {
+    this._watchWidth(() => this._render());
+    this._ensure();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._ensure();
+    this._render();
+  }
+
+  async _ensure() {
+    const c = this._config;
+    if (!c || !this._hass || this._loading || typeof this._hass.callWS !== "function") return;
+    const ids = [c.garage_contact, c.front_contact].filter(Boolean);
+    if (!ids.length || (this._loadedAt && Date.now() - this._loadedAt < c.refresh_minutes * 60e3) || (this._retryAt && Date.now() < this._retryAt)) return;
+    this._loading = true;
+    const to = Date.now();
+    const from = to - c.days * 24 * HOUR_MS;
+    try {
+      this._data = { from, to, map: await fetchHistory(this._hass, ids, from, to) };
+      this._loadedAt = Date.now();
+      this._error = null;
+    } catch (error) {
+      this._error = String(error && error.message ? error.message : error);
+      this._retryAt = Date.now() + 60e3;
+    } finally {
+      this._loading = false;
+      this._key = null;
+      this._render();
+    }
+  }
+
+  _render() {
+    const c = this._config;
+    const h = this._hass;
+    if (!c || !h) return;
+    const garage = validState(h, c.garage_position);
+    const front = stateOf(h, c.front_open);
+    const garageTone = garage && garage.state === "Closed" ? { v: "Closed", t: "ok" } : garage && garage.state === "Not closed" ? { v: "Not closed", t: "warn" } : { v: "Unknown", t: "idle" };
+    const frontTone = front && front.state === "off" ? { v: "Closed", t: "ok" } : front && front.state === "on" ? { v: "Open", t: "warn" } : { v: "Unknown", t: "idle" };
+    const since = (state, known) => (state && known ? elapsedText(state.last_changed || state.last_updated) : null);
+    const names = {};
+    if (c.garage_contact) names[c.garage_contact] = { open: "Garage not closed", close: "Garage closed" };
+    if (c.front_contact) names[c.front_contact] = { open: "Front door opened", close: "Front door closed" };
+    const width = Math.max(240, Math.round((this.clientWidth || this._w || 360) - 32));
+    let timeline = "";
+    let events = "";
+    let chart = null;
+    if (this._data) {
+      const { from, to, map } = this._data;
+      const lanes = [{ kind: "timeline", label: "Door contacts, last 7 days", series: [
+        ...(c.garage_contact ? [{ entity: c.garage_contact, label: "Garage", color: "import", onLabel: "not closed", offLabel: "closed", intervals: stateIntervals(map.get(c.garage_contact) || [], from, to) }] : []),
+        ...(c.front_contact ? [{ entity: c.front_contact, label: "Front", color: "import", onLabel: "open", offLabel: "closed", intervals: stateIntervals(map.get(c.front_contact) || [], from, to) }] : []),
+      ] }];
+      chart = stackedChart(lanes, { width, from, to, timeZone: c.timezone, idPrefix: "dr" });
+      timeline = chart.html;
+      const list = doorEvents(map, names, 12);
+      events = list.length
+        ? `<div>${list.slice(0, 6).map((e) => `<div class="kv"><span class="k">${escapeHtml(e.text)}</span><span class="v t-${e.open ? "warn" : "idle"}">${escapeHtml(dayClockLabel(e.t, c.timezone))}</span></div>`).join("")}</div>${list.length > 6 ? `<details class="more"><summary>${list.length - 6} earlier</summary>${list.slice(6).map((e) => `<div class="kv"><span class="k">${escapeHtml(e.text)}</span><span class="v">${escapeHtml(dayClockLabel(e.t, c.timezone))}</span></div>`).join("")}</details>` : ""}`
+        : '<p class="note">No door changes recorded in the last 7 days.</p>';
+    } else if (this._error) events = `<p class="note">Door history is unavailable (${escapeHtml(this._error)}).</p>`;
+    else events = '<p class="note">Loading door history…</p>';
+    const tile = (name, icon, tone, note, elapsed) => `<div class="door${toneClass(tone.t)}"><div class="dn">${iconHtml(icon)}<span>${name}</span></div><div class="ds">${escapeHtml(tone.v)}${elapsed ? `<span class="el"> · ${escapeHtml(elapsed)}</span>` : ""}</div><div class="dd">${escapeHtml(note)}</div></div>`;
+    const key = JSON.stringify([garageTone, frontTone, width, this._loadedAt, this._error, since(garage, garageTone.t !== "idle"), since(front, frontTone.t !== "idle")]);
+    const painted = this._paint(
+      key,
+      `<ha-card class="fill"><style>${COMPACT_CSS}${CHART_CSS}
+        .doors{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+        .door{padding:10px 12px;border-radius:12px;background:color-mix(in srgb,var(--primary-text-color) 6%,transparent);min-width:0}
+        .dn{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--secondary-text-color)}
+        .dn ha-icon{--mdc-icon-size:18px;color:var(--tw-tone,var(--secondary-text-color))}
+        .ds{font-size:22px;font-weight:600;margin-top:4px;color:var(--tw-tone,var(--primary-text-color))}.ds .el{font-size:14px;font-weight:400;color:var(--secondary-text-color)}
+        .dd{font-size:13px;color:var(--secondary-text-color);margin-top:2px;line-height:1.35}
+        @container (max-width:360px){.doors{grid-template-columns:1fr}}
+        h4{margin:4px 0 0;font-size:12.5px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color)}
+      </style><div class="head">${iconHtml("mdi:shield-home")}<div class="title">Doors</div><span class="chip t-idle">Monitoring only</span></div>
+      <div class="doors">${tile("Garage door", garageTone.t === "warn" ? "mdi:garage-open-variant" : "mdi:garage-variant", garageTone, "Closed-position contact only: it does not show the door fully open or moving.", since(garage, garageTone.t !== "idle"))}${tile("Front door", "mdi:door", frontTone, "Contact only: closed does not mean locked.", since(front, frontTone.t !== "idle"))}</div>
+      ${timeline ? `<h4>Last 7 days</h4>${timeline}` : ""}<h4>Recent activity</h4>${events}</ha-card>`
+    );
+    if (painted && chart) attachChartHover(this._shadow(), chart, { from: this._data.from, to: this._data.to, timeZone: c.timezone });
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * <thermowatt-weather-card>: current conditions and a short daily forecast. Forecast days are filtered by the LOCAL
+ * calendar date (Australia/Hobart), so a forecast stamped in UTC never shows yesterday after midnight.
+ * ---------------------------------------------------------------------------------------------- */
+const WEATHER_ICONS = {
+  "clear-night": "mdi:weather-night", cloudy: "mdi:weather-cloudy", exceptional: "mdi:alert-circle-outline", fog: "mdi:weather-fog", hail: "mdi:weather-hail",
+  lightning: "mdi:weather-lightning", "lightning-rainy": "mdi:weather-lightning-rainy", partlycloudy: "mdi:weather-partly-cloudy", pouring: "mdi:weather-pouring",
+  rainy: "mdi:weather-rainy", snowy: "mdi:weather-snowy", "snowy-rainy": "mdi:weather-snowy-rainy", sunny: "mdi:weather-sunny", windy: "mdi:weather-windy", "windy-variant": "mdi:weather-windy-variant",
+};
+const WEATHER_TEXT = { "clear-night": "Clear", cloudy: "Cloudy", fog: "Fog", hail: "Hail", lightning: "Thunderstorm", "lightning-rainy": "Thunderstorms", partlycloudy: "Partly cloudy", pouring: "Heavy rain", rainy: "Rain", snowy: "Snow", "snowy-rainy": "Sleet", sunny: "Sunny", windy: "Windy", "windy-variant": "Windy", exceptional: "Exceptional" };
+
+export function localDateKey(ms, timeZone = DEFAULT_TIMEZONE) {
+  const p = zonedParts(ms, timeZone);
+  return `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
+}
+
+/** Daily forecast rows for the next `days` LOCAL dates starting today; earlier local dates are dropped. */
+export function dailyForecast(rows, now = Date.now(), timeZone = DEFAULT_TIMEZONE, days = 5) {
+  const today = localDateKey(now, timeZone);
+  const seen = new Set();
+  const out = [];
+  for (const row of rows || []) {
+    const t = Date.parse(row && row.datetime);
+    if (!Number.isFinite(t)) continue;
+    const key = localDateKey(t, timeZone);
+    if (key < today || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ key, t, weekday: key === today ? "Today" : weekdayName(zonedParts(t, timeZone).weekday), condition: row.condition, high: Number.isFinite(Number(row.temperature)) ? Number(row.temperature) : null, low: Number.isFinite(Number(row.templow)) ? Number(row.templow) : null, rain: Number.isFinite(Number(row.precipitation)) ? Number(row.precipitation) : null });
+  }
+  return out.sort((a, b) => a.t - b.t).slice(0, days);
+}
+
+class ThermowattWeatherCard extends TwBase {
+  setConfig(config) {
+    if (!config || !config.entity) throw new Error("entity is required");
+    this._config = { timezone: DEFAULT_TIMEZONE, days: 5, ...config };
+    this._key = null;
+    this._forecast = null;
+    this._unsub = null;
+  }
+
+  getCardSize() {
+    return 3;
+  }
+
+  connectedCallback() {
+    this._subscribe();
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    if (this._unsub) {
+      Promise.resolve(this._unsub).then((fn) => typeof fn === "function" && fn());
+      this._unsub = null;
+    }
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._subscribe();
+    this._render();
+  }
+
+  _subscribe() {
+    const c = this._config;
+    const h = this._hass;
+    if (!c || !h || this._unsub || !h.connection || !h.connection.subscribeMessage || !this.isConnected) return;
+    this._unsub = h.connection
+      .subscribeMessage(
+        (event) => {
+          this._forecast = (event && event.forecast) || [];
+          this._forecastAt = Date.now();
+          this._render();
+        },
+        { type: "weather/subscribe_forecast", forecast_type: "daily", entity_id: c.entity }
+      )
+      .catch((error) => {
+        this._unsub = null;
+        this._fail = String(error && error.message ? error.message : error);
+        this._render();
+      });
+  }
+
+  _render() {
+    const c = this._config;
+    const h = this._hass;
+    if (!c || !h) return;
+    const state = stateOf(h, c.entity);
+    const attrs = (state && state.attributes) || {};
+    const ok = state && !BAD_STATES.includes(String(state.state).toLowerCase());
+    const temp = ok && Number.isFinite(Number(attrs.temperature)) ? Number(attrs.temperature) : null;
+    const now = Date.now();
+    const days = this._forecast ? dailyForecast(this._forecast, now, c.timezone, c.days) : [];
+    const key = JSON.stringify([ok && state.state, temp, days, localDateKey(now, c.timezone)]);
+    const rain = ok && Number.isFinite(Number(attrs.precipitation)) ? Number(attrs.precipitation) : null;
+    const forecastHtml = days.length
+      ? `<div class="days">${days.map((d) => `<div class="day"><div class="dw">${escapeHtml(d.weekday)}</div>${iconHtml(WEATHER_ICONS[d.condition] || "mdi:weather-cloudy")}<div class="hi">${d.high === null ? "—" : `${Math.round(d.high)}°`}</div><div class="lo">${d.low === null ? "" : `${Math.round(d.low)}°`}</div></div>`).join("")}</div>`
+      : `<p class="note">${this._fail ? "Forecast unavailable." : this._forecast ? "No forecast days." : "Loading forecast…"}</p>`;
+    this._paint(
+      key,
+      `<ha-card class="fill"><style>${COMPACT_CSS}
+        .cur{display:flex;align-items:center;gap:12px}
+        .cur ha-icon{--mdc-icon-size:44px;color:var(--primary-color);flex:none}
+        .cur .tx{flex:1;min-width:0}.cond{font-size:17px;font-weight:600}.place{font-size:13px;color:var(--secondary-text-color)}
+        .cur .big{font-size:34px}
+        .days{display:grid;grid-template-columns:repeat(${Math.max(1, Math.min(days.length || 1, c.days))},minmax(0,1fr));gap:4px;text-align:center}
+        .day{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 2px;border-radius:10px;background:color-mix(in srgb,var(--primary-text-color) 5%,transparent)}
+        .day ha-icon{--mdc-icon-size:26px;color:var(--secondary-text-color)}
+        .dw{font-size:13px;color:var(--secondary-text-color)}.hi{font-size:16px;font-weight:600}.lo{font-size:13px;color:var(--secondary-text-color);min-height:1em}
+      </style><div class="cur">${iconHtml(ok ? WEATHER_ICONS[state.state] || "mdi:weather-cloudy" : "mdi:weather-cloudy-alert")}<div class="tx"><div class="cond">${escapeHtml(ok ? WEATHER_TEXT[state.state] || niceText(state.state) : "Weather unavailable")}</div><div class="place">${escapeHtml(c.name || "")}${rain === null ? "" : `${c.name ? " · " : ""}${rain} mm`}</div></div><div class="big">${temp === null ? "—" : `${temp.toFixed(1)}<span class="unit">°C</span>`}</div></div>${forecastHtml}</ha-card>`
+    );
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * <thermowatt-attention-strip>: what needs attention, from ONE server-side template shared with the System page, so
+ * the two can never disagree. Until the template has answered it says so; it never claims "all normal" without data.
+ * ---------------------------------------------------------------------------------------------- */
+export function attentionModel(result) {
+  const items = Array.isArray(result && result.items) ? result.items.filter((i) => i && i.text) : null;
+  if (items === null) return { state: "unknown", chips: [{ text: "Checking system status…", tone: "idle" }] };
+  if (!items.length) return { state: "ok", chips: [{ text: "All systems normal", tone: "ok" }] };
+  return { state: "attention", chips: items.map((i) => ({ text: i.text, tone: TONES.includes(i.tone) ? i.tone : "warn" })) };
+}
+
+class ThermowattAttentionStrip extends TwBase {
+  setConfig(config) {
+    if (!config || !config.template) throw new Error("template is required");
+    this._config = config;
+    this._model = attentionModel(null);
+    this._key = null;
+  }
+
+  getCardSize() {
+    return 1;
+  }
+
+  connectedCallback() {
+    this._subscribe();
+    this._render();
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    if (this._unsub) {
+      Promise.resolve(this._unsub).then((fn) => typeof fn === "function" && fn());
+      this._unsub = null;
+    }
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._subscribe();
+    this._render();
+  }
+
+  _subscribe() {
+    const h = this._hass;
+    if (!this._config || !h || this._unsub || !h.connection || !h.connection.subscribeMessage || !this.isConnected) return;
+    this._unsub = h.connection
+      .subscribeMessage(
+        (message) => {
+          try {
+            if (message.error) throw new Error(message.error);
+            this._model = attentionModel(parsePanelResult(message.result));
+          } catch (error) {
+            this._model = { state: "unknown", chips: [{ text: "System status could not be read", tone: "warn" }] };
+          }
+          this._render();
+        },
+        { type: "render_template", template: this._config.template, report_errors: true }
+      )
+      .catch(() => {
+        this._unsub = null;
+        this._model = { state: "unknown", chips: [{ text: "System status could not be read", tone: "warn" }] };
+        this._render();
+      });
+  }
+
+  _render() {
+    const c = this._config;
+    if (!c) return;
+    const m = this._model;
+    const root = this._shadow();
+    if (!this._wired) {
+      this._wired = true;
+      root.addEventListener("click", () => c.path && navigateTo(c.path));
+    }
+    const tone = m.state === "ok" ? "ok" : m.state === "attention" ? "warn" : "idle";
+    this._paint(
+      JSON.stringify(m),
+      `<ha-card class="strip${toneClass(tone)}" role="${c.path ? "link" : "status"}" tabindex="${c.path ? 0 : -1}" aria-label="System health: ${escapeHtml(m.chips.map((x) => x.text).join(", "))}"><style>${COMPACT_CSS}
+        ha-card.strip{flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 14px;cursor:${c.path ? "pointer" : "default"};background:color-mix(in srgb,var(--tw-tone) 9%,var(--card-background-color,#1c1c1c))}
+        ha-card.strip ha-icon{--mdc-icon-size:20px;color:var(--tw-tone)}
+        .k{font-size:13px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color)}
+        .sp{flex:1}.go{font-size:13px;color:var(--secondary-text-color)}
+      </style>${iconHtml(m.state === "ok" ? "mdi:check-circle-outline" : m.state === "attention" ? "mdi:alert-outline" : "mdi:help-circle-outline")}<span class="k">System</span>${m.chips.map((x) => `<span class="chip${toneClass(x.tone)}">${escapeHtml(x.text)}</span>`).join("")}<span class="sp"></span>${c.path ? '<span class="go">Details ›</span>' : ""}</ha-card>`
+    );
+  }
+}
+
+/* A hidden legacy view (/lights, /doors) that sends bookmarks to the combined page. */
+class ThermowattRedirectCard extends TwBase {
+  setConfig(config) {
+    if (!config || typeof config.to !== "string" || !/^[a-z0-9-]+$/.test(config.to)) throw new Error("to must be a view path");
+    this._config = config;
+  }
+
+  getCardSize() {
+    return 1;
+  }
+
+  connectedCallback() {
+    const to = this._config.to;
+    const target = window.location.pathname.replace(/[^/]*\/?$/, to);
+    window.history.replaceState(null, "", target);
+    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: true } }));
+    this._shadow().innerHTML = `<style>.n{padding:16px;color:var(--secondary-text-color,#9b9b9b);font:14px sans-serif}</style><p class="n">This page moved to <a href="${escapeHtml(target)}">${escapeHtml(this._config.label || to)}</a>.</p>`;
+  }
+}
+
+if (typeof customElements !== "undefined") {
+  for (const [tag, klass, name, description] of [
+    ["thermowatt-chart-card", ThermowattChartCard, "Thermowatt chart", "Compact aligned history lanes (read only)"],
+    ["thermowatt-page", ThermowattPage, "Thermowatt page", "Responsive page container for the Thermowatt cards"],
+    ["thermowatt-controls-card", ThermowattControlsCard, "Thermowatt controls", "Buttons for existing authorised controller actions, with confirmation"],
+    ["thermowatt-bathroom-card", ThermowattBathroomCard, "Thermowatt bathroom", "One bathroom: readings, status, fan and towel controls, history"],
+    ["thermowatt-doors-card", ThermowattDoorsCard, "Thermowatt doors", "Door contacts, seven-day timeline and event log (read only)"],
+    ["thermowatt-weather-card", ThermowattWeatherCard, "Thermowatt weather", "Compact current weather and daily forecast"],
+    ["thermowatt-attention-strip", ThermowattAttentionStrip, "Thermowatt system strip", "One-line system health from a shared template"],
+    ["thermowatt-redirect-card", ThermowattRedirectCard, "Thermowatt redirect", "Sends an old view path to its replacement"],
+  ]) {
+    if (!customElements.get(tag)) {
+      customElements.define(tag, klass);
+      window.customCards = window.customCards || [];
+      window.customCards.push({ type: tag, name, description });
+    }
+  }
 }

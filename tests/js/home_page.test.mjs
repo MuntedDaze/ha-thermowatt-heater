@@ -104,16 +104,6 @@ test("unavailable bathroom readings are dashes and unknown, never zero", () => {
   assert.equal(m.button.kind, "inert");
 });
 
-// ----------------------------------------------------------------------------- the page card is read-only except the fan switch
-test("the Home page card calls only switch.turn_on / switch.turn_off, and only on the configured manual fan switch", async () => {
-  const fs = await import("node:fs");
-  const js = fs.readFileSync(new URL("../../homeowner/www/thermowatt-power-flow-card.js", import.meta.url), "utf8");
-  const page = js.slice(js.indexOf("class ThermowattHomePage"), js.indexOf('if (typeof customElements !== "undefined") {\n  if (!customElements.get("thermowatt-panel-card"))'));
-  assert.equal(page.split("callService(").length - 1, 1);
-  assert.ok(page.includes('callService("switch", button.classList.contains("cancel") ? "turn_off" : "turn_on", { entity_id: b.fan_switch })'));
-  for (const forbidden of ["callWS", "fetch(", "setInterval", "button.press", "towel_switch", "towel_rail_manual_override"]) assert.ok(!page.includes(forbidden), forbidden);
-});
-
 test("the Home page needs a flow and a hot-water entity map", () => {
   const Page = globalThis.customElements.get("thermowatt-home-page");
   assert.ok(Page);

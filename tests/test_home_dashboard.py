@@ -64,13 +64,40 @@ def view(data, path):
 
 
 def stack(data, name, path="bathrooms"):
-    """The section holding one bathroom's panel and its controls."""
+    """The NATIVE fallback's section for one bathroom (the designed pages use the shared bathroom card)."""
     return next(
         sec
         for sec in view(data, path)["sections"]
-        if sec["cards"][0].get("type") == "custom:thermowatt-panel-card"
-        and f"'title': {json.dumps(name)}," in sec["cards"][0].get("template", "")
+        if any(
+            c.get("type") == "vertical-stack" and c["cards"][0].get("heading") == name
+            for c in sec["cards"]
+        )
     )
+
+
+def page(data, path):
+    """The designed page container of a view and its cards by id."""
+    card = view(data, path)["cards"][0]
+    assert card["type"] == "custom:thermowatt-page"
+    return card
+
+
+def page_cards(data, path):
+    return list(page(data, path)["cards"].values())
+
+
+def hot_status(data):
+    """The hot-water status panel card of the designed Hot water page."""
+    return page(data, "hot-water")["cards"]["status"]
+
+
+def rule_actions(data):
+    """Every action the custom controls (and the Home override) can call, one dict per rule that has one."""
+    for item in walk(data):
+        if isinstance(item.get("rules"), list):
+            for rule in item["rules"]:
+                if rule.get("tap"):
+                    yield rule["tap"]
 
 
 # ------------------------------------------------------------------ reproducible + valid
@@ -79,20 +106,44 @@ def test_generated_files_are_current():
         assert (ROOT / relative).read_text(encoding="utf-8") == content, relative
 
 
-def test_outputs_are_valid_yaml_with_the_required_views(home):
+VISIBLE_PATHS = [
+    "home",
+    "energy",
+    "device-energy",
+    "hot-water",
+    "bathrooms",
+    "lights-doors",
+    "system",
+]
+
+
+def test_outputs_are_valid_yaml_with_the_required_views(home, native):
     for relative in build.render_all():
         assert yaml.safe_load((ROOT / relative).read_text(encoding="utf-8")), relative
-    data, _ = home
-    assert [v["path"] for v in data["views"]] == [
-        "home",
-        "energy",
-        "hot-water",
-        "bathrooms",
-        "lights",
-        "doors",
-        "system",
-        "device-energy",
-    ]
+    for data, _ in (home, native):
+        visible = [v for v in data["views"] if v.get("visible") is not False]
+        # the final tab order, seven visible tabs and no duplicates
+        assert [v["path"] for v in visible] == VISIBLE_PATHS
+        assert [v["title"] for v in visible] == [
+            "Home",
+            "Energy",
+            "Device energy",
+            "Hot water",
+            "Bathrooms",
+            "Lights & Doors",
+            "System",
+        ]
+        # the old /lights and /doors links stay valid as hidden views
+        hidden = [v for v in data["views"] if v.get("visible") is False]
+        assert [v["path"] for v in hidden] == ["lights", "doors"]
+    for v in home[0]["views"]:
+        if v.get("visible") is False:
+            card = v["cards"][0]
+            assert card == {
+                "type": "custom:thermowatt-redirect-card",
+                "to": "lights-doors",
+                "label": "Lights & Doors",
+            }
 
 
 SUPPORTED = {
@@ -113,6 +164,13 @@ SUPPORTED = {
     "custom:thermowatt-panel-card",
     "custom:thermowatt-lights-card",
     "custom:thermowatt-home-page",
+    "custom:thermowatt-page",
+    "custom:thermowatt-chart-card",
+    "custom:thermowatt-controls-card",
+    "custom:thermowatt-bathroom-card",
+    "custom:thermowatt-doors-card",
+    "custom:thermowatt-redirect-card",
+    "custom:thermowatt-attention-strip",
     "logbook",
 }
 
@@ -121,10 +179,23 @@ def test_every_card_is_a_supported_native_or_declared_card(home, native, generic
     for data, _ in (home, native, generic):
         for item in walk(data):
             kind = item.get("type")
+            if kind in ("line", "area", "step"):
+                continue  # a chart series style, not a card type
             if kind and (
                 "entity" in item or "cards" in item or "card" in item or "content" in item
             ):
                 assert kind in SUPPORTED | {"sections", "panel"}, kind
+            if kind == "custom:thermowatt-page":
+                # every child of a page container is a declared card, and every layout names real children
+                for child in item["cards"].values():
+                    assert child["type"] in SUPPORTED, child["type"]
+                for layout in item["layouts"].values():
+                    ids = list(layout.get("top", [])) + list(layout.get("bottom", []))
+                    for column in layout.get("columns", []):
+                        ids += column["cards"] if isinstance(column, dict) else column
+                    assert set(ids) <= set(item["cards"]), layout
+                    assert len(ids) == len(set(ids))
+                assert set(item["layouts"]) == {"wide", "mid", "narrow"}
             if kind == "conditional":
                 assert item["conditions"] and item["card"]["type"] in SUPPORTED
             if kind == "tile":
@@ -160,20 +231,27 @@ def test_home_is_one_tablet_fitted_card_in_a_panel_view(home):
     assert not [c for c in walk(h) if c.get("type") in ("history-graph", "entities", "markdown")]
 
 
-def test_home_page_has_no_hot_water_override_and_one_fan_control_per_bathroom(home, native):
+def test_home_page_override_and_bathroom_controls_use_only_the_authorised_actions(home, native):
     data, _ = home
     card = view(data, "home")["cards"][0]
-    text = json.dumps(card)
-    for forbidden in (START, CANCEL, HOLD, RESUME, "Override", "override_toggle", "guest_mode"):
-        assert forbidden not in text, forbidden
-    # the only thing the page may operate: each bathroom's own timed manual-fan switch
+    # the 12 hour override is the SAME authorised start/cancel action, with its confirmation, as the Hot water page
+    override = card["hot_water"]["override"]["rules"]
+    taps = {(r["tap"]["service"], r["tap"]["entity_id"]) for r in override if r["tap"]}
+    assert taps == {("press", START), ("press", CANCEL)}
+    assert all(r["tap"]["confirm"] for r in override if r["tap"])
+    assert not {HOLD, RESUME} & {r["tap"]["entity_id"] for r in override if r["tap"]}
+    # each bathroom: its own timed manual fan and towel-drying switches only; never a relay or an original device
     for b, name in zip(card["bathrooms"], ("main_bathroom", "ensuite"), strict=True):
         assert b["fan_switch"] == f"switch.tapo_smart_controller_{name}_fan_manual_override"
-        assert "towel_switch" not in b and "towel_rail_manual_override" not in json.dumps(b)
-    # nor does the no-custom-card Home view offer a 12 hour override
+        assert (
+            b["towel_switch"] == f"switch.tapo_smart_controller_{name}_towel_rail_manual_override"
+        )
+        assert "type" not in b and "compact" not in b
+    assert card["nav"] == {"hot_water": "hot-water", "doors": "lights-doors"}
+    assert card["health"]["path"] == "system" and "attention" in card["health"]["template"]
+    # the no-custom-card Home view offers no 12 hour override and its towel rails are status only
     native_home = json.dumps(view(native[0], "home"))
     assert START not in native_home and CANCEL not in native_home
-    # and its towel rails are status only (no towel manual-override switch call on the native Home view)
     assert "towel_rail_manual_override" not in native_home
     assert "switch.tapo_smart_controller_main_bathroom_fan_manual_override" in native_home
 
@@ -205,15 +283,9 @@ def test_home_page_hot_water_entities_exist_in_the_integration(home):
 
 
 def test_tabs_show_text_labels_because_icons_hide_the_title(home, native):
-    base = ["Home", "Energy", "Hot water", "Bathrooms", "Doors", "System", "Device energy"]
-    designed = [
-        *base[:4],
-        "Lights",
-        *base[4:],
-    ]  # the Lights page needs the custom card's diagnostics
-    for data, titles in ((home[0], designed), (native[0], base)):
-        assert [v["title"] for v in data["views"]] == titles
+    for data in (home[0], native[0]):
         assert not [v for v in data["views"] if "icon" in v]
+        assert all(v["title"] for v in data["views"])
 
 
 def test_layout_is_responsive_and_uses_no_fixed_pixel_sizes(home):
@@ -233,12 +305,12 @@ def test_layout_is_responsive_and_uses_no_fixed_pixel_sizes(home):
             assert 1 <= item["grid_options"]["columns"] <= 12
 
 
-def test_no_duplicate_fan_tiles(home):
-    data, _ = home
+def test_no_duplicate_fan_tiles(native):
+    data, _ = native
     for name in ("Main Bathroom", "Ensuite"):
         tiles = [c for c in walk(stack(data, name)) if c.get("type") == "tile"]
         labels = [t.get("name", "") for t in tiles]
-        assert not [n for n in labels if n.startswith("Extraction")]  # no separate Extraction tile
+        assert not [n for n in labels if n.startswith("Extraction")]
         assert "Shower" not in labels
         assert len([n for n in labels if n.startswith("Fan:")]) == 4  # one control, four states
 
@@ -264,18 +336,30 @@ def test_tapo_entities_exist_in_the_published_contract(home, native, generic):
 
 def test_both_bathrooms_use_identical_cards(home):
     data, _ = home
-    main, ensuite = stack(data, "Main Bathroom"), stack(data, "Ensuite")
-    # the history graphs read each bathroom's ORIGINAL sensors (different entity names by design)
-    main, ensuite = (
-        {**sec, "cards": [c for c in sec["cards"] if c.get("type") != "history-graph"]}
-        for sec in (main, ensuite)
-    )
+    cards = page(data, "bathrooms")["cards"]
+    main, ensuite = cards["b0"], cards["b1"]
 
     def shape(card):
-        text = json.dumps(card).replace("main_bathroom", "X").replace("ensuite", "X")
-        return text.replace("Main Bathroom", "N").replace("Ensuite", "N")
+        text = (
+            json.dumps(card)
+            .replace("main_bathroom", "X")
+            .replace(".main_", ".X_")
+            .replace("ensuite", "X")
+        )
+        text = text.replace("Main Bathroom", "N").replace("Ensuite", "N")
+        # the history lanes read each bathroom's ORIGINAL sensors (different entity names by design)
+        return text
 
     assert shape(main) == shape(ensuite)
+    # the same card shows both on Home in compact form
+    assert {k for k in main} >= {
+        "name",
+        "humidity",
+        "temperature",
+        "fan_switch",
+        "towel_switch",
+        "history",
+    }
 
 
 # ------------------------------------------------------------------ safety of actions
@@ -347,8 +431,8 @@ def test_dashboard_never_commands_a_physical_relay_or_the_original_devices(home)
         assert action.get("target", {}).get("entity_id") not in originals
 
 
-def test_hot_water_override_toggle_is_state_driven_and_confirmed(home):
-    data, _ = home
+def test_hot_water_override_toggle_is_state_driven_and_confirmed(native):
+    data, _ = native
     on, off, unknown, unavailable_now = [
         c
         for c in walk(view(data, "hot-water"))
@@ -376,8 +460,8 @@ def test_hot_water_override_toggle_is_state_driven_and_confirmed(home):
     assert unknown["card"]["color"] == "grey"
 
 
-def test_hot_water_view_has_one_override_control_and_one_hold_resume_control(home):
-    data, _ = home
+def test_hot_water_view_has_one_override_control_and_one_hold_resume_control(native):
+    data, _ = native
     hot = view(data, "hot-water")
     pressed = [
         a["target"]["entity_id"] for a in actions(hot) if a.get("perform_action") == "button.press"
@@ -399,27 +483,27 @@ def test_hot_water_view_has_one_override_control_and_one_hold_resume_control(hom
     assert "fault_locked" not in not_states and "disabled" not in not_states
 
 
-def test_settings_navigation_is_compact_and_correct(home):
-    data, _ = home
-    paths = {a["navigation_path"] for a in actions(data) if a.get("action") == "navigate"}
-    assert paths == {
+def test_settings_navigation_is_compact_and_correct(home, native):
+    paths = {
         "/config/integrations/integration/thermann_shadow",
         "/config/integrations/integration/tapo_smart_controller",
     }
-    for item in walk(view(data, "hot-water")):
-        if item.get("icon") == "mdi:cog-outline" and item["type"] == "tile":
-            assert item["name"] == "Thermowatt Settings"
+    assert {
+        a["navigation_path"] for a in actions(native[0]) if a.get("action") == "navigate"
+    } == paths
+    designed = {a["path"] for c in walk(home[0]) for a in c.get("actions", [])}
+    assert designed == paths  # navigation only: each integration's own settings page
 
 
 # ------------------------------------------------------------------ bathroom toggles
 def bathroom_toggles(data, name="Main Bathroom"):
-    branches = [c for c in stack(data, name)["cards"] if c["type"] == "conditional"]
+    branches = [c for c in walk(stack(data, name)) if c.get("type") == "conditional"]
     assert len(branches) == 8  # four states each for the fan and the towel rail
     return branches[:4], branches[4:]
 
 
-def test_toggle_state_reflects_actual_physical_state_not_the_request(home):
-    data, _ = home
+def test_toggle_state_reflects_actual_physical_state_not_the_request(native):
+    data, _ = native
     fan, towel = bathroom_toggles(data)
     for card in fan:
         assert (
@@ -430,8 +514,10 @@ def test_toggle_state_reflects_actual_physical_state_not_the_request(home):
     assert towel[0]["card"]["entity"].endswith("_towel_rail_heating")
 
 
-def test_auto_running_is_distinct_from_an_active_manual_request_and_cancel_is_always_possible(home):
-    data, _ = home
+def test_auto_running_is_distinct_from_an_active_manual_request_and_cancel_is_always_possible(
+    native,
+):
+    data, _ = native
     for toggles in bathroom_toggles(data):
         manual, auto, off, _unknown = toggles
         assert manual["card"]["name"].endswith(": manual")
@@ -447,8 +533,8 @@ def test_auto_running_is_distinct_from_an_active_manual_request_and_cancel_is_al
             assert card["conditions"][0]["state"] == "off"
 
 
-def test_toggles_are_inert_when_the_request_or_actual_state_is_unknown(home):
-    data, _ = home
+def test_toggles_are_inert_when_the_request_or_actual_state_is_unknown(native):
+    data, _ = native
     for toggles in bathroom_toggles(data):
         _manual, auto, off, unknown = toggles
         assert unknown["card"]["tap_action"] == {"action": "more-info"}
@@ -460,26 +546,26 @@ def test_toggles_are_inert_when_the_request_or_actual_state_is_unknown(home):
             assert card["conditions"][0]["state"] == "off"  # only a KNOWN off request switch acts
 
 
-def test_starting_towel_heating_is_confirmed(home):
-    data, _ = home
+def test_starting_towel_heating_is_confirmed(native):
+    data, _ = native
     _, towel = bathroom_toggles(data)
     for card in towel[1:3]:
         assert card["card"]["tap_action"]["confirmation"]["text"]
 
 
 def test_bathroom_history_uses_original_entities_and_relays(home, generic):
-    data, _ = home
-    graphs = [c for c in walk(view(data, "bathrooms")) if c.get("type") == "history-graph"]
-    assert [g["entities"] for g in graphs] == [
-        ["sensor.main_temp_humidity", "sensor.main_temp_temperature"],
+    def lanes(data, key):
+        history = page(data, "bathrooms")["cards"][key]["history"]
+        return [[s["entity"] for s in lane["series"]] for lane in history["lanes"]]
+
+    assert lanes(home[0], "b0") == [
+        ["sensor.main_temp_humidity"],
+        ["sensor.main_temp_temperature"],
         ["switch.main_fan", "switch.main_towel_rail"],
-        ["sensor.ensuite_temp_humidity", "sensor.ensuite_temp_temperature"],
-        ["switch.ensuite_fan", "switch.ensuite_towel_rail"],
     ]
+    assert lanes(home[0], "b1")[2] == ["switch.ensuite_fan", "switch.ensuite_towel_rail"]
     # the generic profile has no original entities, so it falls back to the controller's own sensors
-    gdata, _ = generic
-    gg = [c for c in walk(view(gdata, "bathrooms")) if c.get("type") == "history-graph"]
-    assert gg[0]["entities"][0] == "sensor.tapo_smart_controller_main_bathroom_humidity"
+    assert lanes(generic[0], "b0")[0] == ["sensor.tapo_smart_controller_main_bathroom_humidity"]
 
 
 # ------------------------------------------------------------------ hot water text
@@ -613,45 +699,20 @@ def test_system_status_uses_plain_english_without_hiding_faults():
 
 
 # ------------------------------------------------------------------ doors
-def test_doors_view_shows_plain_status_and_never_implies_locked(home):
-    data, _ = home
-    doors = view(data, "doors")
-    panel = next(c for c in walk(doors) if c.get("type") == PANEL)
-    states = {
-        "sensor.tapo_smart_controller_garage_door_position": "Closed",
-        "sensor.tapo_smart_controller_garage_door_status": {
-            "state": "confirmed_closed",
-            "attributes": {"summary": "Closed — closed-position contact is made"},
-        },
-        "binary_sensor.tapo_smart_controller_front_door_open": "off",
-        "sensor.tapo_smart_controller_front_door_lock_status": {
-            "state": "lock_integration_unavailable",
-            "attributes": {"summary": "Closed — lock status not available through Home Assistant"},
-        },
-    }
-    model = panel_json(panel, states)
-    garage, front = model["stats"]
-    assert (garage["value"], garage["tone"]) == ("Closed", "ok")
-    assert garage["detail"] == "closed-position contact is made"
-    assert (front["value"], front["tone"]) == ("Closed", "ok")
-    assert front["detail"] == "lock status not available through Home Assistant"
-    assert model["badge"]["text"] == "Monitoring only"
-    # the long explanatory paragraph is gone: the pill and the concise status are the whole message
-    assert not model["lines"]
-    text = json.dumps(model)
-    assert "lock_integration_unavailable" not in text and "Locked" not in text
-    # an open or unknown contact is never shown as healthy
-    open_front = panel_json(
-        panel, {**states, "binary_sensor.tapo_smart_controller_front_door_open": "on"}
-    )
-    assert open_front["stats"][1]["value"] == "Open" and open_front["stats"][1]["tone"] == "warn"
-    unknown = panel_json(panel, {})
-    assert [s["value"] for s in unknown["stats"]] == ["Unknown", "Unknown"]
-    assert {s["tone"] for s in unknown["stats"]} == {"idle"}
-    graph = next(c for c in walk(doors) if c.get("type") == "history-graph")
-    assert graph["entities"] == ["binary_sensor.garage_door", "binary_sensor.front_door_door"]
-    log = next(c for c in walk(doors) if c.get("type") == "logbook")
-    assert log["target"]["entity_id"] == graph["entities"]  # recent activity, read only
+def test_doors_card_is_monitoring_only_and_reads_the_contacts(home):
+    card = page(home[0], "lights-doors")["cards"]["doors"]
+    assert card["type"] == "custom:thermowatt-doors-card"
+    assert card["garage_position"] == "sensor.tapo_smart_controller_garage_door_position"
+    assert card["front_open"] == "binary_sensor.tapo_smart_controller_front_door_open"
+    assert card["garage_contact"] == "binary_sensor.garage_door"
+    assert card["front_contact"] == "binary_sensor.front_door_door"
+    assert not list(actions(view(home[0], "lights-doors")))  # read only: no tap action of any kind
+    assert not [a for a in rule_actions(card)]
+    js = (ROOT / "homeowner/www/thermowatt-power-flow-card.js").read_text(encoding="utf-8")
+    doors = js[js.index("class ThermowattDoorsCard") : js.index("class ThermowattWeatherCard")]
+    for forbidden in ("callService", "button.press", "cover.", "lock."):
+        assert forbidden not in doors, forbidden
+    assert "closed does not mean locked" in doors and "does not show the door fully open" in doors
 
 
 # ------------------------------------------------------------------ mappings
@@ -1060,54 +1121,28 @@ def test_template_unique_ids_are_stable_for_an_in_place_upgrade():
     } <= set(owner_package())  # every ID the installed package already created still exists
 
 
-def test_energy_panel_shows_collecting_text_instead_of_unavailable_tiles(home):
-    data, _ = home
-    panel = next(c for c in walk(view(data, "energy")) if c.get("type") == PANEL)
-    collecting = panel_json(panel, {STATUS: "collecting_first_day"}, DAY_NOW)
-    assert collecting["badge"] == {"text": "Collecting daily data", "tone": "info"}
-    assert collecting["stats"] == []  # nothing is shown as an unavailable tile
-    assert "after the next midnight" in collecting["lines"][0]
-    assert [r["label"] for r in collecting["groups"][0]["rows"]] == [
-        "Grid import since the meter started",
-        "Grid export since the meter started",
-        "Household, integrated from power (estimate)",
-    ]
-    unavailable = panel_json(panel, {STATUS: "sources_unavailable"}, DAY_NOW)
-    assert unavailable["badge"]["tone"] == "bad" and "withheld, not zero" in unavailable["lines"][0]
-    inconsistent = panel_json(panel, {STATUS: "inconsistent"}, DAY_NOW)
-    assert "export exceeds generation" in inconsistent["lines"][0]
-    ready = panel_json(
-        panel,
-        {
-            STATUS: "ready",
-            "sensor.home_consumption_today": "14.834",
-            "sensor.home_solar_used_directly_today": "7.39",
-            "sensor.home_self_consumption_today": "80.2",
-        },
-        DAY_NOW,
+def test_energy_page_has_the_distribution_graph_charts_and_honest_parts(home):
+    p = page(home[0], "energy")
+    parts = {
+        c.get("part")
+        for c in p["cards"].values()
+        if c["type"] == "custom:thermowatt-device-energy-card"
+    }
+    assert parts == {"periods", "energybalance", "energydaily", "energycost"}
+    assert all(c["view"] == "energy" for c in p["cards"].values() if "part" in c)
+    assert p["cards"]["flow"]["type"] == "custom:thermowatt-power-flow-card"
+    power = p["cards"]["power"]
+    lane = power["lanes"][0]
+    assert [s["label"] for s in lane["series"]] == ["Solar", "Household", "Grid"]
+    assert (
+        lane["series"][2]["signed"] is True and lane["series"][2]["factor"] == 1
+    )  # import positive in this profile
+    forecast = p["cards"]["forecast"]
+    assert (
+        forecast["window"] == "today"
+        and forecast["lanes"][0]["series"][1]["entity"] == "sensor.p_pv_forecast"
     )
-    assert ready["badge"]["text"] == "Complete day"
-    assert [(s["label"], s["value"]) for s in ready["stats"]] == [
-        ("Household today", "14.83 kWh"),
-        ("Solar used directly", "7.39 kWh"),
-        ("Self-consumption", "80 %"),
-    ]
-    assert ready["groups"] == [] and ready["lines"] == []
-    # missing figures are dashes, never zero
-    blank = panel_json(panel, {STATUS: "ready"}, DAY_NOW)
-    assert {s["value"] for s in blank["stats"]} == {"—"}
-
-
-def test_energy_page_gives_the_whole_house_balance_its_own_column(home):
-    data, _ = home
-    sections = view(data, "energy")["sections"]
-    kinds = [[c.get("type") for c in sec["cards"]] for sec in sections]
-    assert kinds == [
-        ["custom:thermowatt-power-flow-card"],
-        [PANEL, "history-graph"],
-        ["custom:thermowatt-device-energy-card"],
-    ]
-    assert sections[2]["cards"][0]["part"] == "balancemini"
+    assert p["layouts"]["wide"]["top"] == ["periods"]
 
 
 # ------------------------------------------------------------------ the custom card
@@ -1135,20 +1170,15 @@ DEVICE_ENERGY_TYPE = "custom:thermowatt-device-energy-card"
 
 
 def device_card(data):
-    return next(
-        c
-        for c in walk(view(data, "device-energy"))
-        if c.get("type") == "custom:thermowatt-device-energy-page"
-    )
+    """The shared configuration of the Device energy parts (everything but part and view)."""
+    card = page(data, "device-energy")["cards"]["periods"]
+    return {k: v for k, v in card.items() if k not in ("part", "view")}
 
 
-def test_device_energy_is_the_seventh_view(home):
+def test_device_energy_is_the_third_view(home):
     data, _ = home
-    v = data["views"][-1]
-    assert v["path"] == "device-energy" and v["title"] == "Device energy"
-    assert (
-        len(data["views"]) == 8
-    )  # Home, Energy, Hot water, Bathrooms, Lights, Doors, System, Device energy
+    assert [v["path"] for v in data["views"]][:3] == ["home", "energy", "device-energy"]
+    assert len(data["views"]) == 9  # seven visible tabs plus the two hidden legacy paths
 
 
 def test_rates_live_in_one_central_place_and_are_not_hardcoded_elsewhere(home):
@@ -1198,11 +1228,12 @@ def test_no_device_list_or_device_entity_is_hardcoded(home):
         "timezone",
         "house",
     }
+    assert card["type"] == "custom:thermowatt-device-energy-card"
     # capability based discovery (2 Dec 2026): every integration that meters energy is considered,
     # derived helpers, whole-house sources and controllers are skipped inside the card.
     assert card["platforms"] == "auto"
     assert "exclude" not in card and "include_only" not in card
-    text = json.dumps(view(data, "device-energy"))
+    text = json.dumps(page_cards(data, "device-energy"))
     # the only entity IDs are the inverter's verified whole-house sources, taken from the mapping
     for entity in ("solar", "import", "export"):
         text = text.replace(card["house"][entity], "")
@@ -1243,7 +1274,11 @@ def test_native_fallback_explains_that_the_card_is_required(native):
 
 def test_device_energy_card_has_no_services_polling_or_cloud_calls():
     js = (ROOT / "homeowner/www/thermowatt-power-flow-card.js").read_text(encoding="utf-8")
-    block = js[js.index("Device energy: <thermowatt-device-energy-card>") :]
+    block = js[
+        js.index("Device energy: <thermowatt-device-energy-card>") : js.index(
+            "Dashboard refinement layer"
+        )
+    ]
     for forbidden in ("callService", "fetch(", "XMLHttpRequest", "WebSocket(", "setInterval"):
         assert forbidden not in block, forbidden
     requests = set(re.findall(r'type: "(recorder/[a-z_]+)"', block))
@@ -1300,21 +1335,21 @@ def test_duplicate_rate_dates_are_rejected_and_valid_schedules_are_kept_as_given
     assert build._validated_rates(schedule) == schedule
 
 
-def test_device_energy_is_one_full_width_page_card_in_a_panel_view(home):
-    """A sections grid does not always honour a wide section, so the page lays its own parts out."""
-    data, _ = home
-    v = view(data, "device-energy")
+def test_device_energy_is_one_page_container_with_period_parts(home):
+    v = view(home[0], "device-energy")
     assert v["type"] == "panel" and "sections" not in v
-    assert [c["type"] for c in v["cards"]] == ["custom:thermowatt-device-energy-page"]
-    assert "part" not in v["cards"][0] and "grid_options" not in v["cards"][0]
-    js = (ROOT / "homeowner/www/thermowatt-power-flow-card.js").read_text(encoding="utf-8")
-    page = js[js.index("class ThermowattDeviceEnergyPage") :]
-    # The compact device list replaces the separate Today and month-to-date tables, which it duplicates.
-    for part in ("balance", "summary", "week", "list", "history"):
-        assert f'["{part}"' in page  # every part is placed on the page
-    for retired in ("monthly", "daily"):
-        assert f'["{retired}"' not in page
-    assert "@container" in page  # responsive by container query, not by the sections grid
+    assert [c["type"] for c in v["cards"]] == ["custom:thermowatt-page"]
+    parts = {c["part"] for c in page_cards(home[0], "device-energy")}
+    assert parts == {
+        "periods",
+        "devicekpis",
+        "ranking",
+        "reconcile",
+        "devicelist",
+        "week",
+        "history",
+    }
+    assert all(c["view"] == "device" for c in page_cards(home[0], "device-energy"))
 
 
 def test_whole_house_sources_come_from_the_mapping_not_from_code(home):
@@ -1397,7 +1432,7 @@ HW_STATES = {
 
 def test_hot_water_panel_is_large_type_plain_english(home):
     data, _ = home
-    card = view(data, "hot-water")["sections"][0]["cards"][0]
+    card = hot_status(data)
     m = panel_json(card, HW_STATES)
     assert m["title"] == "Hot water" and m["badge"] == {"text": "Automatic", "tone": "info"}
     assert m["hero"] == {
@@ -1427,7 +1462,7 @@ def _hot_water_group_rows(model):
 def test_hot_water_panel_explains_element_boost_and_controller_from_controller_attributes(home):
     data, ent = home
     ids = {name: eid for eid, name in ent.thermowatt_names.items()}
-    card = view(data, "hot-water")["sections"][0]["cards"][0]
+    card = hot_status(data)
     states = {
         **HW_STATES,
         ids["Hot water measured element state"]: "off",
@@ -1465,13 +1500,14 @@ def test_hot_water_panel_explains_element_boost_and_controller_from_controller_a
     assert boost["Surplus before the heater"]["value"] == "2.4 kW"
     ctrl = groups["Controller"]
     assert ctrl["Why the heater is in this state"]["value"] == "Holding the 45 degree baseline."
-    assert ctrl["Commands in 24 h"]["value"] == "3"
-    assert ctrl["Cloud check interval"]["value"] == "1200 s"
+    assert set(ctrl) == {
+        "Why the heater is in this state"
+    }  # polling and command counts live on their own card
 
 
 def test_hot_water_panel_groups_show_dashes_when_the_controller_is_silent(home):
     data, _ = home
-    card = view(data, "hot-water")["sections"][0]["cards"][0]
+    card = hot_status(data)
     groups = _hot_water_group_rows(panel_json(card, {}))
     for rows in groups.values():
         for label, row in rows.items():
@@ -1480,7 +1516,7 @@ def test_hot_water_panel_groups_show_dashes_when_the_controller_is_silent(home):
 
 def test_hot_water_panel_reported_and_desired_targets_and_override_expiry(home):
     data, _ = home
-    card = view(data, "hot-water")["sections"][0]["cards"][0]
+    card = hot_status(data)
     differ = panel_json(
         card, {**HW_STATES, "sensor.thermann_shadow_desired_thermostat_temperature": "45.0"}
     )
@@ -1515,7 +1551,7 @@ def test_hot_water_panel_reported_and_desired_targets_and_override_expiry(home):
 
 def test_hot_water_panel_missing_values_are_dashes_never_a_guess(home):
     data, _ = home
-    card = view(data, "hot-water")["sections"][0]["cards"][0]
+    card = hot_status(data)
     m = panel_json(
         card,
         {
@@ -1536,7 +1572,7 @@ def test_diagnostics_panel_shows_plain_english_not_internal_codes(home):
     card = next(
         c
         for c in walk(view(data, "hot-water"))
-        if c.get("type") == PANEL and "Plan and diagnostics" in c["template"]
+        if c.get("type") == PANEL and "'title': 'Heating plan'" in c["template"]
     )
     states = {
         "sensor.thermann_shadow_current_heating_plan": "Heat to 62 °C before 16:00",
@@ -1552,10 +1588,8 @@ def test_diagnostics_panel_shows_plain_english_not_internal_codes(home):
     }
     rows = {r["label"]: r["value"] for r in panel_json(card, states)["rows"]}
     assert rows["Next action"] == "Wait for off peak" and rows["Next heating start"] == "23:00"
-    assert (
-        rows["Why this decision"] == "Peak: no grid heating"
-        and rows["Cloud requests in 24 h"] == "31"
-    )
+    assert rows["Why this decision"] == "Peak: no grid heating"
+    assert "Cloud requests in 24 h" not in rows  # moved to the Polling and cloud card
     assert "_" not in json.dumps(rows)
     # No frontend decision logic: the sentence comes from the controller's own `why` attribute.
     quiet = panel_json(
@@ -1568,9 +1602,7 @@ def test_diagnostics_panel_shows_plain_english_not_internal_codes(home):
 
 def test_system_panel_uses_plain_english_and_tones_without_hiding_faults(home):
     data, _ = home
-    card = next(
-        c for c in walk(view(data, "system")) if c.get("type") == PANEL and c.get("template")
-    )
+    card = page(data, "system")["cards"]["system"]
     base = {
         "sensor.thermann_shadow_controller_fault": "none",
         "sensor.thermann_shadow_cloud_health": "ok",
@@ -1650,81 +1682,36 @@ def test_system_panel_uses_plain_english_and_tones_without_hiding_faults(home):
     assert acknowledged["Heating control problem"]["tone"] == "ok"
     assert acknowledged["Supervision"]["value"] == "Heater confirmed off"
     assert acknowledged["Supervision"]["tone"] == "ok"
-    assert acknowledged["Last acknowledged fault"]["tone"] == "idle"
-    assert "Command not applied" in acknowledged["Last acknowledged fault"]["value"]
-    assert "26 Nov 09:45" in acknowledged["Last acknowledged fault"]["value"]
-    ack_cards = [
-        c
-        for c in walk(view(data, "system"))
-        if c.get("type") == "conditional" and ACK in json.dumps(c)
-    ]
-    assert len(ack_cards) == 1
-    assert {c["state_not"] for c in ack_cards[0]["conditions"]} == {
-        "none",
-        "unknown",
-        "unavailable",
+    # a previous acknowledged fault is secondary: its own collapsed group, never mixed into the live rows
+    assert acknowledged["Command not applied"]["tone"] == "idle"
+    assert "26 Nov 09:45" in acknowledged["Command not applied"]["value"]
+    groups = {
+        g["title"]: g
+        for g in panel_json(
+            card,
+            {
+                **base,
+                "sensor.thermann_shadow_controller_fault": {
+                    "state": "none",
+                    "attributes": {
+                        "last_acknowledged_fault": "command_not_applied",
+                        "last_acknowledged_at": "2026-11-26T09:45:00+11:00",
+                    },
+                },
+            },
+        )["groups"]
     }
-    assert ack_cards[0]["card"]["tap_action"]["target"]["entity_id"] == ACK
-    assert ack_cards[0]["card"]["tap_action"]["confirmation"]["text"]
+    assert groups["Previous acknowledged fault"]["collapsed"] is True
+    # the acknowledge control exists once, only while a fault is active, and is confirmed
+    ack_controls = [c for c in page(data, "system")["cards"]["ack"]["controls"]]
+    assert len(ack_controls) == 1 and ack_controls[0]["optional"] is True
+    rule = ack_controls[0]["rules"][0]
+    assert {c["state_not"] for c in rule["when"]} == {"none", "unknown", "unavailable"}
+    assert rule["tap"]["entity_id"] == ACK and rule["tap"]["confirm"]
     nothing = rows({})
     assert {nothing[k]["tone"] for k in ("Cloud connection", "Supervision", "Health", "Mode")} == {
         "idle"
     }
-
-
-def test_bathroom_panel_shows_two_large_numbers_and_the_shower_status(home):
-    data, _ = home
-    card = stack(data, "Main Bathroom")["cards"][0]
-    states = {
-        "sensor.tapo_smart_controller_main_bathroom_humidity": "67.3",
-        "sensor.tapo_smart_controller_main_bathroom_temperature": "24.84",
-        "binary_sensor.tapo_smart_controller_main_bathroom_shower_detected": "on",
-    }
-    m = panel_json(card, states)
-    assert m["title"] == "Main Bathroom"
-    assert m["badge"]["text"] == "Shower detected"
-    hum, temp = m["heroes"]
-    assert (hum["value"], hum["unit"]) == ("67", "%") and (temp["value"], temp["unit"]) == (
-        "24.8",
-        "°C",
-    )
-    off = panel_json(
-        card, {**states, "binary_sensor.tapo_smart_controller_main_bathroom_shower_detected": "off"}
-    )
-    assert off["badge"]["text"] == "No shower detected"
-    blank = panel_json(card, {})
-    assert blank["badge"]["text"] == "Shower status unknown"
-    assert [h["value"] for h in blank["heroes"]] == [None, None]  # dashes, never zero
-
-
-def test_bathroom_panel_does_not_repeat_what_the_control_tiles_already_say(home):
-    data, _ = home
-    section = stack(data, "Main Bathroom")
-    card = section["cards"][0]
-    prefix = "tapo_smart_controller_main_bathroom"
-    states = {
-        f"binary_sensor.{prefix}_towel_rail_heating": {
-            "state": "on",
-            "attributes": {"summary": "Heating — 2 h 53 min left (automatic)"},
-        },
-        f"binary_sensor.{prefix}_fan_running": {
-            "state": "off",
-            "attributes": {"summary": "Off — normal"},
-        },
-        f"sensor.{prefix}_towel_rail_remaining_time": "2h 53m",
-        f"sensor.{prefix}_background_humidity": "46",
-        f"sensor.{prefix}_fan_status": {"state": "idle", "attributes": {"reason": "Monitoring."}},
-    }
-    model = panel_json(card, states)
-    labels = [r["label"] for g in model["groups"] for r in g["rows"]]
-    # the fan and towel-rail state and the time left live on the control tiles directly below
-    assert labels == ["Learned background humidity", "Why the fan is in this state"]
-    tiles = [c for c in walk(section) if c.get("type") == "tile"]
-    entities = {t["entity"] for t in tiles} | {
-        n for c in walk(section) for n in [c.get("entity")] if n
-    }
-    assert f"binary_sensor.{prefix}_towel_rail_heating" in entities
-    assert f"binary_sensor.{prefix}_fan_running" in entities
 
 
 def test_settings_panel_only_navigates(home):
@@ -1753,6 +1740,10 @@ def test_display_cards_never_call_services_or_poll():
     ]
     assert set(re.findall(r'callService\(([^,]+), "(\w+)"', lights)) == {
         ('id.startsWith("light.") ? "light" : "homeassistant"', "toggle"),
+        (
+            'domain === "light" ? "light" : "homeassistant"',
+            "turn_off",
+        ),  # "all displayed lights off": displayed AND on only
         ('"light"', "turn_on"),
     }
 
@@ -1768,11 +1759,11 @@ def test_panel_templates_are_valid_for_every_view(home, generic):
                     assert "{{" not in json.dumps(model) and "{%" not in json.dumps(model)
 
 
-def test_lights_page_is_just_the_lights_and_the_optional_schedule_tiles(home):
+def test_lights_and_doors_page_has_lights_schedules_and_doors_only(home):
     """No explanatory panel, no 'not installed' note, no setup links on the everyday page."""
     data, _ = home
-    page = view(data, "lights")
-    text = json.dumps(page)
+    p = page(data, "lights-doors")
+    text = json.dumps(p)
     for removed in (
         "two hours before",
         "optional schedule file",
@@ -1780,15 +1771,71 @@ def test_lights_page_is_just_the_lights_and_the_optional_schedule_tiles(home):
         "Edit automations",
     ):
         assert removed not in text
-    sections = page["sections"]
-    assert len(sections) == 2
-    assert [c["type"] for c in sections[0]["cards"]] == ["custom:thermowatt-lights-card"]
-    # schedule tiles appear only when the owner's opt-in automations exist (conditional on their state)
-    assert all(c["type"] == "conditional" for c in sections[1]["cards"])
+    assert set(p["cards"]) == {"lights", "doors", "schedule"}
+    lights = p["cards"]["lights"]
+    assert (
+        lights["type"] == "custom:thermowatt-lights-card"
+        and lights["diagnostics"]
+        and lights["all_off"]
+    )
+    assert "grid_options" not in lights
+    # schedule controls appear only when the owner's opt-in automations exist, each with its confirmation
+    schedule = p["cards"]["schedule"]
+    assert all(c["optional"] for c in schedule["controls"])
+    assert {t["entity_id"] for t in rule_actions(schedule)} == {
+        "automation.evening_lights_on",
+        "automation.evening_lights_off",
+    }
+    assert all(t["confirm"] for t in rule_actions(schedule))
     # discovery troubleshooting stays available, collapsed, inside the lights card
     js = (ROOT / "homeowner/www/thermowatt-power-flow-card.js").read_text(encoding="utf-8")
     assert '<details class="diag" open>' not in js
     assert "Troubleshooting: why some lights are not shown" in js
+
+
+def test_hot_water_polling_card_shows_age_polls_and_collapses_old_faults(home):
+    data, _ = home
+    card = page(data, "hot-water")["cards"]["diag"]
+    states = {
+        **HW_STATES,
+        "sensor.thermann_shadow_cloud_poll_interval": "1020",
+        "sensor.thermann_shadow_cloud_requests_in_last_24_hours": "81",
+        "sensor.thermann_shadow_commands_in_last_24_hours": "4",
+        "sensor.thermann_shadow_last_command_result": "confirmed",
+        "sensor.thermann_shadow_cloud_health": "ok",
+        "sensor.thermann_shadow_controller_fault": {
+            "state": "none",
+            "attributes": {
+                "last_acknowledged_fault": "command_not_applied",
+                "last_acknowledged_at": "2026-11-26T23:04:00+11:00",
+            },
+        },
+    }
+    m = panel_json(card, states)
+    rows = {r["label"]: r for r in m["rows"]}
+    assert (
+        rows["Heater status age"]["value"] == "7 min" and rows["Heater status age"]["tone"] == "ok"
+    )
+    assert rows["Poll interval"]["value"] == "17 min"
+    assert (
+        rows["Cloud requests in 24 h"]["value"] == "81" and rows["Commands in 24 h"]["value"] == "4"
+    )
+    assert rows["Last command"]["value"] == "Confirmed"
+    assert rows["Heating control problem"]["tone"] == "ok"
+    # a previous acknowledged fault is secondary (collapsed); an ACTIVE fault is a visible row, never collapsed
+    assert [g["title"] for g in m["groups"]] == ["Previous acknowledged fault"] and m["groups"][0][
+        "collapsed"
+    ] is True
+    active = panel_json(
+        card, {**states, "sensor.thermann_shadow_controller_fault": "command_not_applied"}
+    )
+    assert {r["label"]: r for r in active["rows"]}["Heating control problem"][
+        "tone"
+    ] == "bad" and active["groups"] == []
+    stale = panel_json(card, {**states, "sensor.thermann_shadow_status_age": "58"})
+    assert {r["label"]: r for r in stale["rows"]}["Heater status age"]["tone"] == "warn"
+    blank = {r["label"]: r["value"] for r in panel_json(card, {})["rows"]}
+    assert blank["Heater status age"] is None and blank["Last successful poll"] is None
 
 
 def test_doors_page_keeps_monitoring_only_without_a_paragraph_or_lock_claims(home):
@@ -2058,3 +2105,56 @@ def test_panel_cards_never_emit_bogus_numeric_model_and_native_fallback_uses_val
     native_text = json.dumps(native[0])
     assert "sensor.thermann_shadow_why_thermowatt_made_this_decision" not in native_text
     assert "sensor.thermann_shadow_decision_code" in native_text
+
+
+def _native_taps(data):
+    out = set()
+    for item in walk(data):
+        for key in ("tap_action", "icon_tap_action"):
+            a = item.get(key)
+            if a and a.get("action") == "perform-action":
+                out.add(
+                    (
+                        a["perform_action"],
+                        a["target"]["entity_id"],
+                        (a.get("confirmation") or {}).get("text"),
+                    )
+                )
+    return out
+
+
+def test_custom_controls_are_rule_for_rule_the_native_tiles(home, native):
+    """Everything the custom controls can call (service, target, confirmation) is exactly what the native tiles could."""
+    custom = {
+        (f"{t['domain']}.{t['service']}", t["entity_id"], t.get("confirm"))
+        for v in ("hot-water", "system", "lights-doors")
+        for t in rule_actions(view(home[0], v))
+    }
+    native_hw = {t for t in _native_taps(view(native[0], "hot-water")) if "settings" not in t[0]}
+    native_system = _native_taps(view(native[0], "system"))
+    assert native_hw <= custom and native_system <= custom
+    # the only extra custom actions are the optional evening-light schedules (with their confirmation)
+    extra = custom - native_hw - native_system
+    assert {t[1] for t in extra} == {
+        "automation.evening_lights_on",
+        "automation.evening_lights_off",
+    }
+    assert all(t[2] for t in extra)
+    # a heating-related press is always confirmed, and nothing outside the whitelist is reachable
+    for service, target, confirm in custom:
+        if service == "button.press":
+            assert target in {START, CANCEL, HOLD, RESUME, ACK} and confirm
+        elif service in ("switch.turn_on", "switch.turn_off"):
+            assert target in (AUTOMATIC, BOOST_ENABLED) and confirm
+        else:
+            assert service == "automation.toggle"
+    # the Home override is the same pair of confirmed presses
+    home_card = view(home[0], "home")["cards"][0]
+    assert {(f"{t['domain']}.{t['service']}", t["entity_id"]) for t in rule_actions(home_card)} == {
+        ("button.press", START),
+        ("button.press", CANCEL),
+    }
+    # every rule keeps the native tile's own conditions (an inert tile has no action)
+    for rules_holder in walk(page(home[0], "hot-water")):
+        for rule in rules_holder.get("rules", []):
+            assert rule["when"] and rule["label"]

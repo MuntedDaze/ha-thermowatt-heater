@@ -251,3 +251,26 @@ card, while the Thermowatt controller's own tariff settings (`custom_components/
 heater economics) are off-peak $0.1702 and peak $0.361878. The two sets of prices disagree and I cannot verify either
 against your Aurora account. They are left as they are, and the costs stay labelled as assumptions until you confirm
 the correct rates and the date they started (then add an entry with that `effective_from`).
+
+
+## Periods, coverage and the subset balance (December 2026)
+
+Both the Energy and the Device energy pages have a shared period selector. Every boundary is a **local midnight**
+(Australia/Hobart, so a day is 23 or 25 hours on a daylight-saving change), and statistics are hourly, so energy is
+only ever summed over whole hours.
+
+* **The balance is strict first.** If every source recorded every completed hour, the figures are exactly those of
+  the earlier release.
+* **A period with missing hours is no longer withheld outright.** The balance then covers only the completed hours
+  that **solar generation, grid import and grid export all recorded**, and the hour after each gap is also left out:
+  Home Assistant puts the energy a cumulative counter gained across a gap into the first hour after it, so that hour
+  cannot be attributed. Totals and percentages describe exactly those hours; the card says "Covers N of M completed
+  hours", lists the missing hours and which source lacked them, and never estimates, zero-fills or interpolates.
+* **Measured devices** are summed over the same hours. A device that is missing from any of them makes measured
+  energy a lower bound (≥) and unmeasured use an upper bound (≤).
+* **Inconsistency is flagged, not clamped.** Export above generation withholds the balance; measured devices above
+  household use beyond the measurement error withholds the unmeasured figure with the reason.
+* **The hour in progress is provisional** and kept out of the diagram; it is shown on its own line.
+* **Costs** are variable energy only. Import cost uses the peak/off-peak rates (≈ marks an assumed start date).
+  Export credit appears **only** when a feed-in rate is configured (`device_energy.export_rates` in the mapping, same
+  shape as `rates`); otherwise it says so. Net = import cost minus export credit, only when both exist. None of it is a bill.
