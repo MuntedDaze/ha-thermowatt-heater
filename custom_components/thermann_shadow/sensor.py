@@ -11,7 +11,10 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from .naming import RETIRED_SENSORS as RETIRED  # noqa: F401 (re-exported)
 from .naming import device_info_fields, entity_id
 from .config import DOMAIN
-from .presentation import HELP, STATE_LABELS, Heartbeat
+from .presentation import HELP, STATE_LABELS, Heartbeat, explain
+
+# Sensors that publish a raw reason code. Each also carries a plain-language ``why`` attribute.
+REASON_KEYS = frozenset({"decision", "controller_reason", "boost_reason"})
 
 SENSORS = {
     "plan_summary": ("Current heating plan", None),
@@ -184,7 +187,22 @@ class ShadowSensor(SensorEntity):
     def extra_state_attributes(self):
         if self.key == "controller":
             return self.runtime.details
-        return {"explanation": HELP[self.key][1]} if self.key in HELP else None
+        attributes = {"explanation": HELP[self.key][1]} if self.key in HELP else None
+        if self.key in REASON_KEYS:
+            attributes = {**(attributes or {}), "why": self._why()}
+        return attributes
+
+    def _why(self) -> str:
+        """The controller's own plain-language reason for the code this sensor shows."""
+        try:
+            s = self.runtime.executor.policy.s
+            qualify, doubtful = (
+                s.qualify.total_seconds() / 60,
+                s.qualify_doubtful.total_seconds() / 60,
+            )
+            return explain(self.native_value, s.peak_start_kw, qualify, doubtful)
+        except AttributeError:
+            return explain(self.native_value)
 
 
 class ControllerSensor(ShadowSensor):
