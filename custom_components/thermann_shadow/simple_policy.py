@@ -81,6 +81,9 @@ class PolicySettings:
     forecast_doubt: str = "veto"
     qualify_doubtful: timedelta = 3 * QUALIFY
     withdraw: timedelta = WITHDRAW
+    # Experimental (D-08 study): how long sustained import is tolerated before a NON-PEAK weekday boost
+    # is withdrawn. None = ``withdraw`` (established). Peak solar-only heating always uses ``withdraw``.
+    boost_withdraw: timedelta | None = None
     command_spacing: timedelta = SPACING
     # One decision tick (1 min) plus the bridge's pre-command refresh, POST and
     # the measured cloud readback (about 2-63 s, T3c).
@@ -105,6 +108,7 @@ class PolicySettings:
             or self.solar_floor_kw <= 0
             or self.qualify_doubtful < self.qualify
             or self.forecast_doubt not in ("veto", "persist")
+            or (self.boost_withdraw is not None and self.boost_withdraw < self.withdraw)
         ):
             raise ValueError("policy_solar_thresholds_invalid")
         if not timedelta(minutes=1) <= self.peak_lead <= self.command_spacing:
@@ -359,7 +363,12 @@ class SimplePolicy:
         self.samples.append(
             (at, max(0.0, grid_kw), available, measured >= self.s.element_kw * 2 / 3)
         )
-        cutoff = at - 2 * max(self.s.qualify, self.s.withdraw, self.s.qualify_doubtful)
+        cutoff = at - 2 * max(
+            self.s.qualify,
+            self.s.withdraw,
+            self.s.qualify_doubtful,
+            self.s.boost_withdraw or self.s.withdraw,
+        )
         while self.samples and self.samples[0][0] < cutoff:
             self.samples.popleft()
         while self.unmeasured and self.unmeasured[0][1] < cutoff:
@@ -420,9 +429,9 @@ class SimplePolicy:
             return None
         return median(smp[2] for smp in recent)
 
-    def importing_continuously(self, now: datetime) -> bool:
+    def importing_continuously(self, now: datetime, window: timedelta | None = None) -> bool:
         """Acceptable readings reset withdrawal; stale/gapped evidence cannot vote."""
-        recent = self._coverage(self.samples, now, self.s.withdraw)
+        recent = self._coverage(self.samples, now, window or self.s.withdraw)
         return (
             bool(recent)
             and (self.import_reset_at is None or recent[0][0] > self.import_reset_at)
@@ -927,7 +936,7 @@ class SimplePolicy:
                     not s.boost_enabled
                     or not self.optional_measurement_valid(snap)
                     or measured is None
-                    or self.importing_continuously(now)
+                    or self.importing_continuously(now, s.boost_withdraw)
                 )
                 if not withdrawn:
                     return boost, "weekday_solar_boost_continues", 5, plan

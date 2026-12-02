@@ -205,3 +205,34 @@ def test_withdrawal_after_sustained_import_is_unchanged():
         )
     )
     assert d.state != STORE, "sustained import must still end the solar boost"
+
+
+def test_boost_withdraw_is_unchanged_by_default_and_opt_in_tolerates_longer_imports():
+    """Experimental study field: only a NON-PEAK boost tolerates the longer window."""
+    now = local(13, 0)
+    longer = replace(D, boost_withdraw=20 * MIN)
+    assert D.boost_withdraw is None  # established behaviour: the 10 minute withdrawal
+
+    def decide(settings, import_minutes):
+        p = sp.SimplePolicy(settings, TARIFFS)
+        for i in range(import_minutes + 1):
+            p.add_meter(now - (import_minutes - i) * MIN, 1.5, heater_kw=3.068)
+        return p.decide(
+            snap(
+                now,
+                STORE,
+                reading=64.0,
+                measured_element_kw=3.068,
+                forecast=fc(now, 6, 5),
+                optional_session_active=True,
+            )
+        )
+
+    assert decide(D, 12).state != STORE, "10 minute window: 12 minutes of import withdraws"
+    assert decide(longer, 12).state == STORE, "20 minute window: still within tolerance"
+    assert decide(longer, 21).state != STORE, "sustained import beyond the window withdraws"
+
+
+def test_boost_withdraw_cannot_be_shorter_than_the_withdrawal_window():
+    with pytest.raises(ValueError):
+        replace(D, boost_withdraw=D.withdraw - MIN)
