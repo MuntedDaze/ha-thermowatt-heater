@@ -1584,11 +1584,18 @@ views:
         ] %}\n{% if not has_fault and ack_fault and ack_fault not in ['none', 'None', '', 'unknown',\
         \ 'unavailable'] %}\n  {% set ack_time = dayhm(ack_at) %}\n  {% set tw_rows = tw_rows + [{'label':\
         \ 'Last acknowledged fault', 'value': nice(ack_fault) ~ ((' (' ~ ack_time ~ ')') if ack_time\
-        \ else ''), 'tone': 'idle'}] %}\n{% endif %}\n{{ {\n  'title': 'System status',\n  'icon':\
-        \ 'mdi:stethoscope',\n  'groups': [\n    {'title': 'Thermowatt', 'rows': tw_rows},\n    {'title':\
-        \ 'Tapo Smart Controller', 'rows': [\n      {'label': 'Health', 'value': ('Problem reported'\
-        \ if is_state('binary_sensor.tapo_smart_controller_controller_health_problem', 'on') else\
-        \ ('No problems detected' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
+        \ else ''), 'tone': 'idle'}] %}\n{% endif %}\n{% set attention = [] %}\n{% set health_groups\
+        \ = [] %}\n{% if has_fault %}{% set attention = attention + ['Heating control problem'] %}{%\
+        \ endif %}\n{% if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
+        \ 'on') %}{% set attention = attention + ['Tapo controller problem'] %}{% endif %}\n{% if\
+        \ c in ['auth_locked', 'unavailable'] %}{% set attention = attention + ['Hot water cloud\
+        \ connection'] %}{% endif %}\n{% set attention_groups = [{'title': 'Needs attention', 'rows':\
+        \ [{'label': 'Right now', 'value': 'Nothing needs attention' if not attention else (attention\
+        \ | join('; ')), 'tone': 'ok' if not attention else 'bad'}]}] %}\n{{ {\n  'title': 'System\
+        \ status',\n  'icon': 'mdi:stethoscope',\n  'groups': attention_groups + [\n    {'title':\
+        \ 'Thermowatt', 'rows': tw_rows},\n    {'title': 'Tapo Smart Controller', 'rows': [\n   \
+        \   {'label': 'Health', 'value': ('Problem reported' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
+        \ 'on') else ('No problems detected' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
         \ 'off') else 'Unknown')) ~ ((' (' ~ w ~ ' active warnings)') if w not in bad else ''),\n\
         \       'tone': 'bad' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
         \ 'on') else ('ok' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
@@ -1598,7 +1605,7 @@ views:
         \ else 'Unknown'),\n       'tone': 'warn' if is_state('binary_sensor.tapo_smart_controller_simulation_mode_active',\
         \ 'on') else ('ok' if is_state('binary_sensor.tapo_smart_controller_simulation_mode_active',\
         \ 'off') else 'idle')},\n      {'label': 'Tariff read by the controller', 'value': tariff.get(t,\
-        \ nice(t)) if t not in bad else 'Unknown'}\n    ]}\n  ]\n} | tojson }}\n"
+        \ nice(t)) if t not in bad else 'Unknown'}\n    ]}\n  ] + health_groups\n} | tojson }}\n"
       model: 12
     - type: conditional
       conditions:

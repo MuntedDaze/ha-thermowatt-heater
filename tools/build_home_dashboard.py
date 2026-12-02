@@ -1134,10 +1134,11 @@ SYSTEM_PANEL_TEMPLATE = (
   {% set ack_time = dayhm(ack_at) %}
   {% set tw_rows = tw_rows + [{'label': 'Last acknowledged fault', 'value': nice(ack_fault) ~ ((' (' ~ ack_time ~ ')') if ack_time else ''), 'tone': 'idle'}] %}
 {% endif %}
+@@EXTRA@@
 {{ {
   'title': 'System status',
   'icon': 'mdi:stethoscope',
-  'groups': [
+  'groups': attention_groups + [
     {'title': 'Thermowatt', 'rows': tw_rows},
     {'title': 'Tapo Smart Controller', 'rows': [
       {'label': 'Health', 'value': ('Problem reported' if is_state('@@HEALTH@@', 'on') else ('No problems detected' if is_state('@@HEALTH@@', 'off') else 'Unknown')) ~ ((' (' ~ w ~ ' active warnings)') if w not in bad else ''),
@@ -1146,10 +1147,116 @@ SYSTEM_PANEL_TEMPLATE = (
        'tone': 'warn' if is_state('@@SIM@@', 'on') else ('ok' if is_state('@@SIM@@', 'off') else 'idle')},
       {'label': 'Tariff read by the controller', 'value': tariff.get(t, nice(t)) if t not in bad else 'Unknown'}
     ]}
-  ]
+  ] + health_groups
 } | tojson }}
 """
 )
+
+
+SYSTEM_HEALTH_ENERGY = """\
+{% set src = states('@@SRC@@') %}
+{% set src_reason = state_attr('@@SRC@@', 'reason') %}
+{% set inv_ok = state_attr('@@SRC@@', 'inverter_valid') %}
+{% set hk_ok = state_attr('@@SRC@@', 'hk1000_valid') %}
+{% set night = is_state('sun.sun', 'below_horizon') %}
+{% set age = states('@@AGE@@') | float(none) %}
+{% set health_groups = health_groups + [{'title': 'Energy measurement', 'rows': [
+  {'label': 'Whole-house measurement',
+   'value': 'GoodWe inverter (preferred source)' if src == 'inverter' else ('HK1000 in use: a healthy fallback, measurements are valid' if src == 'hk1000' else ('No valid measurement: both sources are unavailable' if src == 'no_data' else 'Unknown')),
+   'tone': 'ok' if src == 'inverter' else ('info' if src == 'hk1000' else ('bad' if src == 'no_data' else 'idle'))},
+  {'label': 'GoodWe inverter',
+   'value': 'Reporting' if inv_ok == true else ('Standby overnight (expected)' if night else ('Recovering: waiting for three good reports' if src_reason == 'primary_recovering' else 'Not reporting valid data')),
+   'tone': 'ok' if inv_ok == true else ('idle' if night else 'warn')},
+  {'label': 'HK1000 meter',
+   'value': 'Reporting' if hk_ok == true else 'Not reporting valid data',
+   'tone': 'ok' if hk_ok == true else 'warn'},
+  {'label': 'Measurement age',
+   'value': ((age | round(0) | int) ~ ' s') if age is not none else 'Unknown',
+   'tone': 'ok' if (age is not none and age <= 120) else ('warn' if age is not none else 'idle')}
+]}] %}
+{% if src == 'no_data' %}{% set attention = attention + ['No whole-house energy measurement'] %}{% endif %}
+"""
+
+SYSTEM_HEALTH_SHELLY_ROW = """\
+{% set sx = states['@@E@@'] %}
+{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported)) if sx is not none else none) %}
+{% set sgone = sx is none or sx.state in bad %}
+{% set shelly_rows = shelly_rows + [{'label': '@@NAME@@',
+   'value': 'Unavailable' if sgone else ('Reporting' if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int) ~ ' min'),
+   'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}
+{% if sgone %}{% set attention = attention + ['@@NAME@@ unavailable'] %}{% endif %}
+"""
+
+SYSTEM_HEALTH_EMHASS = """\
+{% set fgen = as_timestamp(states('@@GEN@@'), none) %}
+{% set fmin = ((as_timestamp(now()) - fgen) / 60) if fgen is not none else none %}
+{% set emhass_rows = [
+  {'label': 'Forecast last updated',
+   'value': ((fmin | round(0) | int) ~ ' min ago') if fmin is not none else 'Unknown',
+   'tone': 'ok' if (fmin is not none and fmin <= 45) else ('warn' if fmin is not none else 'idle')}
+] %}
+@@PV@@
+{% set health_groups = health_groups + [{'title': 'Solar forecast (EMHASS)', 'rows': emhass_rows}] %}
+"""
+
+
+def system_health_extra(ent):
+    """Jinja for the System page's health groups. A group appears only when the mapping names its inputs."""
+    cfg = ent.mapping.get("system_health") or {}
+
+    def use(entity):
+        ent.used[entity] = "home_mapping"
+        return entity
+
+    parts = [
+        "{% set attention = [] %}",
+        "{% set health_groups = [] %}",
+        "{% if has_fault %}{% set attention = attention + ['Heating control problem'] %}{% endif %}",
+        "{% if is_state('@@HEALTH@@', 'on') %}{% set attention = attention + ['Tapo controller problem'] %}{% endif %}",
+        "{% if c in ['auth_locked', 'unavailable'] %}{% set attention = attention + ['Hot water cloud connection'] %}{% endif %}",
+    ]
+    source = cfg.get("energy_source")
+    if source:
+        ent.used["sun.sun"] = "home_mapping"
+        age = cfg.get("energy_data_age")
+        text = SYSTEM_HEALTH_ENERGY.replace("@@SRC@@", use(source))
+        text = text.replace("@@AGE@@", use(age) if age else "sensor.unavailable_placeholder")
+        parts.append(text)
+    circuits = [
+        c for c in (cfg.get("shelly_circuits") or []) if isinstance(c, dict) and c.get("entity")
+    ]
+    if circuits:
+        parts.append("{% set shelly_rows = [] %}")
+        for circuit in circuits:
+            parts.append(
+                SYSTEM_HEALTH_SHELLY_ROW.replace("@@E@@", use(circuit["entity"])).replace(
+                    "@@NAME@@", str(circuit.get("name") or circuit["entity"]).replace("'", "")
+                )
+            )
+        parts.append(
+            "{% set health_groups = health_groups + [{'title': 'Dedicated circuit meters (Shelly)', 'rows': shelly_rows}] %}"
+        )
+    generated = cfg.get("emhass_generated")
+    if generated:
+        pv = cfg.get("pv_forecast")
+        pv_row = (
+            "{% set emhass_rows = emhass_rows + [{'label': 'Solar forecast', 'value': 'Available' if is_number(states('"
+            + use(pv)
+            + "')) else 'Unavailable (hot water still runs without it)', 'tone': 'ok' if is_number(states('"
+            + pv
+            + "')) else 'warn'}] %}"
+            if pv
+            else ""
+        )
+        parts.append(
+            SYSTEM_HEALTH_EMHASS.replace("@@GEN@@", use(generated)).replace("@@PV@@", pv_row)
+        )
+    parts.append(
+        "{% set attention_groups = [{'title': 'Needs attention', 'rows': [{'label': 'Right now', "
+        "'value': 'Nothing needs attention' if not attention else (attention | join('; ')), "
+        "'tone': 'ok' if not attention else 'bad'}]}] %}"
+    )
+    return "\n".join(parts)
 
 
 def system_panel(ent, columns=12):
@@ -1162,6 +1269,9 @@ def system_panel(ent, columns=12):
         .replace("@@WARN@@", ent.tapo("sensor", "Active Health Warnings"))
         .replace("@@HEALTH@@", ent.tapo("binary_sensor", "Controller Health Problem"))
         .replace("@@SIM@@", ent.tapo("binary_sensor", "Simulation Mode Active"))
+    )
+    template = template.replace("@@EXTRA@@", system_health_extra(ent)).replace(
+        "@@HEALTH@@", ent.tapo("binary_sensor", "Controller Health Problem")
     )
     return panel_card(template, columns)
 

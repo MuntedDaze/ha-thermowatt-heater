@@ -45,6 +45,19 @@ def _as_datetime(value, default=_MISSING):
         return default
 
 
+def _as_timestamp(value, default=_MISSING):
+    """HA's ``as_timestamp``: an unparseable value raises unless a default is given (then it is returned)."""
+    try:
+        moment = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return moment.timestamp()
+    except (TypeError, ValueError):
+        if default is _MISSING:
+            raise ValueError(f"as_timestamp got invalid input {value!r}") from None
+        return default
+
+
 class States:
     """``states('x')`` and ``states['x']`` over a dict of entity -> value.
 
@@ -92,6 +105,7 @@ def render(template: str, states: dict | None = None, now: datetime | None = Non
         state_attr=lookup.attribute,
         is_number=is_number,
         as_datetime=_as_datetime,
+        as_timestamp=_as_timestamp,
         as_local=lambda value: value,
         is_state=lambda entity, expected: lookup(entity) == expected,
         now=lambda: now,

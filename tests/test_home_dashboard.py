@@ -1680,3 +1680,190 @@ def test_doors_page_keeps_monitoring_only_without_a_paragraph_or_lock_claims(hom
     assert "Monitoring only: no garage" not in text and "physical Tapo button" not in text
     assert "Locked" not in text and "mdi:lock" not in text
     assert "lock" not in json.dumps([a for a in actions(data) if "door" in json.dumps(a).lower()])
+
+
+# ------------------------------------------------------------------ System health groups (2 Dec 2026)
+def system_model(home, **overrides):
+    data, ent = home
+    panel = next(
+        c for c in walk(view(data, "system")) if c.get("type") == "custom:thermowatt-panel-card"
+    )
+    states = {
+        ent.thermowatt("sensor", "Controller fault"): {"state": "none", "attributes": {}},
+        ent.thermowatt("sensor", "Cloud health"): "ok",
+        ent.thermowatt("sensor", "Automatic control state"): "normal_storage_62",
+        ent.tapo("sensor", "Electricity Tariff Status"): "off_peak",
+        ent.tapo("sensor", "Active Health Warnings"): "0",
+        ent.tapo("binary_sensor", "Controller Health Problem"): "off",
+        ent.tapo("binary_sensor", "Simulation Mode Active"): "off",
+        "sensor.home_energy_source": {
+            "state": "inverter",
+            "attributes": {"reason": "primary_valid", "inverter_valid": True, "hk1000_valid": True},
+        },
+        "sensor.home_energy_data_age": "12",
+        "sun.sun": "above_horizon",
+        "sensor.hot_water_meter_power": {"state": "0", "age": 8},
+        "sensor.aircon_meter_power": {"state": "6", "age": 8},
+        "sensor.oven_meter_power": {"state": "0", "age": 8},
+        "input_datetime.emhass_forecast_generated": (NOW - timedelta(minutes=12)).isoformat(),
+        "sensor.p_pv_forecast": "4200",
+    }
+    for key, value in overrides.items():
+        if value is None:
+            states.pop(key, None)
+        else:
+            states[key] = value
+    return panel_json(panel, states)
+
+
+def rows(model, title):
+    return {r["label"]: r for g in model["groups"] if g["title"] == title for r in g["rows"]}
+
+
+def test_system_page_shows_energy_shelly_and_forecast_health_and_a_single_attention_line(home):
+    model = system_model(home)
+    titles = [g["title"] for g in model["groups"]]
+    assert titles[0] == "Needs attention"
+    assert {
+        "Energy measurement",
+        "Dedicated circuit meters (Shelly)",
+        "Solar forecast (EMHASS)",
+        "Thermowatt",
+        "Tapo Smart Controller",
+    } <= set(titles)
+    assert rows(model, "Needs attention")["Right now"]["value"] == "Nothing needs attention"
+    assert rows(model, "Energy measurement")["Whole-house measurement"]["tone"] == "ok"
+    assert (
+        rows(model, "Dedicated circuit meters (Shelly)")["Hot water meter"]["value"] == "Reporting"
+    )
+    assert rows(model, "Solar forecast (EMHASS)")["Solar forecast"]["value"] == "Available"
+
+
+def test_a_healthy_fallback_is_not_a_failure_but_no_data_is(home):
+    fallback = system_model(
+        home,
+        **{
+            "sensor.home_energy_source": {
+                "state": "hk1000",
+                "attributes": {
+                    "reason": "primary_invalid",
+                    "inverter_valid": False,
+                    "hk1000_valid": True,
+                },
+            }
+        },
+    )
+    energy = rows(fallback, "Energy measurement")
+    assert (
+        energy["Whole-house measurement"]["tone"] == "info"
+        and "healthy fallback" in energy["Whole-house measurement"]["value"]
+    )
+    assert rows(fallback, "Needs attention")["Right now"]["value"] == "Nothing needs attention"
+    failure = system_model(
+        home,
+        **{
+            "sensor.home_energy_source": {
+                "state": "no_data",
+                "attributes": {
+                    "reason": "both_invalid",
+                    "inverter_valid": False,
+                    "hk1000_valid": False,
+                },
+            }
+        },
+    )
+    assert rows(failure, "Energy measurement")["Whole-house measurement"]["tone"] == "bad"
+    assert (
+        "No whole-house energy measurement"
+        in rows(failure, "Needs attention")["Right now"]["value"]
+    )
+
+
+def test_inverter_standby_overnight_is_expected_not_a_warning(home):
+    overnight = system_model(
+        home,
+        **{
+            "sun.sun": "below_horizon",
+            "sensor.home_energy_source": {
+                "state": "hk1000",
+                "attributes": {
+                    "reason": "primary_invalid",
+                    "inverter_valid": False,
+                    "hk1000_valid": True,
+                },
+            },
+        },
+    )
+    inverter = rows(overnight, "Energy measurement")["GoodWe inverter"]
+    assert inverter["tone"] == "idle" and "expected" in inverter["value"]
+    daytime = system_model(
+        home,
+        **{
+            "sensor.home_energy_source": {
+                "state": "hk1000",
+                "attributes": {
+                    "reason": "primary_invalid",
+                    "inverter_valid": False,
+                    "hk1000_valid": True,
+                },
+            }
+        },
+    )
+    assert rows(daytime, "Energy measurement")["GoodWe inverter"]["tone"] == "warn"
+
+
+def test_an_unavailable_shelly_circuit_is_flagged_and_a_quiet_steady_one_is_only_a_warning(home):
+    gone = system_model(home, **{"sensor.hot_water_meter_power": {"state": "unavailable"}})
+    assert rows(gone, "Dedicated circuit meters (Shelly)")["Hot water meter"]["tone"] == "bad"
+    assert "Hot water meter unavailable" in rows(gone, "Needs attention")["Right now"]["value"]
+    quiet = system_model(home, **{"sensor.aircon_meter_power": {"state": "6", "age": 900}})
+    row = rows(quiet, "Dedicated circuit meters (Shelly)")["Aircon meter"]
+    assert row["tone"] == "warn" and "No report for 15 min" in row["value"]
+    assert rows(quiet, "Needs attention")["Right now"]["value"] == "Nothing needs attention"
+
+
+def test_forecast_health_never_blocks_and_says_so(home):
+    stale = system_model(
+        home,
+        **{
+            "input_datetime.emhass_forecast_generated": (NOW - timedelta(minutes=90)).isoformat(),
+            "sensor.p_pv_forecast": "unavailable",
+        },
+    )
+    forecast = rows(stale, "Solar forecast (EMHASS)")
+    assert forecast["Forecast last updated"]["tone"] == "warn"
+    assert (
+        forecast["Solar forecast"]["tone"] == "warn"
+        and "hot water still runs" in forecast["Solar forecast"]["value"]
+    )
+    assert rows(stale, "Needs attention")["Right now"]["value"] == "Nothing needs attention"
+
+
+def test_controller_and_tapo_problems_are_listed_as_needing_attention(home):
+    data, ent = home
+    model = system_model(
+        home,
+        **{
+            ent.thermowatt("sensor", "Controller fault"): {
+                "state": "command_not_applied",
+                "attributes": {},
+            },
+            ent.tapo("binary_sensor", "Controller Health Problem"): "on",
+        },
+    )
+    text = rows(model, "Needs attention")["Right now"]["value"]
+    assert "Heating control problem" in text and "Tapo controller problem" in text
+
+
+def test_the_generic_profile_without_health_inputs_still_renders(generic):
+    data, ent = generic
+    panel = next(
+        c for c in walk(view(data, "system")) if c.get("type") == "custom:thermowatt-panel-card"
+    )
+    states = {ent.thermowatt("sensor", "Cloud health"): "ok"}
+    model = panel_json(panel, states)
+    assert [g["title"] for g in model["groups"]] == [
+        "Needs attention",
+        "Thermowatt",
+        "Tapo Smart Controller",
+    ]

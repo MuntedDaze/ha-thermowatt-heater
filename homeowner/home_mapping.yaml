@@ -75,3 +75,15 @@ device_energy:
   # once the start date of the current prices is known, put it here to make history after that date verified.
   rates:
     - {effective_from: null, offpeak: 0.1419, peak: 0.1907}
+
+# System page health groups. Each input is optional: a group is shown only when its entities are named here.
+# `energy_source` is the shared selector sensor (state inverter | hk1000 | no_data, with validity attributes).
+system_health:
+  energy_source: sensor.home_energy_source
+  energy_data_age: sensor.home_energy_data_age
+  shelly_circuits:                  # power entity of each dedicated circuit meter
+    - {name: Hot water meter, entity: sensor.hot_water_meter_power}
+    - {name: Aircon meter, entity: sensor.aircon_meter_power}
+    - {name: Oven meter, entity: sensor.oven_meter_power}
+  emhass_generated: input_datetime.emhass_forecast_generated
+  pv_forecast: sensor.p_pv_forecast
