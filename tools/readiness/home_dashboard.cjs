@@ -571,7 +571,7 @@ async function main() {
         await expect(page.getByText("Learned background humidity").first()).toBeVisible();
         await expect(page.getByText("Why the fan is in this state").first()).toBeVisible();
         await expect(page.getByText("Humidity is normal; the fan is not needed.").first()).toBeVisible();
-        await expect(page.getByText("Drying time left").first()).toBeVisible();
+        await expect(page.getByText("Towel rail", { exact: true }).first()).toBeVisible(); // the row already carries the time left
         await expect(page.getByText("Run fan length (5-120 min)", { exact: false }).first()).toBeVisible();
         await expect(page.getByText("Towel drying per shower (1-12 h)", { exact: false }).first()).toBeVisible();
         await expect(page.getByText("Tapo Controller Settings").first()).toBeVisible();

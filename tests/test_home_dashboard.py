@@ -1680,6 +1680,32 @@ def test_bathroom_panel_shows_two_large_numbers_and_the_shower_status(home):
     assert [h["value"] for h in blank["heroes"]] == [None, None]  # dashes, never zero
 
 
+def _bathroom_rows(card, **towel):
+    prefix = "tapo_smart_controller_main_bathroom"
+    states = {
+        f"binary_sensor.{prefix}_towel_rail_heating": {"state": "on", "attributes": towel},
+        f"sensor.{prefix}_towel_rail_remaining_time": "2h 53m",
+    }
+    model = panel_json(card, states)
+    return {r["label"]: r["value"] for g in model["groups"] for r in g["rows"]}
+
+
+def test_bathroom_panel_states_the_drying_time_once(home):
+    data, _ = home
+    card = next(
+        c
+        for c in walk(view(data, "bathrooms"))
+        if c.get("type") == PANEL and "Main Bathroom" in c["template"]
+    )
+    # the towel-rail line already says "2 h 53 min left": no second row repeating it
+    rows = _bathroom_rows(card, summary="Heating — 2 h 53 min left (automatic)")
+    assert rows["Towel rail"] == "Heating — 2 h 53 min left (automatic)"
+    assert "Drying time left" not in rows
+    # when the line carries no time the separate row is kept
+    rows = _bathroom_rows(card, summary="Off — no drying scheduled")
+    assert rows["Drying time left"] == "2h 53m"
+
+
 def test_settings_panel_only_navigates(home):
     data, _ = home
     panel = next(

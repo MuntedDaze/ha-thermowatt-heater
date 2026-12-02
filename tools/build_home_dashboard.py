@@ -1025,7 +1025,6 @@ HOT_WATER_PANEL_TEMPLATE = (
 {% set b_why = state_attr('@@BREASON@@', 'why') %}
 {% set c_why = state_attr('@@CREASON@@', 'why') %}
 {% set cmds = states('@@CMDS@@') %}
-{% set reqs = states('@@REQS@@') %}
 {% set interval = states('@@INTERVAL@@') %}
 @@METER_SETS@@
 {% set ctrl_names = {'automatic': 'Automatic', 'guest': '12 h override', 'holiday': 'Holiday', 'disabled': 'Off'} %}
@@ -1038,14 +1037,12 @@ HOT_WATER_PANEL_TEMPLATE = (
   ]},
   {'title': 'Solar boost', 'rows': [
     {'label': 'Optional boost', 'value': 'Allowed' if b_on == 'on' else ('Switched off' if b_on == 'off' else none)},
-    {'label': 'Status', 'value': nice(boost) if boost not in bad else none},
     {'label': 'Why', 'value': b_why if b_why else none},
     {'label': 'Surplus before the heater', 'value': (('%.1f' | format(surplus | float(0))) ~ ' kW') if surplus not in bad else none}
   ]},
   {'title': 'Controller', 'rows': [
     {'label': 'Why the heater is in this state', 'value': c_why if c_why else none},
     {'label': 'Commands in 24 h', 'value': cmds if cmds not in bad else none},
-    {'label': 'Cloud requests in 24 h', 'value': reqs if reqs not in bad else none},
     {'label': 'Cloud check interval', 'value': ((interval | int(0)) ~ ' s') if interval not in bad else none}
   ]}
 ] %}
@@ -1096,7 +1093,6 @@ def hot_water_panel(ent, columns=12):
         .replace("@@BREASON@@", ent.thermowatt("sensor", "Solar boost reason"))
         .replace("@@CREASON@@", ent.thermowatt("sensor", "Automatic control reason"))
         .replace("@@CMDS@@", ent.thermowatt("sensor", "Commands in last 24 hours"))
-        .replace("@@REQS@@", ent.thermowatt("sensor", "Cloud requests in last 24 hours"))
         .replace("@@INTERVAL@@", ent.thermowatt("sensor", "Cloud poll interval"))
     )
     meter = hot_water_meter_entities(ent)
@@ -1391,6 +1387,7 @@ BATHROOM_PANEL_TEMPLATE = (
   {'label': 'Towel rail', 'value': towel_s if towel_s else none, 'tone': 'warn' if is_state('@@TOWEL@@', 'on') else 'idle'},
   {'label': 'Drying time left', 'value': (left ~ (' · waiting for off-peak' if waiting else '')) if left not in bad else none}
 ] %}
+{% if towel_s and ' left' in towel_s %}{% set rows = rows[:4] %}{% endif %}
 {{ {
   'title': @@NAME@@,
   'icon': 'mdi:shower-head',
