@@ -1178,10 +1178,9 @@ def test_no_device_list_or_device_entity_is_hardcoded(home):
         "timezone",
         "house",
     }
-    assert card["platforms"] == [
-        "tplink",
-        "tapo",
-    ]  # discovery scope only: devices come from the registries
+    # capability based discovery (2 Dec 2026): every integration that meters energy is considered,
+    # derived helpers, whole-house sources and controllers are skipped inside the card.
+    assert card["platforms"] == "auto"
     assert "exclude" not in card and "include_only" not in card
     text = json.dumps(view(data, "device-energy"))
     # the only entity IDs are the inverter's verified whole-house sources, taken from the mapping

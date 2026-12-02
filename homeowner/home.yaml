@@ -142,9 +142,7 @@ views:
       - effective_from: null
         offpeak: 0.1419
         peak: 0.1907
-      platforms:
-      - tplink
-      - tapo
+      platforms: auto
       history_months: 6
       grid_options:
         columns: 12
@@ -1816,9 +1814,7 @@ views:
     - effective_from: null
       offpeak: 0.1419
       peak: 0.1907
-    platforms:
-    - tplink
-    - tapo
+    platforms: auto
     history_months: 6
     house:
       solar: sensor.goodwe_inverter_today_s_pv_generation

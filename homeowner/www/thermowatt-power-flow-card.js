@@ -1317,6 +1317,10 @@ export function counterKind(entityId, entry, state) {
   // the trailing words of the entity ID describe the counter; a device NAME earlier in the ID must not
   const tail = String(entityId).split(".").pop().toLowerCase().split("_").slice(-3).join("_");
   const text = `${tail} ${key}`;
+  // Returned/exported/produced energy is never consumption. Only the last two words of the entity ID and
+  // the translation key are examined, so a device that is merely NAMED "export fan" is unaffected.
+  const last2 = String(entityId).split(".").pop().toLowerCase().split("_").slice(-2).join("_");
+  if (/returned|exported|(^|_)export|feed_?in|produced|generat/.test(`${last2} ${key}`)) return "skip";
   if (/yesterday|last_(week|month|year)|previous|week|year|annual/.test(text)) return "skip";
   if (key === "total_consumption") return "lifetime";
   if (/month/.test(text)) return "month";
@@ -1345,18 +1349,35 @@ export function energyScore(entityId, entry, state) {
  * today / month / lifetime counters are never added together): the best cumulative energy counter, else
  * its measured power (energy then estimated by integrating mean power over time).
  */
+/**
+ * Integrations whose energy or power sensors are NOT a device's own consumption: helpers derived from other
+ * sensors (counting them would double count), the whole-house sources (inverter and grid meter) and this
+ * project's controllers. Discovery is capability based: every other integration is considered.
+ */
+export const DEFAULT_EXCLUDED_PLATFORMS = [
+  "template", "utility_meter", "integration", "statistics", "derivative", "min_max", "filter", "trend",
+  "goodwe", "goodwe_local_server", "thermann_shadow", "tapo_smart_controller", "emhass",
+];
+
 export function discoverDevices(hass, config = {}) {
-  const platforms = (config.platforms || ["tplink", "tapo"]).map(String);
+  // `platforms` omitted or "auto": capability based (any integration except the excluded ones).
+  // An explicit list (e.g. [tplink, tapo]) restricts discovery to those integrations only.
+  const wanted = config.platforms;
+  const auto = wanted === undefined || wanted === null || wanted === "auto" || (Array.isArray(wanted) && wanted.includes("auto"));
+  const platforms = auto ? null : wanted.map(String);
+  const skipPlatforms = new Set((config.exclude_platforms || DEFAULT_EXCLUDED_PLATFORMS).map(String));
   const exclude = new Set((config.exclude || []).map((x) => String(x).toLowerCase()));
   const only = new Set((config.include_only || []).map((x) => String(x).toLowerCase()));
   const label = config.exclude_label || "";
   const byDevice = new Map();
   const monitoredPlatform = new Set();
+  const platformOf = new Map();
   for (const [entityId, entry] of Object.entries(hass.entities || {})) {
     const platform = entry.platform || entry.pl;
-    if (!platforms.includes(platform)) continue;
+    if (platforms ? !platforms.includes(platform) : skipPlatforms.has(platform)) continue;
     const deviceId = entry.device_id || entry.di;
     if (!deviceId || entry.hidden || entry.hb) continue;
+    platformOf.set(deviceId, platform);
     monitoredPlatform.add(deviceId);
     const state = (hass.states || {})[entityId];
     if (!state) continue;
@@ -1366,6 +1387,8 @@ export function discoverDevices(hass, config = {}) {
     byDevice.set(deviceId, group);
     group.entities.push(entityId);
     for (const l of entry.labels || entry.lb || []) group.labels.add(l);
+    // Note: entity_category is NOT a filter. The TP-Link/Tapo consumption sensors are registered with an
+    // entity category yet are the device's real energy counters (verified against the live registry).
     if (attrs.device_class === "energy" && Object.hasOwn(ENERGY_UNITS, unit) && ["total", "total_increasing"].includes(attrs.state_class)) {
       const kind = counterKind(entityId, entry, state);
       if (kind === "skip") continue; // yesterday's figure is a finished period, never a source
@@ -1375,7 +1398,25 @@ export function discoverDevices(hass, config = {}) {
       group.power.push({ entityId, factor: POWER_UNITS[unit] });
     }
   }
+  // An aggregate meter is a device that other measuring devices of the SAME integration hang off (for
+  // example the three phase/circuit devices of a Shelly Pro 3EM in monophase mode all have the 3EM as
+  // `via_device`). Counting the parent as well as its circuits would count the same energy twice, so the
+  // parent is left out and reported separately.
+  const measuring = new Set();
+  const platformsWithMetering = new Set();
+  for (const [deviceId, group] of byDevice) {
+    if (group.energy.length || group.power.length) {
+      measuring.add(deviceId);
+      platformsWithMetering.add(platformOf.get(deviceId));
+    }
+  }
+  const parentsOfMeasuring = new Set();
+  for (const deviceId of measuring) {
+    const via = ((hass.devices || {})[deviceId] || {}).via_device_id;
+    if (via && via !== deviceId && platformOf.get(via) === platformOf.get(deviceId)) parentsOfMeasuring.add(via);
+  }
   const devices = [];
+  const aggregates = [];
   let withoutMonitoring = 0;
   for (const deviceId of monitoredPlatform) {
     const group = byDevice.get(deviceId) || { energy: [], power: [], labels: new Set(), entities: [], native: {} };
@@ -1385,6 +1426,10 @@ export function discoverDevices(hass, config = {}) {
     if (label && group.labels.has(label)) continue;
     if (keys.some((k) => exclude.has(k))) continue;
     if (only.size && !keys.some((k) => only.has(k))) continue;
+    if (parentsOfMeasuring.has(deviceId) && (group.energy.length || group.power.length)) {
+      aggregates.push(name); // measured through its own circuits: never added on top of them
+      continue;
+    }
     const energy = [...group.energy].sort((a, b) => b.score - a.score || a.entityId.localeCompare(b.entityId))[0];
     const power = [...group.power].sort((a, b) => a.entityId.localeCompare(b.entityId))[0];
     const live = power ? Number(((hass.states || {})[power.entityId] || {}).state) * power.factor : NaN;
@@ -1393,12 +1438,14 @@ export function discoverDevices(hass, config = {}) {
       devices.push({ deviceId, name, source: { kind: "energy", entityId: energy.entityId, factor: energy.factor }, estimated: false, native: group.native, powerKw });
     } else if (power) {
       devices.push({ deviceId, name, source: { kind: "power", entityId: power.entityId, factor: power.factor }, estimated: true, native: group.native, powerKw });
-    } else {
-      withoutMonitoring += 1; // no energy capability: never shown as zero consumption
+    } else if (platforms || platformsWithMetering.has(platformOf.get(deviceId))) {
+      // No energy capability: never shown as zero consumption. In capability mode only integrations that meter
+      // something are counted, so hubs, phones and add-ons are not reported as "without energy monitoring".
+      withoutMonitoring += 1;
     }
   }
   devices.sort((a, b) => a.name.localeCompare(b.name));
-  return { devices, withoutMonitoring };
+  return { devices, withoutMonitoring, aggregates };
 }
 
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -2259,6 +2306,7 @@ export async function computeState(hass, c) {
   return {
     devices,
     withoutMonitoring: found.withoutMonitoring,
+    aggregates: found.aggregates || [],
     unsupported,
     daily,
     monthly,
@@ -2425,7 +2473,8 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
       const kwhParts = (v) => (v === null || v === undefined ? ["—", ""] : [v.toFixed(v < 10 ? 2 : 1), "kWh"]);
       const [dv, du] = kwhParts(dailyTotal && dailyTotal.kwh);
       const [mv, mu] = kwhParts(monthTotal && monthTotal.kwh);
-      const devicesSub = [s.withoutMonitoring ? `${s.withoutMonitoring} without energy monitoring (not shown)` : "", s.unsupported ? `${s.unsupported} with unsupported statistics units (not shown)` : ""].filter(Boolean).join("; ") || "all with energy monitoring";
+      const aggregateNote = s.aggregates && s.aggregates.length ? `${s.aggregates.length} aggregate meter${s.aggregates.length === 1 ? "" : "s"} not counted (${s.aggregates.map(escapeHtml).join(", ")}): measured through its circuits` : "";
+      const devicesSub = [aggregateNote, s.withoutMonitoring ?`${s.withoutMonitoring} without energy monitoring (not shown)` : "", s.unsupported ? `${s.unsupported} with unsupported statistics units (not shown)` : ""].filter(Boolean).join("; ") || "all with energy monitoring";
       sections.push(
         head("mdi:meter-electric", "Device energy", `<span class="chip t-idle">As of ${escapeHtml(asOf)}</span>`) +
           '<div class="kpis3">' +

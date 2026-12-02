@@ -62,7 +62,8 @@ doors:
 # peak/off-peak windows come from energy_monitoring/entity_map.yaml (the same source as the energy package).
 # `rates` is append-only: add a new entry when prices change; older periods keep the rate in force then.
 device_energy:
-  platforms: [tplink, tapo]         # integrations whose devices are considered
+  platforms: auto                   # auto = every integration that meters energy (derived helpers, the whole-house
+                                    # sources and the controllers are skipped); or an explicit list, e.g. [tplink, tapo, shelly]
   exclude: []                       # device names or entity IDs to leave out
   include_only: []                  # if set, only these devices
   exclude_label: ""                 # or: any Home Assistant label ID that marks a device as excluded

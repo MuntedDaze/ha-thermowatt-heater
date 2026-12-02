@@ -165,7 +165,7 @@ test("rate entries are validated", () => {
 test("a registry device without any entity state does not break discovery", () => {
   const found = mod.discoverDevices(
     { entities: { "sensor.x_total": { platform: "tplink", device_id: "d1" } }, states: {}, devices: { d1: { name: "Dev" } } },
-    {}
+    { platforms: ["tplink"] } // explicit list: in capability mode a device with no state cannot reveal that it meters
   );
   assert.equal(found.devices.length, 0);
   assert.equal(found.withoutMonitoring, 1);

@@ -1543,6 +1543,15 @@ DEVICE_ENERGY_CARD = "custom:thermowatt-device-energy-card"
 DEVICE_ENERGY_PAGE = "custom:thermowatt-device-energy-page"
 
 
+def platforms_setting(value):
+    """Capability based discovery ("auto") or an explicit list of integrations."""
+    if value is None or value == [] or value == "":
+        return "auto"
+    if isinstance(value, str):
+        return value
+    return [str(x) for x in value]
+
+
 def tariff_from_energy_map():
     """The authoritative peak/off-peak windows: the same file the Thermowatt energy package uses."""
     tariff = yaml.safe_load(ENERGY_MAP.read_text(encoding="utf-8"))["tariff"]
@@ -1658,7 +1667,7 @@ def device_energy_card(ent):
         "type": DEVICE_ENERGY_CARD,
         "tariff": tariff_from_energy_map(),
         "rates": rates,
-        "platforms": list(cfg.get("platforms") or ["tplink", "tapo"]),
+        "platforms": platforms_setting(cfg.get("platforms")),
         "history_months": int(cfg.get("history_months", 6)),
         **span(12),
     }
@@ -1667,6 +1676,8 @@ def device_energy_card(ent):
         card["house"] = house
     if cfg.get("timezone"):
         card["timezone"] = str(cfg["timezone"])
+    if cfg.get("exclude_platforms"):
+        card["exclude_platforms"] = [str(x) for x in cfg["exclude_platforms"]]
     for key in ("exclude", "include_only"):
         if cfg.get(key):
             card[key] = [str(x) for x in cfg[key]]
