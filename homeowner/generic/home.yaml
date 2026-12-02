@@ -110,8 +110,6 @@ views:
         \ if s == 'ready' else [{'title': 'Daily meters (partial on the day installed)', 'rows':\
         \ meters}],\n  'lines': [lines[s]] if s in lines else []\n} | tojson }}\n"
       model: 12
-  - type: grid
-    cards:
     - type: history-graph
       title: Power, last 24 hours
       hours_to_show: 24
@@ -753,27 +751,17 @@ views:
         \ %}\n{% set shower = states('binary_sensor.tapo_smart_controller_main_bathroom_shower_detected')\
         \ %}\n{% set bg = states('sensor.tapo_smart_controller_main_bathroom_background_humidity')\
         \ %}\n{% set reason = state_attr('sensor.tapo_smart_controller_main_bathroom_fan_status',\
-        \ 'reason') %}\n{% set fan_s = state_attr('binary_sensor.tapo_smart_controller_main_bathroom_fan_running',\
-        \ 'summary') %}\n{% set towel_s = state_attr('binary_sensor.tapo_smart_controller_main_bathroom_towel_rail_heating',\
-        \ 'summary') %}\n{% set left = states('sensor.tapo_smart_controller_main_bathroom_towel_rail_remaining_time')\
-        \ %}\n{% set waiting = state_attr('sensor.tapo_smart_controller_main_bathroom_towel_rail_remaining_time',\
-        \ 'waiting_for_off_peak') %}\n{% set rows = [\n  {'label': 'Learned background humidity',\
-        \ 'value': (('%d' | format(bg | float(0) | round(0))) ~ ' %') if bg not in bad else none},\n\
-        \  {'label': 'Fan', 'value': fan_s if fan_s else none, 'tone': 'info' if is_state('binary_sensor.tapo_smart_controller_main_bathroom_fan_running',\
-        \ 'on') else 'idle'},\n  {'label': 'Why the fan is in this state', 'value': reason if reason\
-        \ else none},\n  {'label': 'Towel rail', 'value': towel_s if towel_s else none, 'tone': 'warn'\
-        \ if is_state('binary_sensor.tapo_smart_controller_main_bathroom_towel_rail_heating', 'on')\
-        \ else 'idle'},\n  {'label': 'Drying time left', 'value': (left ~ (' · waiting for off-peak'\
-        \ if waiting else '')) if left not in bad else none}\n] %}\n{% if towel_s and ' left' in\
-        \ towel_s %}{% set rows = rows[:4] %}{% endif %}\n{{ {\n  'title': \"Main Bathroom\",\n \
-        \ 'icon': 'mdi:shower-head',\n  'badge': {'text': 'Shower detected', 'tone': 'info', 'icon':\
-        \ 'mdi:shower'} if shower == 'on' else ({'text': 'No shower detected', 'tone': 'idle'} if\
-        \ shower == 'off' else {'text': 'Shower status unknown', 'tone': 'idle'}),\n  'heroes': [\n\
-        \    {'label': 'Humidity', 'value': ('%d' | format(h | float(0) | round(0))) if h not in\
-        \ bad else none, 'unit': '%', 'tone': 'info' if shower == 'on' else 'idle'},\n    {'label':\
-        \ 'Temperature', 'value': ('%.1f' | format(t | float(0))) if t not in bad else none, 'unit':\
-        \ '°C'}\n  ],\n  'groups': [{'title': 'Monitoring', 'rows': rows}] if true else []\n} | tojson\
-        \ }}\n"
+        \ 'reason') %}\n{% set rows = [\n  {'label': 'Learned background humidity', 'value': (('%d'\
+        \ | format(bg | float(0) | round(0))) ~ ' %') if bg not in bad else none},\n  {'label': 'Why\
+        \ the fan is in this state', 'value': reason if reason else none}\n] %}\n{{ {\n  'title':\
+        \ \"Main Bathroom\",\n  'icon': 'mdi:shower-head',\n  'badge': {'text': 'Shower detected',\
+        \ 'tone': 'info', 'icon': 'mdi:shower'} if shower == 'on' else ({'text': 'No shower detected',\
+        \ 'tone': 'idle'} if shower == 'off' else {'text': 'Shower status unknown', 'tone': 'idle'}),\n\
+        \  'heroes': [\n    {'label': 'Humidity', 'value': ('%d' | format(h | float(0) | round(0)))\
+        \ if h not in bad else none, 'unit': '%', 'tone': 'info' if shower == 'on' else 'idle'},\n\
+        \    {'label': 'Temperature', 'value': ('%.1f' | format(t | float(0))) if t not in bad else\
+        \ none, 'unit': '°C'}\n  ],\n  'groups': [{'title': 'Monitoring', 'rows': rows}] if true\
+        \ else []\n} | tojson }}\n"
       model: 12
     - type: heading
       heading: Controls
@@ -1107,26 +1095,17 @@ views:
         \ %}\n{% set shower = states('binary_sensor.tapo_smart_controller_ensuite_shower_detected')\
         \ %}\n{% set bg = states('sensor.tapo_smart_controller_ensuite_background_humidity') %}\n\
         {% set reason = state_attr('sensor.tapo_smart_controller_ensuite_fan_status', 'reason') %}\n\
-        {% set fan_s = state_attr('binary_sensor.tapo_smart_controller_ensuite_fan_running', 'summary')\
-        \ %}\n{% set towel_s = state_attr('binary_sensor.tapo_smart_controller_ensuite_towel_rail_heating',\
-        \ 'summary') %}\n{% set left = states('sensor.tapo_smart_controller_ensuite_towel_rail_remaining_time')\
-        \ %}\n{% set waiting = state_attr('sensor.tapo_smart_controller_ensuite_towel_rail_remaining_time',\
-        \ 'waiting_for_off_peak') %}\n{% set rows = [\n  {'label': 'Learned background humidity',\
-        \ 'value': (('%d' | format(bg | float(0) | round(0))) ~ ' %') if bg not in bad else none},\n\
-        \  {'label': 'Fan', 'value': fan_s if fan_s else none, 'tone': 'info' if is_state('binary_sensor.tapo_smart_controller_ensuite_fan_running',\
-        \ 'on') else 'idle'},\n  {'label': 'Why the fan is in this state', 'value': reason if reason\
-        \ else none},\n  {'label': 'Towel rail', 'value': towel_s if towel_s else none, 'tone': 'warn'\
-        \ if is_state('binary_sensor.tapo_smart_controller_ensuite_towel_rail_heating', 'on') else\
-        \ 'idle'},\n  {'label': 'Drying time left', 'value': (left ~ (' · waiting for off-peak' if\
-        \ waiting else '')) if left not in bad else none}\n] %}\n{% if towel_s and ' left' in towel_s\
-        \ %}{% set rows = rows[:4] %}{% endif %}\n{{ {\n  'title': \"Ensuite\",\n  'icon': 'mdi:shower-head',\n\
-        \  'badge': {'text': 'Shower detected', 'tone': 'info', 'icon': 'mdi:shower'} if shower ==\
-        \ 'on' else ({'text': 'No shower detected', 'tone': 'idle'} if shower == 'off' else {'text':\
-        \ 'Shower status unknown', 'tone': 'idle'}),\n  'heroes': [\n    {'label': 'Humidity', 'value':\
-        \ ('%d' | format(h | float(0) | round(0))) if h not in bad else none, 'unit': '%', 'tone':\
-        \ 'info' if shower == 'on' else 'idle'},\n    {'label': 'Temperature', 'value': ('%.1f' |\
-        \ format(t | float(0))) if t not in bad else none, 'unit': '°C'}\n  ],\n  'groups': [{'title':\
-        \ 'Monitoring', 'rows': rows}] if true else []\n} | tojson }}\n"
+        {% set rows = [\n  {'label': 'Learned background humidity', 'value': (('%d' | format(bg |\
+        \ float(0) | round(0))) ~ ' %') if bg not in bad else none},\n  {'label': 'Why the fan is\
+        \ in this state', 'value': reason if reason else none}\n] %}\n{{ {\n  'title': \"Ensuite\"\
+        ,\n  'icon': 'mdi:shower-head',\n  'badge': {'text': 'Shower detected', 'tone': 'info', 'icon':\
+        \ 'mdi:shower'} if shower == 'on' else ({'text': 'No shower detected', 'tone': 'idle'} if\
+        \ shower == 'off' else {'text': 'Shower status unknown', 'tone': 'idle'}),\n  'heroes': [\n\
+        \    {'label': 'Humidity', 'value': ('%d' | format(h | float(0) | round(0))) if h not in\
+        \ bad else none, 'unit': '%', 'tone': 'info' if shower == 'on' else 'idle'},\n    {'label':\
+        \ 'Temperature', 'value': ('%.1f' | format(t | float(0))) if t not in bad else none, 'unit':\
+        \ '°C'}\n  ],\n  'groups': [{'title': 'Monitoring', 'rows': rows}] if true else []\n} | tojson\
+        \ }}\n"
       model: 12
     - type: heading
       heading: Controls

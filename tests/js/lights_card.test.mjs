@@ -169,3 +169,18 @@ test("a switch the owner labels show_as_light appears; firmware, garage and fan 
   );
   assert.deepEqual(names(hass), ["Porch relay"]);
 });
+
+test("a plug's own settings are never offered as lamps, but a real lamp plug still is", () => {
+  const sw = (name, state = "on") => ({ state, attributes: { friendly_name: name } });
+  const hass = homeWith(
+    {
+      "switch.bubble_lamp_auto_update_enabled": sw("Bubble Lamp Auto-update enabled"),
+      "switch.dining_room_light_auto_off_enabled": sw("Dining Room Light Auto-off enabled"),
+      "switch.garden_lamp_plug": sw("Garden lamp plug", "off"),
+      "switch.porch_light_settings": sw("Porch light settings"),
+    },
+    { "switch.porch_light_settings": { entity_category: "config" } },
+  );
+  const found = mod.discoverLights(hass, { discover: true });
+  assert.deepEqual(found.candidates.map((c) => c.entityId), ["switch.garden_lamp_plug"]);
+});

@@ -680,10 +680,15 @@ export function discoverLights(hass, config) {
   for (const id of rest) consider(id, null);
   // Switches that LOOK like lamps but carry no label: never shown automatically, listed as a hint.
   const lampLike = /light|lamp|lantern|downlight|porch|garden|deck|patio|spot/i;
+  const settingLike = /auto[-_ ]?(update|off)|power[-_ ]protection|led[-_ ]|night[-_ ]mode|enabled$/i;
   const candidates = [];
   for (const id of Object.keys(states)) {
     if (!id.startsWith("switch.") || seen.has(id)) continue;
+    // A plug's own settings (TP-Link "Auto-update enabled", "Auto-off"...) are not lamps, whatever the plug is called.
+    const entry = registry[id] || {};
+    if (entry.entity_category || entry.ec || entry.hidden || entry.hb) continue;
     const text = `${id} ${(states[id].attributes || {}).friendly_name || ""}`;
+    if (settingLike.test(text)) continue;
     if (lampLike.test(text)) candidates.push({ entityId: id, name: (states[id].attributes || {}).friendly_name || prettyEntityName(id), state: states[id].state });
   }
   return { lights: out, unavailable, excluded, candidates };

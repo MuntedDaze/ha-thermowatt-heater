@@ -571,7 +571,7 @@ async function main() {
         await expect(page.getByText("Learned background humidity").first()).toBeVisible();
         await expect(page.getByText("Why the fan is in this state").first()).toBeVisible();
         await expect(page.getByText("Humidity is normal; the fan is not needed.").first()).toBeVisible();
-        await expect(page.getByText("Towel rail", { exact: true }).first()).toBeVisible(); // the row already carries the time left
+        // the fan and towel-rail state and time left are on the control tiles below, not repeated in the panel
         await expect(page.getByText("Run fan length (5-120 min)", { exact: false }).first()).toBeVisible();
         await expect(page.getByText("Towel drying per shower (1-12 h)", { exact: false }).first()).toBeVisible();
         await expect(page.getByText("Tapo Controller Settings").first()).toBeVisible();

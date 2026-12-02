@@ -1093,6 +1093,18 @@ def test_energy_panel_shows_collecting_text_instead_of_unavailable_tiles(home):
     assert {s["value"] for s in blank["stats"]} == {"—"}
 
 
+def test_energy_page_gives_the_whole_house_balance_its_own_column(home):
+    data, _ = home
+    sections = view(data, "energy")["sections"]
+    kinds = [[c.get("type") for c in sec["cards"]] for sec in sections]
+    assert kinds == [
+        ["custom:thermowatt-power-flow-card"],
+        [PANEL, "history-graph"],
+        ["custom:thermowatt-device-energy-card"],
+    ]
+    assert sections[2]["cards"][0]["part"] == "balancemini"
+
+
 # ------------------------------------------------------------------ the custom card
 def test_power_flow_card_unit_tests():
     node = shutil.which("node")
@@ -1680,30 +1692,34 @@ def test_bathroom_panel_shows_two_large_numbers_and_the_shower_status(home):
     assert [h["value"] for h in blank["heroes"]] == [None, None]  # dashes, never zero
 
 
-def _bathroom_rows(card, **towel):
+def test_bathroom_panel_does_not_repeat_what_the_control_tiles_already_say(home):
+    data, _ = home
+    section = stack(data, "Main Bathroom")
+    card = section["cards"][0]
     prefix = "tapo_smart_controller_main_bathroom"
     states = {
-        f"binary_sensor.{prefix}_towel_rail_heating": {"state": "on", "attributes": towel},
+        f"binary_sensor.{prefix}_towel_rail_heating": {
+            "state": "on",
+            "attributes": {"summary": "Heating — 2 h 53 min left (automatic)"},
+        },
+        f"binary_sensor.{prefix}_fan_running": {
+            "state": "off",
+            "attributes": {"summary": "Off — normal"},
+        },
         f"sensor.{prefix}_towel_rail_remaining_time": "2h 53m",
+        f"sensor.{prefix}_background_humidity": "46",
+        f"sensor.{prefix}_fan_status": {"state": "idle", "attributes": {"reason": "Monitoring."}},
     }
     model = panel_json(card, states)
-    return {r["label"]: r["value"] for g in model["groups"] for r in g["rows"]}
-
-
-def test_bathroom_panel_states_the_drying_time_once(home):
-    data, _ = home
-    card = next(
-        c
-        for c in walk(view(data, "bathrooms"))
-        if c.get("type") == PANEL and "Main Bathroom" in c["template"]
-    )
-    # the towel-rail line already says "2 h 53 min left": no second row repeating it
-    rows = _bathroom_rows(card, summary="Heating — 2 h 53 min left (automatic)")
-    assert rows["Towel rail"] == "Heating — 2 h 53 min left (automatic)"
-    assert "Drying time left" not in rows
-    # when the line carries no time the separate row is kept
-    rows = _bathroom_rows(card, summary="Off — no drying scheduled")
-    assert rows["Drying time left"] == "2h 53m"
+    labels = [r["label"] for g in model["groups"] for r in g["rows"]]
+    # the fan and towel-rail state and the time left live on the control tiles directly below
+    assert labels == ["Learned background humidity", "Why the fan is in this state"]
+    tiles = [c for c in walk(section) if c.get("type") == "tile"]
+    entities = {t["entity"] for t in tiles} | {
+        n for c in walk(section) for n in [c.get("entity")] if n
+    }
+    assert f"binary_sensor.{prefix}_towel_rail_heating" in entities
+    assert f"binary_sensor.{prefix}_fan_running" in entities
 
 
 def test_settings_panel_only_navigates(home):

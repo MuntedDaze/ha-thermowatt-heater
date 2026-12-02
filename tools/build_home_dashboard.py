@@ -1376,18 +1376,10 @@ BATHROOM_PANEL_TEMPLATE = (
 {% set shower = states('@@SHOWER@@') %}
 {% set bg = states('@@BG@@') %}
 {% set reason = state_attr('@@FANSTATUS@@', 'reason') %}
-{% set fan_s = state_attr('@@FAN@@', 'summary') %}
-{% set towel_s = state_attr('@@TOWEL@@', 'summary') %}
-{% set left = states('@@LEFT@@') %}
-{% set waiting = state_attr('@@LEFT@@', 'waiting_for_off_peak') %}
 {% set rows = [
   {'label': 'Learned background humidity', 'value': (('%d' | format(bg | float(0) | round(0))) ~ ' %') if bg not in bad else none},
-  {'label': 'Fan', 'value': fan_s if fan_s else none, 'tone': 'info' if is_state('@@FAN@@', 'on') else 'idle'},
-  {'label': 'Why the fan is in this state', 'value': reason if reason else none},
-  {'label': 'Towel rail', 'value': towel_s if towel_s else none, 'tone': 'warn' if is_state('@@TOWEL@@', 'on') else 'idle'},
-  {'label': 'Drying time left', 'value': (left ~ (' · waiting for off-peak' if waiting else '')) if left not in bad else none}
+  {'label': 'Why the fan is in this state', 'value': reason if reason else none}
 ] %}
-{% if towel_s and ' left' in towel_s %}{% set rows = rows[:4] %}{% endif %}
 {{ {
   'title': @@NAME@@,
   'icon': 'mdi:shower-head',
@@ -1411,9 +1403,6 @@ def bathroom_panel(ent, name, columns=12, detail=False):
         .replace("@@SHOWER@@", ent.tapo("binary_sensor", name, "Shower Detected"))
         .replace("@@BG@@", ent.tapo("sensor", name, "Background Humidity"))
         .replace("@@FANSTATUS@@", ent.tapo("sensor", name, "Fan Status"))
-        .replace("@@FAN@@", ent.tapo("binary_sensor", name, "Fan Running"))
-        .replace("@@TOWEL@@", ent.tapo("binary_sensor", name, "Towel Rail Heating"))
-        .replace("@@LEFT@@", ent.tapo("sensor", name, "Towel Rail Remaining Time"))
         .replace("@@DETAIL@@", "true" if detail else "false")
     )
     return panel_card(template, columns)
@@ -2095,8 +2084,10 @@ def build_views_designed(ent):
         None,
         [
             section(flow),
-            section(energy_panel_card(ent), *energy_mini),
+            # The whole-house balance is the tallest card: it gets a column of its own so that the page is
+            # three columns of similar height (it used to sit under Today's energy and run off the screen).
             section(
+                energy_panel_card(ent),
                 history(
                     "Power, last 24 hours",
                     [
@@ -2106,8 +2097,9 @@ def build_views_designed(ent):
                     ],
                     24,
                     12,
-                )
+                ),
             ),
+            *([section(*energy_mini)] if energy_mini else []),
         ],
         max_columns=3,
     )
