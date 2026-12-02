@@ -12,7 +12,7 @@ const pages = [
   ["hot-water", "Hot water", "thermowatt-daily-meter-card", "Everyday controls"],
   ["bathrooms", "Bathrooms", "thermowatt-bathroom-card", "Shower detected"],
   ["lights-doors", "Lights & Doors", "thermowatt-doors-card", "Monitoring only"],
-  ["system", "System", "thermowatt-attention-strip", "GoodWe inverter"],
+  ["system", "System", "thermowatt-panel-card", "GoodWe inverter"],
 ];
 const sizes = [
   { name: "desktop", width: 1920, height: 1080 },
@@ -102,18 +102,22 @@ async function main() {
       });
       await context.addInitScript((fakeAuth) => {
         localStorage.setItem("hassTokens", JSON.stringify(fakeAuth));
-        localStorage.setItem("selectedLanguage", "en");
+        localStorage.setItem("selectedLanguage", JSON.stringify("en"));
       }, auth);
       page = await context.newPage();
       const errors = [];
+      const consoleErrors = [];
+      const failedRequests = [];
       page.on("pageerror", (error) => errors.push(String(error)));
+      page.on("console", (msg) => { if (msg.type() === "error") consoleErrors.push(msg.text()); });
+      page.on("response", (res) => { if (res.status() >= 400) failedRequests.push(`${res.status()} ${res.url()}`); });
       for (const [route, title, selector, label] of pages) {
         await go(route);
         await expect(page.locator(selector).first()).toBeVisible();
         await expect(page.getByText(label, { exact: route === "home" }).first()).toBeVisible();
         if (route === "hot-water") await expect(page.locator("thermowatt-daily-meter-card svg.bars")).toBeVisible();
-        const links = page.getByRole("link", { name: title, exact: true });
-        if (await links.count()) await expect(links.first()).toHaveAttribute("href", new RegExp(`/${route}$`));
+        const tabs = page.getByRole("tab", { name: title, exact: true });
+        if (await tabs.count()) await expect(tabs.first()).toBeVisible();
         const facts = await layout();
         expect(facts.width).toBeGreaterThan(width * 0.65);
         expect(facts.overflow, `${route} overflow at ${name}`).toEqual([]);
@@ -209,9 +213,11 @@ async function main() {
         const sorted = await list.locator("details.dl-row > summary .n").allTextContents();
         expect(sorted).toEqual(sorted.slice().sort((a, b) => a.localeCompare(b)));
         await list.locator("details.dl-row > summary").first().click();
-        await expect(list.getByText("Last 24 hours (kWh per hour)")).toBeVisible();
+        await expect(list.locator("details.dl-row[open]").getByText("Last 24 hours (kWh per hour)")).toBeVisible();
       }
       expect(errors).toEqual([]);
+      expect(consoleErrors).toEqual([]);
+      expect(failedRequests).toEqual([]);
       await context.close();
     }
     console.log(JSON.stringify({ ok: true, reports }));

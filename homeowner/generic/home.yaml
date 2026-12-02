@@ -152,6 +152,9 @@ views:
         {% if fault in [''unknown'', ''unavailable''] %}{% set attention = attention + [{''text'':
         ''Heating controller status unknown'', ''tone'': ''warn''}] %}{% endif %}
 
+        {% if s == ''fault_locked'' and not has_fault %}{% set attention = attention + [{''text'':
+        ''Heating supervision fault locked'', ''tone'': ''bad''}] %}{% endif %}
+
         {% if is_state(''binary_sensor.tapo_smart_controller_controller_health_problem'', ''on'')
         %}{% set attention = attention + [{''text'': ''Tapo controller problem'', ''tone'': ''bad''}]
         %}{% endif %}
@@ -1014,7 +1017,9 @@ views:
           \ %}\n{% set health_groups = [] %}\n{% if has_fault %}{% set attention = attention + [{'text':\
           \ 'Heating control problem', 'tone': 'bad'}] %}{% endif %}\n{% if fault in ['unknown',\
           \ 'unavailable'] %}{% set attention = attention + [{'text': 'Heating controller status\
-          \ unknown', 'tone': 'warn'}] %}{% endif %}\n{% if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
+          \ unknown', 'tone': 'warn'}] %}{% endif %}\n{% if s == 'fault_locked' and not has_fault\
+          \ %}{% set attention = attention + [{'text': 'Heating supervision fault locked', 'tone':\
+          \ 'bad'}] %}{% endif %}\n{% if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
           \ 'on') %}{% set attention = attention + [{'text': 'Tapo controller problem', 'tone': 'bad'}]\
           \ %}{% endif %}\n{% if states('binary_sensor.tapo_smart_controller_controller_health_problem')\
           \ in bad %}{% set attention = attention + [{'text': 'Tapo controller status unknown', 'tone':\

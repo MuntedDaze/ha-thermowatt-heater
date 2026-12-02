@@ -461,3 +461,94 @@ test("duplicate fine buckets cannot fill a missing interval", () => {
 test("resolved wall clock dates cannot silently roll over", () => {
   assert.equal(mod.periodBounds("custom", T0, "Australia/Hobart", { from: "2026-11-31", to: "2026-12-01" }), null);
 });
+
+test("panel card unsubscribes an in-flight template subscription if disconnected early and resubscribes on reconnect", async () => {
+  const PanelCard = globalThis.customElements.get("thermowatt-panel-card");
+  const card = new PanelCard();
+  card.setConfig({ template: "{{ {} | tojson }}" });
+  const resolvers = [];
+  let unsubCalls = 0;
+  const hass = {
+    states: {},
+    connection: {
+      subscribeMessage: (cb) => new Promise((r) => { resolvers.push({ r, cb }); }),
+    },
+  };
+  card.isConnected = true;
+  card.hass = hass;
+  // disconnect then immediately reconnect before the first subscribe resolves (e.g. ThermowattPage layout move)
+  card.isConnected = false;
+  card.disconnectedCallback();
+  card.isConnected = true;
+  card.connectedCallback();
+  assert.equal(resolvers.length, 2);
+  resolvers[0].r(() => { unsubCalls += 1; });
+  resolvers[1].r(() => { unsubCalls += 1; });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(unsubCalls, 1);
+  resolvers[1].cb({ result: { title: "System status" } });
+  assert.equal(card._model.title, "System status");
+  card.isConnected = false;
+  card.disconnectedCallback();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(unsubCalls, 2);
+});
+
+test("chart card excludes forecast-only entities from history queries and repaints on forecast updates", async () => {
+  mod.clearHistoryCache();
+  const ChartCard = globalThis.customElements.get("thermowatt-chart-card");
+  const card = new ChartCard();
+  card._shadow().querySelector = () => null;
+  card.setConfig({
+    title: "Solar today",
+    window: "today",
+    lanes: [{
+      kind: "lines",
+      unit: "W",
+      series: [
+        { entity: "sensor.solar_power", label: "Actual", color: "solar", type: "area" },
+        { entity: "sensor.p_pv_forecast", label: "Forecast", color: "#e0e0e0", type: "step", forecast: { attribute: "forecasts", key: "p_pv_forecast" } },
+      ],
+    }],
+  });
+  const queried = [];
+  const baseTime = new Date(Date.now() + 3600e3).toISOString();
+  const baseTime2 = new Date(Date.now() + 5400e3).toISOString();
+  const hass1 = {
+    connection: {},
+    states: {
+      "sensor.p_pv_forecast": {
+        state: "1500",
+        last_updated: "2026-12-03T01:00:00Z",
+        attributes: { unit_of_measurement: "W", forecasts: [{ date: baseTime, p_pv_forecast: 1500 }, { date: baseTime2, p_pv_forecast: 2000 }] },
+      },
+    },
+    callWS: async (msg) => {
+      if (msg.type === "history/history_during_period") queried.push(msg.entity_ids);
+      return {};
+    },
+  };
+  card.hass = hass1;
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(queried, [["sensor.solar_power"]]);
+  const key1 = card._key;
+  card.hass = {
+    ...hass1,
+    states: {
+      "sensor.p_pv_forecast": {
+        state: "2500",
+        last_updated: "2026-12-03T01:15:00Z",
+        attributes: { unit_of_measurement: "W", forecasts: [{ date: baseTime, p_pv_forecast: 2500 }, { date: baseTime2, p_pv_forecast: 3000 }] },
+      },
+    },
+  };
+  assert.notEqual(card._key, key1);
+});
+
+test("power-flow 4-KPI strip switches to 2 columns on narrow mobile containers and charts reserve right axis margin", async () => {
+  const fs = await import("node:fs");
+  const js = fs.readFileSync(new URL("../../homeowner/www/thermowatt-power-flow-card.js", import.meta.url), "utf8");
+  assert.ok(js.includes("@container (max-width:360px){.kpis.k4{grid-template-columns:repeat(2,minmax(0,1fr))}}"));
+  const lane = mod.laneSvg({ kind: "lines", unit: "W", series: [{ label: "A", color: "solar", type: "line", points: [] }] }, { width: 320, from: T0, to: T0 + 24 * HOUR, showAxis: true });
+  assert.equal(lane.plot.x1, 300);
+});

@@ -360,6 +360,7 @@ class ThermowattPowerFlowCard extends Base {
         .flow{max-width:${Math.max(280, Math.min(460, Number(c.diagram_max_width) || 460))}px;width:100%;margin:0 auto}
         .kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:auto}
         .kpis.k4{grid-template-columns:repeat(4,minmax(0,1fr))}
+        @container (max-width:360px){.kpis.k4{grid-template-columns:repeat(2,minmax(0,1fr))}}
         .kpi{min-width:0}
         .kpi{padding:10px 12px;border-radius:14px;background:color-mix(in srgb,var(--primary-text-color) 6%,transparent)}
         .kpi .lab{font-size:12.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--secondary-text-color)}
@@ -596,6 +597,7 @@ class ThermowattPanelCard extends BaseUi {
     for (const a of config.actions || []) {
       if (typeof a.path !== "string" || !a.path.startsWith("/")) throw new Error("an action path must start with /");
     }
+    this._unsubscribe();
     this._config = { ...config };
     this._model = config.model || null;
     this._error = null;
@@ -607,9 +609,15 @@ class ThermowattPanelCard extends BaseUi {
   }
 
   disconnectedCallback() {
+    this._unsubscribe();
+  }
+
+  _unsubscribe() {
+    this._subToken = (this._subToken || 0) + 1;
     if (this._unsub) {
-      this._unsub();
+      const pending = this._unsub;
       this._unsub = null;
+      Promise.resolve(pending).then((unsub) => typeof unsub === "function" && unsub());
     }
   }
 
@@ -619,23 +627,36 @@ class ThermowattPanelCard extends BaseUi {
     this._render();
   }
 
-  async _subscribe() {
+  _subscribe() {
     const c = this._config;
-    if (!c || !c.template || !this._hass || this._unsub || this._subscribing) return;
+    if (!c || !c.template || !this._hass || this._unsub || this.isConnected === false) return;
     if (!this._hass.connection || !this._hass.connection.subscribeMessage) return;
-    this._subscribing = true;
-    try {
-      this._unsub = await this._hass.connection.subscribeMessage((message) => this._onMessage(message), {
+    const token = (this._subToken = (this._subToken || 0) + 1);
+    const pending = Promise.resolve(
+      this._hass.connection.subscribeMessage((message) => {
+        if (this._subToken === token) this._onMessage(message);
+      }, {
         type: "render_template",
         template: c.template,
         report_errors: true,
-      });
-    } catch (error) {
-      this._error = String(error && error.message ? error.message : error);
-      this._render();
-    } finally {
-      this._subscribing = false;
-    }
+      })
+    );
+    this._unsub = pending;
+    pending.then(
+      (unsub) => {
+        if (this._unsub === pending && this.isConnected === false) {
+          this._unsub = null;
+          if (typeof unsub === "function") unsub();
+        }
+      },
+      (error) => {
+        if (this._subToken === token) {
+          this._unsub = null;
+          this._error = String(error && error.message ? error.message : error);
+          this._render();
+        }
+      }
+    );
   }
 
   _onMessage(message) {
@@ -1214,17 +1235,20 @@ class ThermowattHomePage extends BaseUi {
     this._kids.push(this._lights);
     baths.forEach((b, i) => this._kids.push(this._kid("thermowatt-bathroom-card", { ...b, compact: true, timezone: c.timezone }, root.getElementById(`c-b${Math.min(i, 1)}`))));
     if (c.health && c.health.template) this._kids.push(this._kid("thermowatt-attention-strip", { template: c.health.template, path: c.health.path }, root.getElementById("c-strip")));
-    root.addEventListener("click", (event) => {
-      const nav = event.target.closest("button[data-nav]");
-      if (nav) return navigateTo(nav.dataset.nav);
-      const doors = event.target.closest("#doors");
-      if (doors && c.nav && c.nav.doors) return navigateTo(c.nav.doors);
-      const override = event.target.closest("button[data-override]");
-      if (override && !override.disabled) {
-        const view = this._override;
-        if (view?.action) runAction(this._hass, view.action, { card: this, stillAllowed: () => this._override?.action === view.action });
-      }
-    });
+    if (!this._wired) {
+      this._wired = true;
+      root.addEventListener("click", (event) => {
+        const nav = event.target.closest("button[data-nav]");
+        if (nav) return navigateTo(nav.dataset.nav);
+        const doors = event.target.closest("#doors");
+        if (doors && this._config.nav && this._config.nav.doors) return navigateTo(this._config.nav.doors);
+        const override = event.target.closest("button[data-override]");
+        if (override && !override.disabled) {
+          const view = this._override;
+          if (view?.action) runAction(this._hass, view.action, { card: this, stillAllowed: () => this._override?.action === view.action });
+        }
+      });
+    }
     requestAnimationFrame(() => this._fit());
   }
 
@@ -3255,7 +3279,8 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
     const compact = width > 0 && width < 640;
     const wrongDay = s?.generatedAt && startOfLocalDay(Date.now(), s.tz) !== startOfLocalDay(s.generatedAt, s.tz);
     const stale = !!(s && s.generatedAt && !s.error && Date.now() - s.generatedAt > 3 * this._config.refresh_minutes * 60e3);
-    const key = `${Number(Boolean(wrongDay))}|${shared.version || 0}|${JSON.stringify(this._sort)}|${this._balanceView}|${s ? 1 : 0}|${stale ? 1 : 0}|${narrow ? 1 : 0}|${compact ? 1 : 0}`;
+    const widthBucket = part === "energybalance" || part === "energydaily" ? Math.round(width / 20) : 0;
+    const key = `${Number(Boolean(wrongDay))}|${shared.version || 0}|${JSON.stringify(this._sort)}|${this._balanceView}|${s ? 1 : 0}|${stale ? 1 : 0}|${narrow ? 1 : 0}|${compact ? 1 : 0}|${widthBucket}`;
     if (key === this._renderKey) return; // nothing changed: keep focus, scroll position and in-flight clicks
     this._renderKey = key;
     const open = `<ha-card><style>${STYLE}</style>`;
@@ -3734,7 +3759,7 @@ const fmtAxis = (v) => (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(Math.abs(v) 
  */
 export function laneSvg(lane, { width, from, to, timeZone = DEFAULT_TIMEZONE, showAxis = false, laneId = "l" }) {
   const padL = 44;
-  const padR = 10;
+  const padR = 20;
   const x0 = padL;
   const x1 = Math.max(x0 + 40, width - padR);
   const X = (t) => x0 + ((t - from) / (to - from)) * (x1 - x0);
@@ -3869,7 +3894,7 @@ export function stackedChart(lanes, { width, from, to, timeZone = DEFAULT_TIMEZO
     info.push(drawn);
   });
   html += '<div class="cross"></div><div class="tip" role="status"></div></div>';
-  const plot = info[0] ? info[0].plot : { x0: 44, x1: width - 10 };
+  const plot = info[0] ? info[0].plot : { x0: 44, x1: width - 20 };
   const readout = (t) => {
     const rows = [];
     for (const lane of lanes) {
@@ -4046,7 +4071,7 @@ class ThermowattChartCard extends TwBase {
   set hass(hass) {
     this._hass = hass;
     this._ensure();
-    if (this._config && this._config.forecast) this._render();
+    if (this._config && this._forecastEntities().length) this._render();
   }
 
   getCardSize() {
@@ -4055,7 +4080,13 @@ class ThermowattChartCard extends TwBase {
 
   _entities() {
     const ids = [];
-    for (const lane of this._config.lanes) for (const s of lane.series || []) if (s.entity) ids.push(s.entity);
+    for (const lane of this._config.lanes) for (const s of lane.series || []) if (s.entity && !s.forecast) ids.push(s.entity);
+    return ids;
+  }
+
+  _forecastEntities() {
+    const ids = [];
+    for (const lane of this._config.lanes) for (const s of lane.series || []) if (s.entity && s.forecast) ids.push(s.entity);
     return ids;
   }
 
@@ -4133,7 +4164,11 @@ class ThermowattChartCard extends TwBase {
       if (this._error) body += `<p class="note">Latest refresh failed (${escapeHtml(this._error)}); showing history loaded earlier.</p>`;
       if (c.note) body += `<p class="note">${escapeHtml(c.note)}</p>`;
     }
-    const painted = this._paint(`${width}|${this._loadedAt}|${this._error}|${c.forecast ? Math.floor(Date.now() / 300e3) : ""}`, `<ha-card class="fill"><style>${COMPACT_CSS}${CHART_CSS}</style>${head}${body}</ha-card>`);
+    const forecastStamp = this._forecastEntities().map((id) => {
+      const st = this._hass?.states?.[id];
+      return st ? `${st.last_updated || st.last_changed || ""}:${st.state}` : "";
+    }).join(",");
+    const painted = this._paint(`${width}|${this._loadedAt}|${this._error}|${forecastStamp}`, `<ha-card class="fill"><style>${COMPACT_CSS}${CHART_CSS}</style>${head}${body}</ha-card>`);
     if (painted && chart) attachChartHover(this._shadow(), chart, { from: win.from, to: win.to, timeZone: c.timezone });
   }
 }

@@ -2062,6 +2062,23 @@ def test_controller_and_tapo_problems_are_listed_as_needing_attention(home):
     assert "Heating control problem" in text and "Tapo controller problem" in text
 
 
+def test_fault_locked_supervision_cannot_report_nothing_needs_attention(home):
+    _, ent = home
+    model = system_model(
+        home,
+        **{
+            ent.thermowatt("sensor", "Controller fault"): {"state": "none", "attributes": {}},
+            ent.thermowatt("sensor", "Automatic control state"): "fault_locked",
+        },
+    )
+    text = rows(model, "Needs attention")["Right now"]["value"]
+    assert "Heating supervision fault locked" in text
+    assert any(
+        item["text"] == "Heating supervision fault locked" and item["tone"] == "bad"
+        for item in model["attention"]
+    )
+
+
 def test_the_generic_profile_without_health_inputs_still_renders(generic):
     data, ent = generic
     panel = next(

@@ -1343,6 +1343,7 @@ def system_health_extra(ent):
         "{% set health_groups = [] %}",
         "{% if has_fault %}{% set attention = attention + [{'text': 'Heating control problem', 'tone': 'bad'}] %}{% endif %}",
         "{% if fault in ['unknown', 'unavailable'] %}{% set attention = attention + [{'text': 'Heating controller status unknown', 'tone': 'warn'}] %}{% endif %}",
+        "{% if s == 'fault_locked' and not has_fault %}{% set attention = attention + [{'text': 'Heating supervision fault locked', 'tone': 'bad'}] %}{% endif %}",
         "{% if is_state('@@HEALTH@@', 'on') %}{% set attention = attention + [{'text': 'Tapo controller problem', 'tone': 'bad'}] %}{% endif %}",
         "{% if states('@@HEALTH@@') in bad %}{% set attention = attention + [{'text': 'Tapo controller status unknown', 'tone': 'warn'}] %}{% endif %}",
         "{% if c in ['auth_locked', 'unavailable'] %}{% set attention = attention + [{'text': 'Hot water cloud connection', 'tone': 'bad'}] %}{% endif %}",
