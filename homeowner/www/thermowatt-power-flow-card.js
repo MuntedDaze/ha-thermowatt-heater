@@ -868,6 +868,22 @@ export function hotWaterModel(hass, c, timeZone = "Australia/Hobart") {
   const boost = solarBoostLabel(read("boost") && read("boost").state, enabled && enabled.state);
   const nextAction = read("next_action");
   const autoState = auto ? auto.state : null;
+  // Measured element (dedicated circuit meter), shown only when the meter is mapped. Unavailable is never idle or zero.
+  const elementSensor = c.element_state ? stateOf(hass, c.element_state) : null;
+  const powerSensor = c.element_power ? stateOf(hass, c.element_power) : null;
+  const wattsRaw = powerSensor && !BAD_STATES.includes(String(powerSensor.state).toLowerCase()) ? Number(powerSensor.state) : NaN;
+  const watts = Number.isFinite(wattsRaw) ? wattsRaw : null;
+  const todaySensor = c.energy_today ? validState(hass, c.energy_today) : null;
+  const todayKwh = todaySensor && Number.isFinite(Number(todaySensor.state)) ? Number(todaySensor.state) : null;
+  const elementValue = elementSensor ? String(elementSensor.state).toLowerCase() : null;
+  const element = !c.element_state
+    ? null
+    : elementValue === "on"
+      ? { text: watts === null ? "Heating" : `Heating ${fmtPowerKw(watts / 1000)}`, tone: "ok" }
+      : elementValue === "off"
+        ? { text: watts === null ? "Idle" : `Idle ${fmtPowerKw(watts / 1000)}`, tone: "idle" }
+        : { text: "Meter unavailable", tone: "warn" };
+  const boostShort = c.boost_reason ? ((stateOf(hass, c.boost_reason) || {}).attributes || {}).short || null : null;
   const control =
     operating && operating.state === "guest"
       ? { text: "12 h override", tone: "warn" }
@@ -878,6 +894,9 @@ export function hotWaterModel(hass, c, timeZone = "Australia/Hobart") {
           : { text: "Status unknown", tone: "idle" };
   return {
     temperature: tempValue === null ? null : tempValue.toFixed(1),
+    element,
+    energyToday: todayKwh === null ? null : fmtKwh(todayKwh),
+    boostShort,
     mode: mode ? niceText(mode.state) : null,
     target: targetValue,
     control,
@@ -1102,14 +1121,18 @@ class ThermowattHomePage extends BaseUi {
     if (this._weather) this._weather.hass = hass;
     const hw = hotWaterModel(hass, c.hot_water, c.timezone);
     const fact = (k, v, tone, sub) => `<div class="fact${toneClass(tone)}"><div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(v ?? "—")}</div>${sub ? `<div class="s">${escapeHtml(sub)}</div>` : ""}</div>`;
-    const polls = `Last poll ${hw.lastPoll || "—"} · next ${hw.nextPoll || "—"}`;
+    const setting = hw.element ? `${hw.mode ?? "—"}${hw.target === null ? "" : `, target ${hw.target} °C`} · ` : "";
+    const polls = `${setting}Last poll ${hw.lastPoll || "—"} · next ${hw.nextPoll || "—"}`;
+    const heaterFact = hw.element
+      ? fact("Element", hw.element.text, hw.element.tone, hw.energyToday === null ? null : `Today ${hw.energyToday}`)
+      : fact("Heater", hw.mode, null, hw.target === null ? null : `Target ${hw.target} °C`);
     this._set(
       "hot",
       JSON.stringify(hw),
       `<div class="h">${iconHtml("mdi:water-boiler")}<div class="t">Hot water</div><span class="chip${toneClass(hw.control.tone)}">${escapeHtml(hw.control.text)}</span></div>
        <div class="top"><div><div class="big">${escapeHtml(hw.temperature ?? "—")}${hw.temperature === null ? "" : '<span class="unit">°C</span>'}</div><div class="lab">Water temperature</div></div>
-       <div class="facts" style="--n:1">${fact("Heater", hw.mode, null, hw.target === null ? null : `Target ${hw.target} °C`)}</div></div>
-       <div class="facts" style="--n:2">${fact("Tariff", hw.tariff.text, hw.tariff.tone)}${fact("Solar boost", hw.boost.text, hw.boost.tone)}<div style="grid-column:1 / -1">${fact("Next", hw.nextAction)}</div></div>
+       <div class="facts" style="--n:1">${heaterFact}</div></div>
+       <div class="facts" style="--n:2">${fact("Tariff", hw.tariff.text, hw.tariff.tone)}${fact("Solar boost", hw.boost.text, hw.boost.tone, hw.boostShort)}<div style="grid-column:1 / -1">${fact("Next", hw.nextAction)}</div></div>
        <div class="foot">${escapeHtml(polls)}</div>`
     );
     const doors = c.doors || {};

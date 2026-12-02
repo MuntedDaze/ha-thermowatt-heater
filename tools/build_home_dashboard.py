@@ -1259,6 +1259,19 @@ def system_health_extra(ent):
     return "\n".join(parts)
 
 
+def hot_water_meter_entities(ent):
+    """Element power and energy today for the Home hot water summary, when the owner mapped the circuit meter."""
+    node = ent.mapping.get("hot_water_meter") or {}
+    found = {}
+    if node.get("power"):
+        ent.used[node["power"]] = "home_mapping"
+        found["element_power"] = node["power"]
+    if node.get("energy"):
+        ent.used["sensor.home_hot_water_meter"] = "home_energy_package"
+        found["energy_today"] = "sensor.home_hot_water_meter"
+    return found
+
+
 def system_panel(ent, columns=12):
     template = (
         SYSTEM_PANEL_TEMPLATE.replace("@@BAD@@", BAD)
@@ -1531,6 +1544,9 @@ def home_page_card(ent):
             "operating": ent.thermowatt("sensor", "Hot water operating mode"),
             "tariff": ent.thermowatt("sensor", "Current tariff"),
             "boost": ent.thermowatt("sensor", "Solar boost status"),
+            "boost_reason": ent.thermowatt("sensor", "Solar boost reason"),
+            "element_state": ent.thermowatt("sensor", "Hot water measured element state"),
+            **hot_water_meter_entities(ent),
             "boost_enabled": ent.thermowatt("switch", "Enable optional solar boost"),
             "next_action": ent.thermowatt("sensor", "Next intended action"),
             "last_poll": last_poll,
@@ -2254,6 +2270,9 @@ def build_package(mapping=None):
             "sensor.home_house_energy_total",
         ),
     }
+    hot_water_energy = (mapping.get("hot_water_meter") or {}).get("energy")
+    if hot_water_energy:
+        meters["hot_water"] = ("home_hot_water_meter", "Home hot water meter", hot_water_energy)
     meter_id = {k: f"sensor.{v[0]}" for k, v in meters.items()}
     midnight = "now().replace(hour=0, minute=0, second=0, microsecond=0)"
 

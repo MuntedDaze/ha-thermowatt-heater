@@ -18,6 +18,11 @@ utility_meter:
     unique_id: home_consumption_meter
     source: sensor.home_house_energy_total
     cycle: daily
+  home_hot_water_meter:
+    name: Home hot water meter
+    unique_id: home_hot_water_meter
+    source: sensor.hot_water_meter_energy
+    cycle: daily
 sensor:
 - platform: integration
   name: Home house energy total

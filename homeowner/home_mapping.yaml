@@ -87,3 +87,9 @@ system_health:
     - {name: Oven meter, entity: sensor.oven_meter_power}
   emhass_generated: input_datetime.emhass_forecast_generated
   pv_forecast: sensor.p_pv_forecast
+
+# Dedicated hot water circuit meter (Shelly Pro 3EM channel A). Optional: the Home hot water summary shows the measured
+# element power and today's energy when named here; today's energy is a daily utility meter added to the energy package.
+hot_water_meter:
+  power: sensor.hot_water_meter_power
+  energy: sensor.hot_water_meter_energy

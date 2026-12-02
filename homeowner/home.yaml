@@ -28,6 +28,10 @@ views:
       operating: sensor.thermann_shadow_hot_water_operating_mode
       tariff: sensor.thermann_shadow_current_tariff
       boost: sensor.thermann_shadow_solar_boost_status
+      boost_reason: sensor.thermann_shadow_solar_boost_reason
+      element_state: sensor.thermann_shadow_hot_water_measured_element_state
+      element_power: sensor.hot_water_meter_power
+      energy_today: sensor.home_hot_water_meter
       boost_enabled: switch.thermann_shadow_enable_optional_solar_boost
       next_action: sensor.thermann_shadow_next_intended_action
       last_poll: sensor.home_last_successful_poll

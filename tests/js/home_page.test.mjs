@@ -216,3 +216,36 @@ test("a gap in daylight is not called an overnight shutdown", () => {
   const runs = mod.missingRuns(buckets, from, from + 22 * HOUR, from + 23 * HOUR);
   assert.equal(mod.describeGaps(runs, "Australia/Hobart").overnight, false);
 });
+
+// ----------------------------------------------------------------------------- measured element on the Home hot water card (2 Dec 2026)
+const HWM = { ...HW, element_state: "sensor.el", element_power: "sensor.elp", energy_today: "sensor.today", boost_reason: "sensor.why" };
+const measured = (over = {}) => mod.hotWaterModel({ states: hwStates({ "sensor.el": st("on"), "sensor.elp": st("3068"), "sensor.today": st("10.8"), "sensor.why": st("sustained_full_solar_required", { short: "needs more surplus" }), ...over }) }, HWM);
+
+test("a heating element shows measured power and today's energy", () => {
+  const m = measured();
+  assert.deepEqual(m.element, { text: "Heating 3.07 kW", tone: "ok" });
+  assert.equal(m.energyToday, "10.80 kWh");
+  assert.equal(m.boostShort, "needs more surplus"); // the controller's own phrase, not frontend logic
+});
+
+test("an idle element shows idle, and a measured zero stays a zero", () => {
+  assert.deepEqual(measured({ "sensor.el": st("off"), "sensor.elp": st("0") }).element, { text: "Idle 0 W", tone: "idle" });
+  assert.deepEqual(measured({ "sensor.el": st("off"), "sensor.elp": st("6.1") }).element, { text: "Idle 6 W", tone: "idle" });
+});
+
+test("an unavailable or unverified meter is a warning, never idle and never zero", () => {
+  for (const state of ["unavailable", "unknown", "none"]) {
+    const m = measured({ "sensor.el": st(state), "sensor.elp": st("unavailable") });
+    assert.deepEqual(m.element, { text: "Meter unavailable", tone: "warn" });
+  }
+  const noPower = measured({ "sensor.elp": st("unavailable") });
+  assert.equal(noPower.element.text, "Heating", "state known, power unknown: no number is invented");
+  assert.equal(measured({ "sensor.today": st("unavailable") }).energyToday, null, "today's energy unknown is a dash, not 0");
+});
+
+test("without a mapped meter the card keeps its established Heater fact", () => {
+  const m = mod.hotWaterModel({ states: hwStates() }, HW);
+  assert.equal(m.element, null);
+  assert.equal(m.energyToday, null);
+  assert.equal(m.boostShort, null);
+});

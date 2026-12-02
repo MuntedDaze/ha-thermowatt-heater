@@ -107,3 +107,16 @@ def test_reason_sensors_publish_a_why_attribute(tmp_path, monkeypatch):
 def test_boost_texts_describe_a_wait_not_a_fault(code):
     text = presentation.explain(code, 3.3, 10, 30).lower()
     assert "fault" not in text and "error" not in text
+
+
+def test_every_boost_reason_has_a_short_phrase_for_compact_displays():
+    boost = {c for c in re.findall(r'reject\("([a-z0-9_]+)"\)', SOURCE)} | {
+        "useful_solar_value_exceeds_margin",
+        "disabled",
+    }
+    missing = sorted(c for c in boost if presentation.short_reason(c) is None)
+    assert not missing, missing
+    assert (
+        presentation.short_reason(None) is None and presentation.short_reason("future_code") is None
+    )
+    assert all(len(p) <= 24 for p in presentation.REASON_SHORT.values()), "short means short"

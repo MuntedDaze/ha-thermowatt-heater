@@ -1022,11 +1022,15 @@ def test_estimate_requires_a_full_day_and_fresh_power():
 def test_daily_meters_keep_their_ids_and_use_measured_sources():
     package = build.build_package()
     meters = package["utility_meter"]
+    # unique IDs unchanged: the package upgrades in place and keeps accumulated data. The hot water meter is a new,
+    # additive daily meter on the dedicated circuit counter (a counter reset starts a new cycle).
     assert sorted(meters) == [
         "home_consumption_meter",
         "home_grid_export_meter",
         "home_grid_import_meter",
-    ]  # unique IDs unchanged: the package upgrades in place and keeps accumulated data
+        "home_hot_water_meter",
+    ]
+    assert meters["home_hot_water_meter"]["source"] == "sensor.hot_water_meter_energy"
     assert all(m["cycle"] == "daily" for m in meters.values())
     assert meters["home_grid_import_meter"]["source"] == IMPORT_TOTAL
     assert meters["home_grid_export_meter"]["source"] == EXPORT_TOTAL

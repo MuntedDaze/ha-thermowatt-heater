@@ -224,6 +224,31 @@ REASON_TEXT = {
 }
 
 
+# One short phrase per optional-boost reason, for compact displays (the Home hot water card). Owned here so no
+# dashboard has to interpret the code itself.
+REASON_SHORT = {
+    "disabled": "boost is off",
+    "boost_disabled": "boost is off",
+    "same_as_normal_target": "no extra heat needed",
+    "optional_budget_reserved_for_essential_heat": "saving commands",
+    "protective_exit_unresolved": "confirming OFF",
+    "solar_withdrawal_cooldown": "cooling down",
+    "verified_circuit_and_grid_required": "waiting for meters",
+    "fresh_temperature_required": "waiting for probe",
+    "inside_native_hysteresis_no_verified_heat": "tank still warm",
+    "sustained_full_solar_required": "needs more surplus",
+    "boost_cannot_finish_before_peak": "too late today",
+    "boost_value_below_switching_margin": "not worth it yet",
+    "forecast_doubts_sun_needs_longer_surplus": "forecast doubts sun",
+    "useful_solar_value_exceeds_margin": "solar worth using",
+}
+
+
+def short_reason(code):
+    """A short phrase for a boost reason code, or None when there is none (never a guess)."""
+    return REASON_SHORT.get(str(code)) if code not in (None, "") else None
+
+
 class _Blank(dict):
     def __missing__(self, key):
         return "the required"

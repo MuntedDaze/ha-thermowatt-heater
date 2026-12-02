@@ -11,7 +11,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from .naming import RETIRED_SENSORS as RETIRED  # noqa: F401 (re-exported)
 from .naming import device_info_fields, entity_id
 from .config import DOMAIN
-from .presentation import HELP, STATE_LABELS, Heartbeat, explain
+from .presentation import HELP, STATE_LABELS, Heartbeat, explain, short_reason
 
 # Sensors that publish a raw reason code. Each also carries a plain-language ``why`` attribute.
 REASON_KEYS = frozenset({"decision", "controller_reason", "boost_reason"})
@@ -190,6 +190,8 @@ class ShadowSensor(SensorEntity):
         attributes = {"explanation": HELP[self.key][1]} if self.key in HELP else None
         if self.key in REASON_KEYS:
             attributes = {**(attributes or {}), "why": self._why()}
+            if self.key == "boost_reason" and short_reason(self.native_value):
+                attributes["short"] = short_reason(self.native_value)
         return attributes
 
     def _why(self) -> str:
