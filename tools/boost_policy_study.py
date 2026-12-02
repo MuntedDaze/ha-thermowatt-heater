@@ -111,8 +111,8 @@ DAYS = {
 }
 
 
-def run(settings, pv, forecast_pv, days=5, ct=True, cls=sp.SimplePolicy, holes=False):
-    start = at(MON, 0)
+def run(settings, pv, forecast_pv, days=5, ct=True, cls=sp.SimplePolicy, holes=False, start=None):
+    start = start or at(MON, 0)
     policy, tank = cls(settings, TARIFFS), Tank(50.0, sp.BASELINE, settings)
     seen, last_cmd, forecast, sent = (50, start), None, (), []
     session = False
@@ -147,7 +147,9 @@ def run(settings, pv, forecast_pv, days=5, ct=True, cls=sp.SimplePolicy, holes=F
         if i % 30 == 0:
             seen = (round(tank.t), now)
             slots = []
-            for k in range(36):
+            for k in range(
+                36 if forecast_pv is not None else 0
+            ):  # None = no forecast at all (EMHASS missing)
                 if holes and k % 2 == 1:
                     continue  # an incomplete forecast: every second half hour is missing
                 mid = (now + timedelta(minutes=30 * k + 15)).astimezone(m.HOBART)
@@ -432,5 +434,114 @@ def main():
         Path(args.json).write_text(json.dumps(results, indent=2))
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and "--real" not in sys.argv:
     main()
+
+
+# --------------------------------------------------------------------------------------------------
+# Real-data replay: drive the same simulator from the measured surplus the controller itself recorded.
+def real_surplus_by_minute(csv_path, tz_hours=11):
+    """{local minute: kW of surplus before the element} from sensor.thermann_shadow_measured_surplus_excluding_element.
+
+    A value is carried forward for at most 10 minutes; beyond that the minute is unknown and replays as no surplus
+    (conservative). Unavailable states are unknown, never zero surplus credited and never invented."""
+    import csv
+    from datetime import datetime, timedelta, timezone
+
+    rows = []
+    with open(csv_path, newline="", encoding="utf-8-sig") as handle:
+        for row in csv.DictReader(handle):
+            if row["entity_id"] != "sensor.thermann_shadow_measured_surplus_excluding_element":
+                continue
+            try:
+                at_ = datetime.fromisoformat(row["last_changed"].replace("Z", "+00:00"))
+                value = float(row["state"])
+            except ValueError:
+                rows.append(
+                    (datetime.fromisoformat(row["last_changed"].replace("Z", "+00:00")), None)
+                )
+                continue
+            rows.append((at_, value))
+    rows.sort(key=lambda r: r[0])
+    out = {}
+    local = timezone(timedelta(hours=tz_hours))
+    for (t, v), (t2, _) in zip(rows, rows[1:]):
+        if v is None:
+            continue
+        end = min(t2, t + timedelta(minutes=10))
+        cursor = t.replace(second=0, microsecond=0)
+        while cursor < end:
+            out[cursor.astimezone(local).replace(tzinfo=None)] = v
+            cursor += timedelta(minutes=1)
+    return out
+
+
+def real_study(csv_path, days):
+    surplus = real_surplus_by_minute(csv_path)
+
+    def pv_for(loc):
+        return surplus.get(loc.replace(tzinfo=None, second=0, microsecond=0), 0.0) + HOUSE_KW
+
+    def oracle_forecast(
+        loc,
+    ):  # a perfect forecast: the surplus that really happened, smoothed over the half hour
+        base = loc.replace(tzinfo=None, minute=(loc.minute // 30) * 30, second=0, microsecond=0)
+        vals = [surplus.get(base + timedelta(minutes=k), 0.0) for k in range(30)]
+        return sum(vals) / 30 + HOUSE_KW
+
+    candidates = {"veto (today)": sp.PolicySettings()}
+    for n in (10, 15, 20, 30):
+        candidates[f"N = {n}"] = replace(
+            sp.PolicySettings(),
+            forecast_doubt="persist",
+            qualify_doubtful=timedelta(minutes=n),
+            boost_withdraw=timedelta(minutes=n),
+        )
+    scenarios = {
+        "no forecast": None,
+        "forecast pessimistic": cloudy,
+        "perfect forecast": oracle_forecast,
+    }
+    print(
+        f"### Real recorded surplus replay: {len(days)} weekdays {days[0]:%d %b} to {days[-1]:%d %b}\n"
+    )
+    print(
+        "| forecast | policy | boost starts | withdrawn | solar boost kWh | grid boost kWh | commands | max in 24h | budget-blocked min | net A$ |"
+    )
+    print("|---|---|---|---|---|---|---|---|---|---|")
+    for sname, fpv in scenarios.items():
+        for name, settings in candidates.items():
+            tot = dict(
+                boost_starts=0,
+                withdrawals=0,
+                solar_boost_kwh=0.0,
+                grid_boost_kwh=0.0,
+                commands=0,
+                max_cmds_24h=0,
+                budget_blocked_min=0,
+                net_aud=0.0,
+            )
+            for day in days:
+                start = datetime(day.year, day.month, day.day, tzinfo=m.HOBART).astimezone(m.UTC)
+                r = run(settings, pv_for, fpv, 1, True, sp.SimplePolicy, start=start)
+                for k in (
+                    "boost_starts",
+                    "withdrawals",
+                    "solar_boost_kwh",
+                    "grid_boost_kwh",
+                    "commands",
+                    "budget_blocked_min",
+                    "net_aud",
+                ):
+                    tot[k] += r[k]
+                tot["max_cmds_24h"] = max(tot["max_cmds_24h"], r["max_cmds_24h"])
+            print(
+                f"| {sname} | {name} | {tot['boost_starts']} | {tot['withdrawals']} | {tot['solar_boost_kwh']:.1f} | {tot['grid_boost_kwh']:.1f} | {tot['commands']} | {tot['max_cmds_24h']} | {tot['budget_blocked_min']} | {tot['net_aud']:.2f} |"
+            )
+
+
+if __name__ == "__main__" and "--real" in sys.argv:
+    from datetime import date, datetime
+
+    path = sys.argv[sys.argv.index("--real") + 1]
+    real_study(path, [date(2026, 11, d) for d in (23, 24, 25, 26, 27, 30)] + [date(2026, 12, 1)])
