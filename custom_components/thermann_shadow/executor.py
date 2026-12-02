@@ -546,7 +546,10 @@ class Executor:
             ct_free_valid and site_quality == "consistent_measured_site_power"
         )
         switching_transient = bool(
-            getattr(runtime, "circuit_switching_transient", False)
+            (
+                getattr(runtime, "circuit_switching_transient", False)
+                or getattr(runtime, "circuit_switch_pending", False)
+            )
             and not runtime.solar_input_loss_pending
         )
         if grid is not None:

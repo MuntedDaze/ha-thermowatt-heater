@@ -185,7 +185,7 @@ REASON_TEXT = {
         "Grid sign or whole-house power balance is inconsistent, so optional solar is blocked."
     ),
     "heater_meter_switching_transition": (
-        "Hot water meter is between idle and full load during switching; waiting for a steady reading."
+        "The hot water element is switching; waiting for a steady circuit reading and matching post-switch grid reading."
     ),
     # --- policy decisions (decision, controller_reason) ---
     "baseline": "Holding the baseline temperature.",

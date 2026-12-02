@@ -4,24 +4,36 @@
 
 - **Circuit-meter commissioning readiness:** Debounce brief switching
   transients (`power_ambiguous`, <= 15 s after a prior valid reading) while
-  failing closed immediately on genuine meter faults (`unavailable`, `stale`,
-  `unit_invalid`, `power_implausible`, `unverified`) with no silent downgrade
-  to CT-free operation. Pair steady-state circuit readings against slower
-  fallback grid sources (e.g. 60 s cadence within the 120 s freshness window)
-  only when the element stayed continuously steady since before the grid
-  observation. Preserve 62 °C → 70 °C measured-boost qualification while in
-  shadow/disabled or `confirming` states.
+  preserving the last valid element state across ambiguous ramps so `OFF →
+  ambiguous → ON` and `ON → ambiguous → OFF` transitions always enforce the
+  true post-switch boundary and never pair pre-switch grid power with
+  post-switch circuit power. Treat a post-switch circuit reading awaiting its
+  first fresh post-switch grid observation (including delayed pre-switch grid
+  delivery, bounded by `grid_max_age_seconds`) as a bounded switching
+  transition: no transitional sample is added and no new optional start is
+  allowed, while an already-authorised boost continues cleanly until the next
+  post-switch grid report arrives. Fail closed immediately on genuine meter
+  faults (`unavailable`, `stale`, `unit_invalid`, `power_implausible`,
+  `unverified`, persistent ambiguity > 15 s), pending expiry, or source
+  changes with no silent downgrade to CT-free operation. Pair steady-state
+  circuit readings against slower fallback grid sources (e.g. 60 s cadence
+  within the 120 s freshness window) only when the element stayed continuously
+  steady since before the grid observation. Preserve 62 °C → 70 °C
+  measured-boost qualification while in shadow/disabled or `confirming` states.
 - **Complete plain-English explanations:** Add and correct reason explanations
   across all emitted decision, controller, boost, grid-sanity, and operational
   codes (`owner_override`, `12hr_override`, `not_qualified`,
   `heater_meter_switching_transition`, `confirming_*`, `cloud_health_*`).
 - **Dashboard & templates:** Preserve shared `sensor.home_energy_*` selector
   mappings and `source_entity` indicator across Home and Energy power-flow
-  cards; fix `sensor.home_self_consumption_today` availability when solar
-  generation is unavailable; distinguish healthy uncommissioned circuit meters
-  from unavailable meters on the Home card; display damped primary-recovery
-  hold state on the System view; fix mobile Device Energy container layout,
-  `≈$` estimate prefix, numeric parsing, repeated `setConfig()`, and fallback
+  cards; use the shared `sensor.home_energy_*` selector as the power input for
+  `home_energy_package.yaml` so energy accounting continues across valid
+  fallback periods without fabricating energy during unavailable periods; fix
+  `sensor.home_self_consumption_today` availability when solar generation is
+  unavailable; distinguish healthy uncommissioned circuit meters from
+  unavailable meters on the Home card; display damped primary-recovery hold
+  state on the System view; fix mobile Device Energy container layout, `≈$`
+  estimate prefix, numeric parsing, repeated `setConfig()`, and fallback
   diagnostics `why` rendering.
 - **Policy study & shadow evaluation tools:** Uncouple solar-boost withdrawal
   window from doubtful-forecast persistence in `tools/boost_policy_study.py`;
