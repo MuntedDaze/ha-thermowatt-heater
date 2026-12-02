@@ -1295,13 +1295,6 @@ DOORS_PANEL_TEMPLATE = (
 """
 )
 
-DOORS_NOTE = (
-    "Monitoring only: no garage Open/Close/Stop and no lock controls. The garage is "
-    "operated by its physical Tapo button, and a closed door contact does not mean "
-    "the front door is locked."
-)
-
-
 def doors_panel(ent, detailed=False, columns=12):
     template = (
         DOORS_PANEL_TEMPLATE.replace("@@BAD@@", BAD)
@@ -1309,7 +1302,7 @@ def doors_panel(ent, detailed=False, columns=12):
         .replace("@@GARAGE_STATUS@@", ent.tapo("sensor", "Garage Door Status"))
         .replace("@@FRONT_OPEN@@", ent.tapo("binary_sensor", "Front Door Open"))
         .replace("@@FRONT_STATUS@@", ent.tapo("sensor", "Front Door Lock Status"))
-        .replace("@@LINES@@", _js(DOORS_NOTE) if detailed else "")
+        .replace("@@LINES@@", "")
     )
     return panel_card(template, columns)
 
@@ -1451,31 +1444,13 @@ LIGHT_LABEL = "Evening lights"
 
 
 def lighting_view(ent):
-    """Lights page: every light with its brightness, why any light is missing, and the evening schedule."""
+    """Lights page: every light with its brightness (troubleshooting collapsed) and the optional evening schedule tiles."""
     lights = lights_card(ent)
     lights["diagnostics"] = True
     lights.pop("grid_options", None)
     on_automation, off_automation = LIGHTING_AUTOMATIONS
     for automation in LIGHTING_AUTOMATIONS:
         ent.used[automation] = "lighting_schedule_package"
-    schedule = panel_card(
-        model={
-            "title": "Evening lights schedule",
-            "icon": "mdi:weather-sunset",
-            "lines": [
-                'When switched on below: lights with the "'
-                + LIGHT_LABEL
-                + '" label turn ON two hours before '
-                "sunset (it follows the seasons and Tasmanian daylight saving by itself) and OFF at 01:00.",
-                "Switching a light yourself at any time always works: the schedule only acts at those two "
-                "moments and never turns a light back on or off afterwards.",
-                "Nothing is scheduled until the optional schedule file is installed (the install notes "
-                "explain how). Add the label to a light in Settings, Areas, labels and zones, Labels.",
-            ],
-        },
-        columns=12,
-    )
-
     def schedule_tile(automation, name, icon):
         known = [{"condition": "state", "entity": automation, "state": st} for st in ("on", "off")]
         return conditional(
@@ -1495,11 +1470,6 @@ def lighting_view(ent):
             12,
         )
 
-    missing = [
-        {"condition": "state", "entity": automation, "state_not": st}
-        for automation in (on_automation,)
-        for st in ("on", "off")
-    ]
     return {
         "title": "Lights",
         "path": "lights",
@@ -1508,25 +1478,14 @@ def lighting_view(ent):
         "dense_section_placement": True,
         "sections": [
             section(lights),
+            # Optional and opt-in: these two tiles exist only when the owner has installed the schedule package.
             section(
-                schedule,
                 schedule_tile(
                     on_automation,
                     "Evening lights on (2 h before sunset)",
                     "mdi:weather-sunset-down",
                 ),
                 schedule_tile(off_automation, "Evening lights off (01:00)", "mdi:weather-night"),
-                conditional(
-                    missing,
-                    note(
-                        "The evening schedule is not installed, so no lights are scheduled. See "
-                        "docs/owner/HOME_DASHBOARD.md (Lighting schedule) for the optional file.",
-                        12,
-                    ),
-                    12,
-                ),
-                settings_tile("sun.sun", "Edit automations", "/config/automation/dashboard", 12),
-                settings_tile("sun.sun", "Light labels", "/config/labels", 12),
             ),
         ],
     }
@@ -1860,12 +1819,6 @@ def build_views_native(ent):
                 heading("Doors (monitoring only)", "mdi:shield-home", "subtitle"),
                 *door_tiles(ent, 6),
                 *door_detail(ent),
-                note(
-                    "Monitoring only: no garage Open/Close/Stop and no lock controls. The garage is "
-                    "operated by its physical Tapo button, and a closed door contact does not mean "
-                    "the front door is locked.",
-                    12,
-                ),
             ),
             *(
                 [section(history("Door contacts, last 7 days", contacts, 168, 12), span_columns=2)]

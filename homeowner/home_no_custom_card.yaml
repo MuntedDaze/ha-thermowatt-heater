@@ -2320,11 +2320,6 @@ views:
       vertical: false
       grid_options:
         columns: 12
-    - type: markdown
-      content: 'Monitoring only: no garage Open/Close/Stop and no lock controls. The garage is operated
-        by its physical Tapo button, and a closed door contact does not mean the front door is locked.'
-      grid_options:
-        columns: 12
   - type: grid
     cards:
     - type: history-graph

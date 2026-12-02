@@ -759,11 +759,11 @@ class ThermowattLightsCard extends BaseUi {
     if (found.unavailable && !this._config.diagnostics) body += `<p class="note small">${found.unavailable} unavailable light${found.unavailable === 1 ? " is" : "s are"} not shown.</p>`;
     if (this._config.diagnostics) {
       const row = (r) => `<li><b>${escapeHtml(r.name)}</b> <code>${escapeHtml(r.entityId)}</code><br><span>${escapeHtml(r.reason)}</span></li>`;
-      body += `<details class="diag" open><summary>Why some lights are not shown (${found.excluded.length})</summary>${found.excluded.length ? `<ul>${found.excluded.map(row).join("")}</ul>` : '<p class="note small">Every light entity Home Assistant has loaded is shown above.</p>'}</details>`;
+      body += `<details class="diag"><summary>Troubleshooting: why some lights are not shown (${found.excluded.length})</summary>${found.excluded.length ? `<ul>${found.excluded.map(row).join("")}</ul>` : '<p class="note small">Every light entity Home Assistant has loaded is shown above.</p>'}</details>`;
       if (found.candidates.length) {
-        body += `<details class="diag" open><summary>Switches that look like lamps (${found.candidates.length})</summary><p class="note small">Home Assistant lists these as switches, not lights. To show one here, add the label <b>${escapeHtml(this._config.show_as_light_label)}</b> to it in Settings → Areas, labels &amp; zones → Labels.</p><ul>${found.candidates.map((r) => `<li><b>${escapeHtml(r.name)}</b> <code>${escapeHtml(r.entityId)}</code> <span>(${escapeHtml(r.state)})</span></li>`).join("")}</ul></details>`;
+        body += `<details class="diag"><summary>Troubleshooting: switches that look like lamps (${found.candidates.length})</summary><p class="note small">Home Assistant lists these as switches, not lights. To show one here, add the label <b>${escapeHtml(this._config.show_as_light_label)}</b> to it in Settings → Areas, labels &amp; zones → Labels.</p><ul>${found.candidates.map((r) => `<li><b>${escapeHtml(r.name)}</b> <code>${escapeHtml(r.entityId)}</code> <span>(${escapeHtml(r.state)})</span></li>`).join("")}</ul></details>`;
       }
-      body += '<p class="note small">A light Home Assistant has disabled, or an entity of another type, is not in this list. Settings → Devices &amp; services → Entities shows disabled entities.</p>';
+      body += '<details class="diag"><summary>Troubleshooting: a light that never appears</summary><p class="note small">A light Home Assistant has disabled, or an entity of another type, is not in this list. Settings → Devices &amp; services → Entities shows disabled entities.</p></details>';
     }
     this._root.innerHTML = `<ha-card><style>${UI_CSS}
       .lights{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(168px,1fr))}

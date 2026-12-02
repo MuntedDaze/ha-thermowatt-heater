@@ -1488,19 +1488,6 @@ views:
       diagnostics: true
   - type: grid
     cards:
-    - type: custom:thermowatt-panel-card
-      grid_options:
-        columns: 12
-      model:
-        title: Evening lights schedule
-        icon: mdi:weather-sunset
-        lines:
-        - 'When switched on below: lights with the "Evening lights" label turn ON two hours before
-          sunset (it follows the seasons and Tasmanian daylight saving by itself) and OFF at 01:00.'
-        - 'Switching a light yourself at any time always works: the schedule only acts at those two
-          moments and never turns a light back on or off afterwards.'
-        - Nothing is scheduled until the optional schedule file is installed (the install notes explain
-          how). Add the label to a light in Settings, Areas, labels and zones, Labels.
     - type: conditional
       conditions:
       - condition: or
@@ -1573,50 +1560,6 @@ views:
         vertical: false
       grid_options:
         columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: automation.evening_lights_on
-        state_not: 'on'
-      - condition: state
-        entity: automation.evening_lights_on
-        state_not: 'off'
-      card:
-        type: markdown
-        content: The evening schedule is not installed, so no lights are scheduled. See docs/owner/HOME_DASHBOARD.md
-          (Lighting schedule) for the optional file.
-        grid_options:
-          columns: 12
-      grid_options:
-        columns: 12
-    - type: tile
-      entity: sun.sun
-      hide_state: true
-      name: Edit automations
-      icon: mdi:cog-outline
-      vertical: false
-      tap_action:
-        action: navigate
-        navigation_path: /config/automation/dashboard
-      icon_tap_action:
-        action: navigate
-        navigation_path: /config/automation/dashboard
-      grid_options:
-        columns: 12
-    - type: tile
-      entity: sun.sun
-      hide_state: true
-      name: Light labels
-      icon: mdi:cog-outline
-      vertical: false
-      tap_action:
-        action: navigate
-        navigation_path: /config/labels
-      icon_tap_action:
-        action: navigate
-        navigation_path: /config/labels
-      grid_options:
-        columns: 12
 - title: Doors
   path: doors
   type: sections
@@ -1641,9 +1584,7 @@ views:
         \ if gp == 'Not closed' else 'idle'), 'detail': tail(gs) or none},\n    {'label': 'Front\
         \ door', 'value': 'Open' if fo == 'on' else ('Closed' if fo == 'off' else 'Unknown'),\n \
         \    'tone': 'warn' if fo == 'on' else ('ok' if fo == 'off' else 'idle'), 'detail': tail(fs)\
-        \ or none}\n  ],\n  'columns': 2,\n  'lines': [\"Monitoring only: no garage Open/Close/Stop\
-        \ and no lock controls. The garage is operated by its physical Tapo button, and a closed\
-        \ door contact does not mean the front door is locked.\"]\n} | tojson }}\n"
+        \ or none}\n  ],\n  'columns': 2,\n  'lines': []\n} | tojson }}\n"
       model: 12
     - type: history-graph
       title: Door contacts, last 7 days

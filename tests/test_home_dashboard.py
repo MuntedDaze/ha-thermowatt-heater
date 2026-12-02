@@ -405,8 +405,6 @@ def test_settings_navigation_is_compact_and_correct(home):
     assert paths == {
         "/config/integrations/integration/thermann_shadow",
         "/config/integrations/integration/tapo_smart_controller",
-        "/config/automation/dashboard",  # Lights page: edit the evening schedule
-        "/config/labels",  # Lights page: label a light
     }
     for item in walk(view(data, "hot-water")):
         if item.get("icon") == "mdi:cog-outline" and item["type"] == "tile":
@@ -635,7 +633,8 @@ def test_doors_view_shows_plain_status_and_never_implies_locked(home):
     assert (front["value"], front["tone"]) == ("Closed", "ok")
     assert front["detail"] == "lock status not available through Home Assistant"
     assert model["badge"]["text"] == "Monitoring only"
-    assert "does not mean the front door is locked" in model["lines"][0]
+    # the long explanatory paragraph is gone: the pill and the concise status are the whole message
+    assert not model["lines"]
     text = json.dumps(model)
     assert "lock_integration_unavailable" not in text and "Locked" not in text
     # an open or unknown contact is never shown as healthy
@@ -1650,3 +1649,29 @@ def test_panel_templates_are_valid_for_every_view(home, generic):
                     model = panel_json(card, states)
                     assert isinstance(model, dict) and model["title"]
                     assert "{{" not in json.dumps(model) and "{%" not in json.dumps(model)
+
+
+def test_lights_page_is_just_the_lights_and_the_optional_schedule_tiles(home):
+    """No explanatory panel, no 'not installed' note, no setup links on the everyday page."""
+    data, _ = home
+    page = view(data, "lights")
+    text = json.dumps(page)
+    for removed in ("two hours before", "optional schedule file", "Light labels", "Edit automations"):
+        assert removed not in text
+    sections = page["sections"]
+    assert len(sections) == 2
+    assert [c["type"] for c in sections[0]["cards"]] == ["custom:thermowatt-lights-card"]
+    # schedule tiles appear only when the owner's opt-in automations exist (conditional on their state)
+    assert all(c["type"] == "conditional" for c in sections[1]["cards"])
+    # discovery troubleshooting stays available, collapsed, inside the lights card
+    js = (ROOT / "homeowner/www/thermowatt-power-flow-card.js").read_text(encoding="utf-8")
+    assert '<details class="diag" open>' not in js
+    assert "Troubleshooting: why some lights are not shown" in js
+
+
+def test_doors_page_keeps_monitoring_only_without_a_paragraph_or_lock_claims(home):
+    data, _ = home
+    text = json.dumps(view(data, "doors"))
+    assert "Monitoring only: no garage" not in text and "physical Tapo button" not in text
+    assert "Locked" not in text and "mdi:lock" not in text
+    assert "lock" not in json.dumps([a for a in actions(data) if "door" in json.dumps(a).lower()])
