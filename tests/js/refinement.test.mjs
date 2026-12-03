@@ -552,3 +552,65 @@ test("power-flow 4-KPI strip switches to 2 columns on narrow mobile containers a
   const lane = mod.laneSvg({ kind: "lines", unit: "W", series: [{ label: "A", color: "solar", type: "line", points: [] }] }, { width: 320, from: T0, to: T0 + 24 * HOUR, showAxis: true });
   assert.equal(lane.plot.x1, 300);
 });
+
+test("tablet polish keeps Home Hot water columns aligned, formats daily KPIs to 2 decimals with baseline alignment, and aligns energy KPIs", async () => {
+  const fs = await import("node:fs");
+  const js = fs.readFileSync(new URL("../../homeowner/www/thermowatt-power-flow-card.js", import.meta.url), "utf8");
+  // Home Hot water .top shares the same 2-column track grid and column-gap as .facts
+  assert.ok(js.includes(".top{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:calc(var(--u)*.8);align-items:start}"));
+  // Power-flow KPI tiles align values along one bottom baseline with tabular numerals and nowrap
+  assert.ok(js.includes(".kpi{min-width:0;display:flex;flex-direction:column;justify-content:space-between;"));
+  assert.ok(js.includes("font-variant-numeric:tabular-nums;white-space:nowrap"));
+  // Power-flow daily KPI strip renders 2 decimal places while preserving lower-bound and unavailable markers
+  const prevDoc = globalThis.document;
+  const prevCe = globalThis.customElements;
+  const prevWin = globalThis.window;
+  const { ThermowattPowerFlowCard } = await (async () => {
+    const reg = new Map();
+    globalThis.customElements = { get: (n) => reg.get(n), define: (n, c) => reg.set(n, c) };
+    globalThis.window = { customCards: [] };
+    await import(`../../homeowner/www/thermowatt-power-flow-card.js?kpi_polish=${Date.now()}`);
+    return { ThermowattPowerFlowCard: reg.get("thermowatt-power-flow-card") };
+  })();
+  try {
+    const card = new ThermowattPowerFlowCard();
+    const sr = { innerHTML: "" };
+    card.attachShadow = () => sr;
+    card.setConfig({
+      solar_entity: "sensor.pv",
+      house_entity: "sensor.house",
+      grid_entity: "sensor.grid",
+      today: { solar: "sensor.solar_today", used: "sensor.used_today", status: "sensor.daily_status", import: "sensor.imp", export: "sensor.exp" },
+    });
+    const nowIso = new Date().toISOString();
+    card._today = { solar: 13.6, import: { kwh: 8.79, incomplete: true }, export: { kwh: 7.45, incomplete: false } };
+    card.hass = {
+      states: {
+        "sensor.pv": { state: "2500", last_updated: nowIso, attributes: { unit_of_measurement: "W" } },
+        "sensor.house": { state: "1500", last_updated: nowIso, attributes: { unit_of_measurement: "W" } },
+        "sensor.grid": { state: "1000", last_updated: nowIso, attributes: { unit_of_measurement: "W" } },
+        "sensor.solar_today": { state: "13.6", last_updated: nowIso, attributes: { unit_of_measurement: "kWh" } },
+        "sensor.used_today": { state: "6.01", last_updated: nowIso, attributes: { unit_of_measurement: "kWh" } },
+        "sensor.daily_status": { state: "ready", last_updated: nowIso, attributes: {} },
+      },
+    };
+    assert.match(sr.innerHTML, />13\.60<span class="unit">kWh<\/span>/);
+    assert.match(sr.innerHTML, />6\.01<span class="unit">kWh<\/span>/);
+    assert.match(sr.innerHTML, />≥ 8\.79<span class="unit">kWh<\/span>/);
+    assert.match(sr.innerHTML, />7\.45<span class="unit">kWh<\/span>/);
+    // Missing values stay an em dash, never 0.00
+    card._today = { solar: null, import: null, export: null };
+    card.hass = {
+      states: {
+        ...card._hass.states,
+        "sensor.solar_today": { state: "unavailable", last_updated: nowIso, attributes: { unit_of_measurement: "kWh" } },
+        "sensor.daily_status": { state: "collecting_first_day", last_updated: nowIso, attributes: {} },
+      },
+    };
+    assert.equal((sr.innerHTML.match(/<div class="val">—<\/div>/g) || []).length, 4);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.customElements = prevCe;
+    globalThis.window = prevWin;
+  }
+});

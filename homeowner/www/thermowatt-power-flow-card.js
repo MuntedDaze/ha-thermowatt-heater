@@ -335,7 +335,7 @@ class ThermowattPowerFlowCard extends Base {
       if (value === null || value === undefined) return `<div class="kpi t-${tone}"><div class="lab">${label}</div><div class="val">—</div></div>`;
       const kwh = typeof value === "number" ? value : value.kwh;
       const lower = typeof value === "object" && value.incomplete ? "≥ " : "";
-      return `<div class="kpi t-${tone}"><div class="lab">${label}</div><div class="val">${lower}${kwh.toFixed(kwh < 10 ? 2 : 1)}<span class="unit">kWh</span></div></div>`;
+      return `<div class="kpi t-${tone}"><div class="lab">${label}</div><div class="val">${lower}${kwh.toFixed(2)}<span class="unit">kWh</span></div></div>`;
     };
     const withUsed = Boolean(c.today && c.today.used);
     const strip = today
@@ -348,24 +348,25 @@ class ThermowattPowerFlowCard extends Base {
         .flow{flex:none;min-height:0;max-width:none;margin:0;display:flex;align-items:center;justify-content:center}
         .flow svg{width:auto;max-width:100%;height:calc(var(--u,11px)*17.5)}
         .flow svg text{font-size:17px}.flow svg text:nth-of-type(n+1):not([font-weight]){font-size:16px}
-        .kpis{margin-top:0;gap:calc(var(--u,11px)*.48)}
-        .kpi{padding:calc(var(--u,11px)*.55) calc(var(--u,11px)*.62);border-radius:calc(var(--u,11px)*1.05)}
-        .kpi .lab{font-size:max(13px,calc(var(--u,11px)*1.06));text-transform:none;letter-spacing:.01em;line-height:1.15}
-        .kpi .val{font-size:max(18.5px,calc(var(--u,11px)*1.58));margin-top:calc(var(--u,11px)*.18);white-space:nowrap}
-        .kpi .unit{font-size:max(12.5px,.6em);margin-left:.14em}
+        .kpis{margin-top:0;gap:calc(var(--u,11px)*.45)}
+        .kpi{padding:calc(var(--u,11px)*.52) calc(var(--u,11px)*.5);gap:calc(var(--u,11px)*.28);border-radius:calc(var(--u,11px)*1.05)}
+        .kpi .lab{font-size:max(12.5px,calc(var(--u,11px)*1.04));text-transform:none;letter-spacing:.01em;line-height:1.15}
+        .kpi .val{font-size:clamp(14px,4.1cqw,20px);margin-top:auto;line-height:1.15;white-space:nowrap}
+        .kpi .unit{font-size:max(10.5px,.58em);margin-left:.14em}
+        @container (max-width:360px){.kpis.k4 .kpi .val{font-size:clamp(18px,6cqw,24px)}}
         @media (max-width:759px){.flow svg{width:100%;height:auto;max-height:calc(var(--u,11px)*24)}}`
       : "";
     this._root.innerHTML =
       `<ha-card><style>${UI_CSS}
         .flow{max-width:${Math.max(280, Math.min(460, Number(c.diagram_max_width) || 460))}px;width:100%;margin:0 auto}
-        .kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:auto}
+        .kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:auto}
         .kpis.k4{grid-template-columns:repeat(4,minmax(0,1fr))}
         @container (max-width:360px){.kpis.k4{grid-template-columns:repeat(2,minmax(0,1fr))}}
-        .kpi{min-width:0}
-        .kpi{padding:10px 12px;border-radius:14px;background:color-mix(in srgb,var(--primary-text-color) 6%,transparent)}
-        .kpi .lab{font-size:12.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--secondary-text-color)}
-        .kpi .val{font-size:clamp(20px,6cqw,28px);font-weight:600;margin-top:2px;color:var(--tw-tone)}
-        .kpi .unit{font-size:.55em;font-weight:400;margin-left:.2em;color:var(--secondary-text-color)}
+        .kpi{min-width:0;display:flex;flex-direction:column;justify-content:space-between;gap:6px;padding:10px 10px;border-radius:14px;background:color-mix(in srgb,var(--primary-text-color) 6%,transparent)}
+        .kpi .lab{font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;line-height:1.2;color:var(--secondary-text-color)}
+        .kpi .val{margin-top:auto;font-size:clamp(14px,4.2cqw,24px);font-weight:600;line-height:1.15;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--tw-tone)}
+        .kpi .unit{font-size:.58em;font-weight:400;margin-left:.16em;color:var(--secondary-text-color)}
+        @container (max-width:360px){.kpis.k4 .kpi .val{font-size:clamp(18px,6cqw,24px)}}
         ${compact}
       </style>` +
       `<div class="head">${iconHtml("mdi:flash")}<div class="title">${escapeHtml(title)}</div><span class="chip t-${gridTone}">${escapeHtml(model.gridLabel)}</span></div>` +
@@ -482,9 +483,9 @@ const UI_CSS = `
   .group h4{margin:0 0 4px;font-size:13px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color)}
   .row{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:8px 0;border-top:1px solid var(--divider-color,#444)}
   .row:first-of-type{border-top:0}
-  .row .k{font-size:14.5px;color:var(--secondary-text-color)}
-  .row .v{font-size:15.5px;font-weight:500;text-align:right;display:flex;align-items:center;gap:9px;color:var(--primary-text-color)}
-  .dot{flex:none;width:10px;height:10px;border-radius:50%;background:var(--tw-tone,var(--tw-idle))}
+  .row .k{font-size:14.5px;color:var(--secondary-text-color);flex:0 1 auto}
+  .row .v{font-size:15.5px;font-weight:500;text-align:right;line-height:1.35;min-width:0;font-variant-numeric:tabular-nums;color:var(--primary-text-color)}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px;vertical-align:0;background:var(--tw-tone,var(--tw-idle))}
   .note{margin:0;font-size:13.5px;line-height:1.45;color:var(--secondary-text-color)}
   .note b,.note strong{color:var(--primary-text-color)}
   .actions{display:grid;gap:8px}
@@ -705,7 +706,10 @@ const PANEL_EXTRA_CSS = `
   .gcard{padding:12px 14px;border-radius:14px;background:color-mix(in srgb,var(--primary-text-color) 5%,transparent)}
   .gcard h4{margin:0 0 4px}
   details.collapsed{margin-top:2px}
-  details.collapsed summary{cursor:pointer;font-size:14px;color:var(--secondary-text-color);min-height:34px;display:flex;align-items:center}
+  details.collapsed summary{list-style:none;cursor:pointer;font-size:14px;color:var(--secondary-text-color);min-height:34px;display:flex;align-items:center;gap:6px}
+  details.collapsed summary::-webkit-details-marker{display:none}
+  details.collapsed summary::before{content:"▸";display:inline-block;width:.9em;color:var(--secondary-text-color)}
+  details.collapsed[open] summary::before{content:"▾"}
 `;
 
 /* ------------------------------------------------------------------------------------------------
@@ -1084,7 +1088,7 @@ const HOME_CSS = `
   :host{display:block;--u:11px}
   *{box-sizing:border-box}
   .grid{display:grid;gap:calc(var(--u)*.8);padding:calc(var(--u)*.6) calc(var(--u)*.7);align-content:start;
-    grid-template-columns:minmax(0,1.08fr) minmax(0,.96fr) minmax(0,1fr);grid-template-rows:auto auto auto;
+    grid-template-columns:minmax(0,1.06fr) minmax(0,1fr) minmax(0,.94fr);grid-template-rows:auto auto auto;
     grid-template-areas:"energy hot wx" "b0 b1 wx" "strip strip strip"}
   .grid[data-mode=two]{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"energy hot" "b0 b1" "wx wx" "strip strip"}
   .grid[data-mode=one]{grid-template-columns:minmax(0,1fr);grid-template-areas:"strip" "energy" "hot" "b0" "b1" "wx"}
@@ -1109,16 +1113,17 @@ const HOME_CSS = `
   button.nav:hover{color:var(--primary-text-color)}button.nav:focus-visible{outline:2px solid var(--primary-color);border-radius:6px}
   .chip{display:inline-flex;align-items:center;padding:calc(var(--u)*.2) calc(var(--u)*.7);border-radius:999px;font-size:max(13px,calc(var(--u)*1.1));font-weight:500;white-space:nowrap;color:var(--tw-tone,var(--tw-idle));background:color-mix(in srgb,var(--tw-tone,var(--tw-idle)) 16%,transparent)}
   .t-ok{--tw-tone:var(--tw-ok)}.t-warn{--tw-tone:var(--tw-warn)}.t-bad{--tw-tone:var(--tw-bad)}.t-info{--tw-tone:var(--tw-info)}.t-idle{--tw-tone:var(--tw-idle)}
-  .big{font-size:calc(var(--u)*3.7);font-weight:500;line-height:1;letter-spacing:-.02em;color:var(--primary-text-color);white-space:nowrap}
+  .big{font-size:calc(var(--u)*3.7);font-weight:500;line-height:1;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--primary-text-color);white-space:nowrap}
   .big .unit{font-size:.42em;font-weight:400;color:var(--secondary-text-color);margin-left:.15em;letter-spacing:0}
-  .lab{font-size:max(13px,calc(var(--u)*1.08));color:var(--secondary-text-color)}
+  .lab{font-size:max(13px,calc(var(--u)*1.08));line-height:1.25;margin-top:calc(var(--u)*.22);color:var(--secondary-text-color)}
   .lab.warn{color:var(--tw-warn)}
-  .top{display:grid;grid-template-columns:auto 1fr;gap:calc(var(--u)*1.1);align-items:center}
+  .top{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:calc(var(--u)*.8);align-items:start}
+  .top>div{min-width:0}
   .facts{display:grid;gap:calc(var(--u)*.55) calc(var(--u)*.8);grid-template-columns:repeat(var(--n,2),minmax(0,1fr))}
   .fact{min-width:0}
   .fact .k{font-size:max(12.5px,calc(var(--u)*1.02));font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--secondary-text-color)}
-  .fact .v{font-size:max(16px,calc(var(--u)*1.42));font-weight:600;color:var(--primary-text-color);line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .fact .s{font-size:max(13px,calc(var(--u)*1.06));color:var(--secondary-text-color);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .fact .v{font-size:max(16px,calc(var(--u)*1.42));font-weight:600;font-variant-numeric:tabular-nums;color:var(--primary-text-color);line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .fact .s{font-size:max(13px,calc(var(--u)*1.06));line-height:1.25;color:var(--secondary-text-color);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .fact.t-ok .v,.fact.t-warn .v,.fact.t-info .v,.fact.t-bad .v{color:var(--tw-tone)}
   .foot{margin-top:auto;font-size:max(13px,calc(var(--u)*1.04));color:var(--secondary-text-color)}
   button.ovr{all:unset;box-sizing:border-box;cursor:pointer;margin-top:auto;display:flex;align-items:center;justify-content:center;gap:calc(var(--u)*.55);min-height:max(44px,calc(var(--u)*3.6));padding:0 calc(var(--u)*1.1);border-radius:calc(var(--u)*1.1);font-size:max(15px,calc(var(--u)*1.32));font-weight:600;
@@ -1127,7 +1132,7 @@ const HOME_CSS = `
   button.ovr[disabled]{cursor:default;background:color-mix(in srgb,var(--primary-text-color) 8%,transparent);color:var(--secondary-text-color)}
   button.ovr:focus-visible{outline:2px solid var(--primary-color)}
   .doorrow{display:flex;align-items:center;gap:calc(var(--u)*.5);flex-wrap:wrap}
-  @container (max-width:250px){.top{grid-template-columns:1fr}.big{font-size:calc(var(--u)*3.3)}}
+  @container (max-width:250px){.top{grid-template-columns:1fr;row-gap:calc(var(--u)*.5)}.big{font-size:calc(var(--u)*3.3)}}
   .grid[data-mode=one]{padding-bottom:max(24px,env(safe-area-inset-bottom))}
   .grid[data-mode=one] .big{font-size:40px}
   .grid[data-mode=one] ha-card.pg,.grid[data-mode=two] ha-card.pg{flex:none}
@@ -2258,7 +2263,7 @@ const DE_CSS = `
   .scroll{overflow-x:auto}
   table{border-collapse:collapse;width:100%;font-size:15.5px}
   th{padding:10px 12px;text-align:right;font-size:12.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--secondary-text-color);white-space:nowrap}
-  td{padding:11px 12px;text-align:right;white-space:nowrap;color:var(--primary-text-color)}
+  td{padding:11px 12px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--primary-text-color)}
   th:first-child,td:first-child{text-align:left;white-space:normal;padding-left:2px}
   th button{all:unset;cursor:pointer;font:inherit;letter-spacing:inherit;text-transform:inherit;color:inherit}
   tbody tr{border-top:1px solid var(--divider-color,#444)}
@@ -2266,9 +2271,9 @@ const DE_CSS = `
   .none{color:var(--secondary-text-color);font-size:14px}
   .est,.part{display:inline-block;font-size:12px;font-weight:500;color:var(--secondary-text-color);border:1px solid var(--divider-color,#666);border-radius:999px;padding:1px 8px;margin-left:6px;white-space:nowrap}
   .kpis3{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px}
-  .kbox{padding:14px 16px;border-radius:16px;background:color-mix(in srgb,var(--primary-text-color) 6%,transparent)}
-  .kbox .lab{font-size:12.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--secondary-text-color)}
-  .kbox .val{font-size:clamp(26px,7.2cqw,42px);font-weight:500;line-height:1.1;margin-top:4px;color:var(--primary-text-color)}
+  .kbox{display:flex;flex-direction:column;padding:14px 16px;border-radius:16px;background:color-mix(in srgb,var(--primary-text-color) 6%,transparent)}
+  .kbox .lab{font-size:12.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;line-height:1.25;color:var(--secondary-text-color)}
+  .kbox .val{font-size:clamp(26px,7.2cqw,42px);font-weight:500;line-height:1.1;margin-top:4px;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--primary-text-color)}
   .kbox .unit{font-size:.4em;color:var(--secondary-text-color);margin-left:.2em}
   .kbox .sub{font-size:14.5px;color:var(--secondary-text-color);margin-top:2px}
   .sankey{display:block;width:100%;max-width:900px;margin:0 auto}
@@ -2287,12 +2292,12 @@ const DE_CSS = `
   h3{margin:6px 0 -4px;font-size:15px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color)}
   .dl{display:flex;flex-direction:column}
   .dl-head,.dl-row>summary{display:grid;grid-template-columns:minmax(0,1.7fr) repeat(4,minmax(0,1fr));gap:8px;align-items:center;text-align:right}
-  .dl-head{padding:6px 12px;font-size:12.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--secondary-text-color)}
+  .dl-head{align-items:end;padding:6px 12px;font-size:12.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--secondary-text-color)}
   .dl-head span:first-child,.dl-row>summary .n{text-align:left}
   .dl-head button{all:unset;cursor:pointer;font:inherit;letter-spacing:inherit;text-transform:inherit;color:inherit;padding:8px 0;min-height:24px}
   .dl-head button:focus-visible,.dl-row>summary:focus-visible{outline:2px solid var(--primary-color)}
   .dl-row{border-top:1px solid var(--divider-color,#444)}
-  .dl-row>summary{list-style:none;cursor:pointer;min-height:52px;padding:6px 12px;font-size:16px;color:var(--primary-text-color)}
+  .dl-row>summary{list-style:none;cursor:pointer;min-height:52px;padding:6px 12px;font-size:16px;font-variant-numeric:tabular-nums;color:var(--primary-text-color)}
   .dl-row>summary::-webkit-details-marker{display:none}
   .dl-row>summary .n{font-weight:500;white-space:normal;overflow-wrap:anywhere}
   .dl-row>summary .n::before{content:"▸";display:inline-block;width:1.1em;color:var(--secondary-text-color)}
@@ -2322,11 +2327,11 @@ const DE_CSS = `
   .range input{font:inherit;min-height:36px;padding:0 8px;border-radius:8px;border:1px solid var(--divider-color,#555);background:var(--card-background-color,#1c1c1c);color:var(--primary-text-color);color-scheme:dark light}
   .kts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
   @container (max-width:560px){.kts{grid-template-columns:repeat(2,minmax(0,1fr))}}
-  .kt{padding:9px 12px;border-radius:12px;background:color-mix(in srgb,var(--primary-text-color) 6%,transparent);border-left:3px solid var(--kc)}
-  .kl{font-size:12px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--secondary-text-color)}
-  .kv2{font-size:clamp(20px,5cqw,28px);font-weight:500;line-height:1.15;margin-top:2px;color:var(--primary-text-color)}
-  .kv2 .unit{font-size:.5em;color:var(--secondary-text-color);margin-left:.2em}
-  .kc{font-size:12.5px;color:var(--secondary-text-color);line-height:1.3}.kc:empty{display:none}
+  .kt{min-width:0;display:flex;flex-direction:column;padding:9px 11px;border-radius:12px;background:color-mix(in srgb,var(--primary-text-color) 6%,transparent);border-left:3px solid var(--kc)}
+  .kl{font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;line-height:1.25;min-height:2.5em;color:var(--secondary-text-color)}
+  .kv2{font-size:clamp(16px,4.2cqw,26px);font-weight:500;line-height:1.15;margin-top:4px;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--primary-text-color)}
+  .kv2 .unit{font-size:.52em;color:var(--secondary-text-color);margin-left:.18em}
+  .kc{font-size:12.5px;color:var(--secondary-text-color);line-height:1.3;margin-top:3px}.kc:empty{display:none}
   .rks{display:flex;flex-direction:column;gap:7px}
   .rk{display:grid;grid-template-columns:minmax(84px,1.2fr) minmax(50px,2.4fr) auto;gap:10px;align-items:center;font-size:14px}
   .rn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -2336,7 +2341,7 @@ const DE_CSS = `
   .split{display:flex;height:12px;border-radius:6px;overflow:hidden;background:color-mix(in srgb,var(--primary-text-color) 8%,transparent)}
   .split .m{background:var(--tw-devices,#a37ee8)}.split .u{background:var(--tw-unmeasured,#8b95a1)}
   .kv{display:flex;justify-content:space-between;align-items:baseline;gap:14px;padding:7px 0;border-top:1px solid var(--divider-color,#3a3a3a);font-size:14.5px}
-  .kv:first-of-type{border-top:0}.kv .k{color:var(--secondary-text-color)}.kv .k small{font-size:12.5px}.kv .v{font-weight:500;text-align:right;color:var(--primary-text-color)}
+  .kv:first-of-type{border-top:0}.kv .k{color:var(--secondary-text-color)}.kv .k small{font-size:12.5px}.kv .v{font-weight:500;text-align:right;font-variant-numeric:tabular-nums;color:var(--primary-text-color)}
   .kv .v.t-warn{color:var(--tw-warn)}.kv .v.t-idle{color:var(--secondary-text-color)}
   .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
   @container (max-width:560px){.pair{grid-template-columns:minmax(0,1fr)}}
@@ -2768,10 +2773,13 @@ function energyBalancePart(s, p, width) {
   }
   const drawing = sankeySvg(b, { compact, width: Math.max(280, width - 32) });
   const lower = b.estimated ? "≈ " : b.deviceIncomplete ? "≥ " : "";
+  const kwhValues = [b.G, b.H, b.I, b.E, b.S, b.M, b.U].filter((v) => v !== null && v !== undefined && Number.isFinite(v));
+  const tileDigits = kwhValues.some((v) => v >= 100) ? 1 : 2;
+  const kwhTile = (v) => kwhShort(v, tileDigits);
   const tile = (label, value, unit, cap, colour) => `<div class="kt" style="--kc:${colour}"><div class="kl">${label}</div><div class="kv2">${value}${unit ? `<span class="unit">${unit}</span>` : ""}</div><div class="kc">${cap || ""}</div></div>`;
-  const unmeasuredNote = b.uStatus === "withheld" ? "withheld" : b.U === null ? "no device data" : `${b.uStatus === "upper_bound" ? "≤ " : b.estimated ? "≈ " : ""}${kwhShort(b.U)} kWh unmeasured`;
+  const unmeasuredNote = b.uStatus === "withheld" ? "withheld" : b.U === null ? "no device data" : `${b.uStatus === "upper_bound" ? "≤ " : b.estimated ? "≈ " : ""}${kwhTile(b.U)} kWh unmeasured`;
   html += drawing || '<p class="note">No energy flowed in this period.</p>';
-  html += `<div class="kts">${tile("Solar generated", kwhShort(b.G), "kWh", "", PALETTE.solar)}${tile("Household used", kwhShort(b.H), "kWh", pct(b.indepPct) === "—" ? "" : `${pct(b.indepPct)} from solar`, PALETTE.house)}${tile("Grid import", kwhShort(b.I), "kWh", "", PALETTE.import)}${tile("Grid export", kwhShort(b.E), "kWh", "", PALETTE.export)}${tile("Solar used directly", kwhShort(b.S), "kWh", `${pct(b.selfPct)} of generation`, PALETTE.solar)}${tile("Solar independence", pct(b.indepPct), "", "of household use", PALETTE.solar)}${tile("Devices measured", b.M === null ? "—" : `${lower}${kwhShort(b.M)}`, b.M === null ? "" : "kWh", b.monPct === null ? escapeHtml(unmeasuredNote) : `${pct(b.monPct, lower)} of household`, PALETTE.devices)}${tile("Unmeasured", b.U === null || b.uStatus === "withheld" ? "—" : `${b.uStatus === "upper_bound" ? "≤ " : b.estimated ? "≈ " : ""}${kwhShort(b.U)}`, b.U === null || b.uStatus === "withheld" ? "" : "kWh", b.uStatus === "withheld" ? "withheld, see notes" : "not individually metered", PALETTE.unmeasured)}</div>`;
+  html += `<div class="kts">${tile("Solar generated", kwhTile(b.G), "kWh", "", PALETTE.solar)}${tile("Household used", kwhTile(b.H), "kWh", pct(b.indepPct) === "—" ? "" : `${pct(b.indepPct)} from solar`, PALETTE.house)}${tile("Grid import", kwhTile(b.I), "kWh", "", PALETTE.import)}${tile("Grid export", kwhTile(b.E), "kWh", "", PALETTE.export)}${tile("Solar used directly", kwhTile(b.S), "kWh", `${pct(b.selfPct)} of generation`, PALETTE.solar)}${tile("Solar independence", pct(b.indepPct), "", "of household use", PALETTE.solar)}${tile("Devices measured", b.M === null ? "—" : `${lower}${kwhTile(b.M)}`, b.M === null ? "" : "kWh", b.monPct === null ? escapeHtml(unmeasuredNote) : `${pct(b.monPct, lower)} of household`, PALETTE.devices)}${tile("Unmeasured", b.U === null || b.uStatus === "withheld" ? "—" : `${b.uStatus === "upper_bound" ? "≤ " : b.estimated ? "≈ " : ""}${kwhTile(b.U)}`, b.U === null || b.uStatus === "withheld" ? "" : "kWh", b.uStatus === "withheld" ? "withheld, see notes" : "not individually metered", PALETTE.unmeasured)}</div>`;
   html += `<p class="note">${coverageLine(s, p)}</p>`;
   for (const note of b.notes || []) if (!note.startsWith("Covers ")) html += `<p class="note">${escapeHtml(note)}</p>`;
   if (b.uStatus === "withheld") html += `<p class="note"><b>Unmeasured:</b> ${escapeHtml(b.uReason)}.</p>`;
@@ -2849,7 +2857,7 @@ function deviceKpisPart(s, p, asOf) {
   return (
     `<div class="head">${iconHtml("mdi:meter-electric")}<div class="title">Device energy · ${escapeHtml(p.label)}</div><span class="chip t-idle">As of ${escapeHtml(asOf)}</span></div>` +
     '<div class="kpis3">' +
-    kbox(`${escapeHtml(p.label)}${partial ? " (partial)" : ""}`, t ? kwhShort(t.kwh) : "—", t ? "kWh" : "", `${fmtMoney(t && t.cost, Boolean(t && t.assumed))} est. at tariff rates`) +
+    kbox(`${escapeHtml(p.label)}${partial ? " (partial)" : ""}`, t ? kwhShort(t.kwh, t.kwh >= 100 ? 1 : 2) : "—", t ? "kWh" : "", `${fmtMoney(t && t.cost, Boolean(t && t.assumed))} est. at tariff rates`) +
     kbox("Devices measured", `${withData}<span class="unit">of ${monitored}</span>`, "", withData < monitored ? `${monitored - withData} without statistics in this period` : "all report in this period") +
     kbox("Share of household", b && b.status === "ok" && b.monPct !== null ? pct(b.monPct, b.estimated ? "≈ " : b.deviceIncomplete ? "≥ " : "") : "—", "", coverage ? "measured by these devices" : "balance not available") +
     "</div>" +
@@ -3998,13 +4006,13 @@ const COMPACT_CSS = `
   .chips{display:flex;flex-wrap:wrap;gap:6px}
   .note{margin:0;font-size:13.5px;line-height:1.45;color:var(--secondary-text-color)}
   .note b{color:var(--primary-text-color)}
-  .big{font-size:clamp(30px,9cqw,44px);font-weight:500;line-height:1;letter-spacing:-.02em;color:var(--primary-text-color);white-space:nowrap}
+  .big{font-size:clamp(30px,9cqw,44px);font-weight:500;line-height:1;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--primary-text-color);white-space:nowrap}
   .big .unit{font-size:.42em;font-weight:400;color:var(--secondary-text-color);margin-left:.15em;letter-spacing:0}
   .lab{font-size:13px;color:var(--secondary-text-color)}
   .kv{display:flex;justify-content:space-between;align-items:baseline;gap:14px;padding:7px 0;border-top:1px solid var(--divider-color,#3a3a3a);font-size:14.5px}
   .kv:first-of-type{border-top:0}
   .kv .k{color:var(--secondary-text-color);flex:none}
-  .kv .v{font-weight:500;text-align:right;min-width:0;overflow-wrap:anywhere;color:var(--primary-text-color)}
+  .kv .v{font-weight:500;text-align:right;min-width:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;color:var(--primary-text-color)}
   .kv .v.t-ok,.kv .v.t-warn,.kv .v.t-bad,.kv .v.t-info{color:var(--tw-tone)}
   button.act{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:10px;min-height:46px;padding:7px 12px;border-radius:12px;min-width:0;width:100%;
     background:color-mix(in srgb,var(--tw-tone,var(--primary-text-color)) 11%,transparent);border:1px solid color-mix(in srgb,var(--tw-tone,var(--primary-text-color)) 22%,transparent);color:var(--primary-text-color)}
@@ -4015,7 +4023,10 @@ const COMPACT_CSS = `
   button.act .tx{min-width:0;display:flex;flex-direction:column}
   button.act .n{font-size:15px;font-weight:600;line-height:1.2;overflow:hidden;text-overflow:ellipsis}
   button.act .s{font-size:13px;color:var(--secondary-text-color);line-height:1.25}
-  details.more summary{cursor:pointer;font-size:13.5px;color:var(--secondary-text-color);min-height:32px;display:flex;align-items:center}
+  details.more summary{list-style:none;cursor:pointer;font-size:13.5px;color:var(--secondary-text-color);min-height:32px;display:flex;align-items:center;gap:6px}
+  details.more summary::-webkit-details-marker{display:none}
+  details.more summary::before{content:"▸";display:inline-block;width:.9em;color:var(--secondary-text-color)}
+  details.more[open] summary::before{content:"▾"}
   details.more[open] summary{margin-bottom:6px}
 `;
 
@@ -4587,6 +4598,7 @@ class ThermowattBathroomCard extends TwBase {
       .bg{font-size:13px;color:var(--secondary-text-color);margin-top:4px}
       .btns{display:grid;grid-template-columns:1fr 1fr;gap:8px}
       @container (max-width:300px){.btns{grid-template-columns:1fr}}
+      ${c.compact ? `.btns{gap:6px;margin-top:auto}button.act{padding:7px 9px;gap:7px}button.act ha-icon{--mdc-icon-size:19px}button.act .n{font-size:max(13px,calc(var(--u,11px)*1.2))}button.act .s{font-size:12.5px}` : ""}
       button.act .s.on{color:var(--primary-color)}
       .set{display:flex;flex-wrap:wrap;gap:8px}
       .chipbtn{all:unset;cursor:pointer;box-sizing:border-box;min-height:40px;padding:0 14px;border-radius:999px;display:inline-flex;align-items:center;gap:8px;font-size:14px;color:var(--primary-text-color);border:1px solid var(--divider-color,#444)}
@@ -4594,7 +4606,7 @@ class ThermowattBathroomCard extends TwBase {
       .chipbtn:focus-visible{outline:2px solid var(--primary-color)}
       .chart{margin-top:2px}
     </style><div class="head">${iconHtml("mdi:shower-head")}<div class="title">${escapeHtml(m.name)}</div><span class="chip${toneClass(shower.tone)}">${escapeHtml(shower.text)}</span></div>
-      <div class="nums"><div><div class="big">${escapeHtml(m.humidity ?? "—")}${m.humidity === null ? "" : '<span class="unit">%</span>'}</div><div class="lab">Humidity${m.background === null ? "" : ` · background ${Math.round(m.background)} %`}</div></div>
+      <div class="nums"><div><div class="big">${escapeHtml(m.humidity ?? "—")}${m.humidity === null ? "" : '<span class="unit">%</span>'}</div><div class="lab">Humidity${m.background === null ? "" : ` · background ${Math.round(m.background)}\u00a0%`}</div></div>
       <div><div class="big">${escapeHtml(m.temperature ?? "—")}${m.temperature === null ? "" : '<span class="unit">°C</span>'}</div><div class="lab">Temperature</div></div></div>
       ${c.compact ? "" : `<div><div class="kv"><span class="k">Fan</span><span class="v${toneClass(m.fan.tone)}">${escapeHtml(m.fan.text)}</span></div><div class="kv"><span class="k">Towel rail</span><span class="v${toneClass(m.towel.tone)}">${escapeHtml(m.towel.text)}</span></div></div>`}
       <div class="btns">${button(m.fanButton.kind, "data-fan", m.fanButton.label, "mdi:fan", c.compact ? { text: m.fan.on === null ? "Status unknown" : m.fan.on ? "Fan running" : "Fan is off", on: m.fan.on } : null)}${c.towel_switch ? button(m.towelButton.kind, "data-towel", m.towelButton.label, "mdi:radiator", c.compact ? { text: m.towel.short, on: m.towel.on } : null) : ""}</div>
