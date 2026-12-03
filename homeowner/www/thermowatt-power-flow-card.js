@@ -798,7 +798,9 @@ export function discoverLights(hass, config) {
 /** Brightness 1-100 for a dimmable light that is on, else null. */
 export function brightnessPct(state) {
   if (!state || state.state !== "on") return null;
-  const b = Number((state.attributes || {}).brightness);
+  const raw = (state.attributes || {}).brightness;
+  if (raw === null || raw === undefined || raw === "") return null;
+  const b = Number(raw);
   return Number.isFinite(b) ? Math.max(1, Math.round((b / 255) * 100)) : null;
 }
 
@@ -828,7 +830,7 @@ class ThermowattLightsCard extends BaseUi {
     if (!this._config || !this._hass) return;
     const found = discoverLights(this._hass, this._config);
     const lights = found.lights;
-    const key = JSON.stringify([this._config.all_off, found.unavailable, this._config.diagnostics ? [found.excluded, found.candidates] : 0, lights.map((l) => [l.entityId, l.name, l.state.state, l.state.attributes.brightness, isDimmable(l.state)])]);
+    const key = JSON.stringify([this._config.all_off, found.unavailable, this._config.diagnostics ? [found.excluded, found.candidates] : 0, lights.map((l) => [l.entityId, l.name, l.state.state, l.state.attributes?.brightness, isDimmable(l.state)])]);
     if (key === this._key) return;
     this._key = key;
     if (!this._root) {
@@ -848,9 +850,17 @@ class ThermowattLightsCard extends BaseUi {
         const id = tile.dataset.toggle;
         if (validState(this._hass, id)) sendDashboardService(this, this._hass, id.startsWith("light.") ? "light" : "homeassistant", "toggle", { entity_id: id });
       });
+      this._root.addEventListener("input", (event) => {
+        const slider = event.target.closest("input[data-brightness]");
+        if (!slider || slider.disabled) return;
+        const pct = Math.max(1, Math.min(100, Number(slider.value) || 1));
+        slider.style.setProperty("--pct", `${pct}%`);
+        const readout = slider.closest(".light")?.querySelector(".lt-s");
+        if (readout) readout.textContent = `${pct}%`;
+      });
       this._root.addEventListener("change", (event) => {
         const slider = event.target.closest("input[data-brightness]");
-        if (slider && stateOf(this._hass, slider.dataset.brightness)?.state === "on") sendDashboardService(this, this._hass, "light", "turn_on", { entity_id: slider.dataset.brightness, brightness_pct: Number(slider.value) });
+        if (slider && !slider.disabled && stateOf(this._hass, slider.dataset.brightness)?.state === "on") sendDashboardService(this, this._hass, "light", "turn_on", { entity_id: slider.dataset.brightness, brightness_pct: Number(slider.value) });
       });
     }
     const on = lights.filter((l) => l.state.state === "on").length;
@@ -860,14 +870,21 @@ class ThermowattLightsCard extends BaseUi {
     body += `<div class="lights ${density}">`;
     for (const l of lights) {
       const s = l.state.state;
-      const pct = brightnessPct(l.state);
-      const dim = l.domain === "light" && isDimmable(l.state) && s === "on";
-      const label = s === "on" ? (pct === null ? "On" : `On · ${pct}%`) : s === "off" ? "Off" : "Unavailable";
-      const usable = s === "on" || s === "off";
+      const isOn = s === "on";
+      const usable = isOn || s === "off";
+      const canDim = l.domain === "light" && isDimmable(l.state);
+      const pct = canDim ? brightnessPct(l.state) : null;
+      const sliderVal = isOn ? (pct === null ? 100 : pct) : 0;
+      const readout = isOn ? (pct === null ? "On" : `${pct}%`) : s === "off" ? "Off" : "Unavailable";
+      const ariaState = isOn ? (pct === null ? "On" : `On, ${pct}%`) : s === "off" ? "Off" : "Unavailable";
+      const sliderSlot = canDim
+        ? `<div class="sl"><input type="range" min="${isOn ? 1 : 0}" max="100" value="${sliderVal}" style="--pct:${sliderVal}%" data-brightness="${escapeHtml(l.entityId)}" aria-label="${escapeHtml(l.name)} brightness"${isOn ? "" : " disabled"}></div>`
+        : '<div class="sl-none" aria-hidden="true">On / off only</div>';
       body +=
-        `<div class="light${s === "on" ? " on" : ""}${usable ? "" : " off-line"}">` +
-        `<button class="lt" data-toggle="${escapeHtml(l.entityId)}"${usable ? "" : " disabled"} aria-label="${escapeHtml(l.name)}: ${escapeHtml(label)}">${iconHtml(s === "on" ? "mdi:lightbulb-on" : "mdi:lightbulb-outline")}<span class="n">${escapeHtml(l.name)}</span><span class="s">${escapeHtml(label)}</span></button>` +
-        (dim ? `<input type="range" min="1" max="100" value="${pct === null ? 100 : pct}" data-brightness="${escapeHtml(l.entityId)}" aria-label="${escapeHtml(l.name)} brightness">` : "") +
+        `<div class="light${isOn ? " on" : ""}${usable ? "" : " off-line"}">` +
+        `<div class="lt-top">${iconHtml(isOn ? "mdi:lightbulb-on" : "mdi:lightbulb-outline")}<span class="lt-n" title="${escapeHtml(l.name)}">${escapeHtml(l.name)}</span><span class="lt-s">${escapeHtml(readout)}</span>` +
+        `<button class="pwr" role="switch" aria-checked="${isOn ? "true" : "false"}" data-toggle="${escapeHtml(l.entityId)}"${usable ? "" : " disabled"} aria-label="${escapeHtml(l.name)}: ${escapeHtml(ariaState)}"></button></div>` +
+        sliderSlot +
         "</div>";
     }
     body += "</div>";
@@ -882,21 +899,38 @@ class ThermowattLightsCard extends BaseUi {
       body += '<details class="diag"><summary>Troubleshooting: a light that never appears</summary><p class="note small">A light Home Assistant has disabled, or an entity of another type, is not in this list. Settings → Devices &amp; services → Entities shows disabled entities.</p></details>';
     }
     this._root.innerHTML = `<ha-card><style>${UI_CSS}
-      .lights{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(168px,1fr))}
-      .lights.medium{gap:10px;grid-template-columns:repeat(auto-fill,minmax(148px,1fr))}
-      .lights.dense{gap:8px;grid-template-columns:repeat(auto-fill,minmax(128px,1fr))}
-      .light{display:flex;flex-direction:column;justify-content:center;gap:8px;padding:12px;border-radius:16px;background:color-mix(in srgb,var(--primary-text-color) 6%,transparent);min-width:0}
+      .lights{display:flex;flex-direction:column;gap:10px}
+      .lights.medium{gap:8px}
+      .lights.dense{gap:6px}
+      .light{display:flex;flex-direction:column;justify-content:center;gap:6px;padding:10px 14px;border-radius:14px;background:color-mix(in srgb,var(--primary-text-color) 6%,transparent);min-width:0}
       .light.on{background:color-mix(in srgb,var(--state-light-active-color,#ffc107) 20%,transparent)}
       .light.off-line{opacity:.55}
-      .lt{all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto auto;column-gap:10px;align-items:center}
-      .lt[disabled]{cursor:default}
-      .lt ha-icon{--mdc-icon-size:30px;grid-row:1 / span 2;color:var(--secondary-text-color)}
-      .light.on .lt ha-icon{color:var(--state-light-active-color,#ffc107)}
-      .lt .n{font-size:16.5px;font-weight:600;line-height:1.2;color:var(--primary-text-color);overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-      .lt .s{font-size:14.5px;color:var(--secondary-text-color)}
-      .dense .lt .n{font-size:15px}.dense .lt ha-icon{--mdc-icon-size:24px}.dense .light{padding:10px}
-      .lt:focus-visible{outline:2px solid var(--primary-color);border-radius:8px}
-      input[type=range]{width:100%;accent-color:var(--state-light-active-color,#ffc107);margin:2px 0 0}
+      .lt-top{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;column-gap:10px;align-items:center;min-height:28px}
+      .lt-top ha-icon{--mdc-icon-size:24px;color:var(--secondary-text-color);flex:none}
+      .light.on .lt-top ha-icon{color:var(--state-light-active-color,#ffc107)}
+      .lt-n{font-size:16px;font-weight:600;line-height:1.2;color:var(--primary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+      .lt-s{font-size:14px;font-weight:500;color:var(--secondary-text-color);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;min-width:3.4em}
+      .light.on .lt-s{color:var(--primary-text-color)}
+      .pwr{all:unset;box-sizing:border-box;cursor:pointer;position:relative;flex:none;width:44px;height:26px;border-radius:999px;background:color-mix(in srgb,var(--primary-text-color) 22%,transparent);transition:background .15s ease}
+      .pwr::before{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#f0f0f0;box-shadow:0 1px 3px rgba(0,0,0,.38);transition:transform .15s ease}
+      .light.on .pwr{background:var(--state-light-active-color,#ffc107)}
+      .light.on .pwr::before{transform:translateX(18px);background:#fff}
+      .pwr[disabled]{cursor:default;opacity:.45}
+      .pwr:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}
+      .sl{display:flex;align-items:center;height:22px}
+      .sl-none{height:22px;display:flex;align-items:center;font-size:12.5px;color:var(--secondary-text-color);opacity:.72}
+      input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:22px;margin:0;background:transparent;cursor:pointer;touch-action:pan-y}
+      input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:999px;background:linear-gradient(to right,var(--state-light-active-color,#ffc107) var(--pct,0%),color-mix(in srgb,var(--primary-text-color) 18%,transparent) var(--pct,0%))}
+      input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:18px;height:18px;border-radius:50%;margin-top:-6px;background:var(--state-light-active-color,#ffc107);box-shadow:0 1px 3px rgba(0,0,0,.45)}
+      input[type=range]::-moz-range-track{height:6px;border-radius:999px;background:color-mix(in srgb,var(--primary-text-color) 18%,transparent)}
+      input[type=range]::-moz-range-progress{height:6px;border-radius:999px;background:var(--state-light-active-color,#ffc107)}
+      input[type=range]::-moz-range-thumb{width:18px;height:18px;border:0;border-radius:50%;background:var(--state-light-active-color,#ffc107);box-shadow:0 1px 3px rgba(0,0,0,.45)}
+      input[type=range]:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px;border-radius:8px}
+      input[type=range]:disabled{cursor:default;pointer-events:none;opacity:.45}
+      input[type=range]:disabled::-webkit-slider-runnable-track{background:color-mix(in srgb,var(--primary-text-color) 18%,transparent)}
+      input[type=range]:disabled::-webkit-slider-thumb{background:var(--secondary-text-color,#9e9e9e);box-shadow:none}
+      input[type=range]:disabled::-moz-range-thumb{background:var(--secondary-text-color,#9e9e9e);box-shadow:none}
+      .dense .light{padding:8px 12px}.dense .lt-n{font-size:15px}.dense .lt-top ha-icon{--mdc-icon-size:21px}
       .small{font-size:13.5px}
       .alloff{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;min-height:46px;border-radius:12px;font-size:15px;font-weight:600;background:color-mix(in srgb,var(--primary-text-color) 8%,transparent);color:var(--primary-text-color)}
       .alloff:hover{background:color-mix(in srgb,var(--primary-color) 18%,transparent)}.alloff:focus-visible{outline:2px solid var(--primary-color)}.alloff ha-icon{--mdc-icon-size:20px;color:var(--secondary-text-color)}
@@ -906,14 +940,18 @@ class ThermowattLightsCard extends BaseUi {
       .diag code{font-size:12.5px;color:var(--secondary-text-color)}
       ${
         this._config.compact
-          ? `ha-card{padding:calc(var(--u,11px)*1.15) calc(var(--u,11px)*1.3);gap:calc(var(--u,11px)*.65);overflow:hidden}
+          ? `ha-card{padding:calc(var(--u,11px)*1.1) calc(var(--u,11px)*1.25);gap:calc(var(--u,11px)*.58);overflow:hidden}
         .head{min-height:0}.head ha-icon{--mdc-icon-size:calc(var(--u,11px)*1.9)}.title{font-size:max(13.5px,calc(var(--u,11px)*1.12))}.chip{font-size:max(13.5px,calc(var(--u,11px)*1.14));padding:calc(var(--u,11px)*.2) calc(var(--u,11px)*.75)}
-        .lights,.lights.medium,.lights.dense{flex:1;min-height:0;overflow:auto;scrollbar-width:none;gap:calc(var(--u,11px)*.65);grid-template-columns:repeat(auto-fill,minmax(calc(var(--u,11px)*10.5),1fr));align-content:start}
-        .light{padding:calc(var(--u,11px)*.85);border-radius:calc(var(--u,11px)*1.15);gap:calc(var(--u,11px)*.45)}
-        .lt{column-gap:calc(var(--u,11px)*.7)}.lt ha-icon,.dense .lt ha-icon{--mdc-icon-size:calc(var(--u,11px)*2.3)}
-        .lt .n,.dense .lt .n{font-size:max(15px,calc(var(--u,11px)*1.32))}.lt .s{font-size:max(13.5px,calc(var(--u,11px)*1.12))}
-        .small{font-size:max(13px,calc(var(--u,11px)*1.08))}
-        input[type=range]{height:max(28px,calc(var(--u,11px)*2.3))}`
+        .lights,.lights.medium,.lights.dense{flex:1;min-height:0;overflow:auto;scrollbar-width:none;gap:calc(var(--u,11px)*.55)}
+        .light{padding:calc(var(--u,11px)*.58) calc(var(--u,11px)*.85);border-radius:calc(var(--u,11px)*1.05);gap:calc(var(--u,11px)*.28)}
+        .lt-top{column-gap:calc(var(--u,11px)*.68);min-height:24px}
+        .lt-top ha-icon,.dense .lt-top ha-icon{--mdc-icon-size:calc(var(--u,11px)*1.95)}
+        .lt-n,.dense .lt-n{font-size:max(14px,calc(var(--u,11px)*1.26))}
+        .lt-s{font-size:max(12.5px,calc(var(--u,11px)*1.06));min-width:3.2em}
+        .pwr{width:40px;height:24px}.pwr::before{width:18px;height:18px}.light.on .pwr::before{transform:translateX(16px)}
+        .sl,.sl-none,input[type=range]{height:calc(var(--u,11px)*1.85)}
+        .sl-none{font-size:max(11.5px,calc(var(--u,11px)*.96))}
+        .small{font-size:max(12.5px,calc(var(--u,11px)*1.04))}`
           : ""
       }
       </style>${body}</ha-card>`;
@@ -1094,6 +1132,7 @@ const HOME_CSS = `
   .grid[data-mode=one]{grid-template-columns:minmax(0,1fr);grid-template-areas:"strip" "energy" "hot" "b0" "b1" "wx"}
   #c-energy{grid-area:energy}#hotcell{grid-area:hot}#c-wx{grid-area:wx}#c-b0{grid-area:b0}#c-b1{grid-area:b1}#c-strip{grid-area:strip}
   #c-wx{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:calc(var(--u)*.7)}
+  .grid[data-mode=fit] #c-wx{height:0;min-height:100%}
   .grid[data-mode=two] #c-wx{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto}
   .wxa{display:flex;flex-direction:column;gap:calc(var(--u)*.7);min-width:0}
   #c-wx>thermowatt-lights-card{min-height:calc(var(--u)*9)}

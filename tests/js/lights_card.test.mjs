@@ -89,22 +89,49 @@ test("the label that hides a light is configurable and defaults to hide_from_das
   assert.equal(tiles(make(hass, { exclude_label: "" })), 2);
 });
 
-test("brightness controls appear only for lights that can dim, and only while they are on", () => {
+test("brightness sliders appear only for dimmable lights, stay in place disabled when off, and never activate an off light", () => {
   const hass = homeWith({
     "light.dim": light("Dimmable", "on", { brightness: 128 }),
     "light.plain": light("Plain", "on", { dimmable: false }),
     "light.off": light("Switched off", "off"),
     "light.ct": { state: "on", attributes: { friendly_name: "Colour temp", supported_color_modes: ["color_temp"], brightness: 255 } },
   });
-  const html = make(hass).sr.innerHTML;
-  assert.equal((html.match(/type="range"/g) || []).length, 2); // dimmable + colour-temperature
-  assert.match(html, /data-brightness="light.dim"/);
+  const card = make(hass);
+  const html = card.sr.innerHTML;
+  assert.equal((html.match(/type="range"/g) || []).length, 3); // dimmable on, dimmable off (disabled), colour-temp on
+  assert.match(html, /data-brightness="light.dim" aria-label="Dimmable brightness">/);
   assert.match(html, /value="50"/); // 128 / 255
+  assert.match(html, /data-brightness="light.off" aria-label="Switched off brightness" disabled>/);
   assert.equal(html.includes('data-brightness="light.plain"'), false);
-  assert.equal(html.includes('data-brightness="light.off"'), false);
+  // Changing a disabled or off-light slider must never call light.turn_on
+  card.sr.listeners.change({ target: { closest: () => ({ dataset: { brightness: "light.off" }, value: "60", disabled: false }) } });
+  card.sr.listeners.change({ target: { closest: () => ({ dataset: { brightness: "light.dim" }, value: "60", disabled: true }) } });
+  assert.deepEqual(hass.calls, []);
+  assert.equal(mod.brightnessPct({ state: "on", attributes: { brightness: null } }), null);
+  assert.equal(mod.brightnessPct({ state: "on", attributes: { brightness: "" } }), null);
+  assert.equal(mod.brightnessPct({ state: "on", attributes: { brightness: 128 } }), 50);
   assert.equal(mod.isDimmable({ attributes: { supported_color_modes: ["onoff"] } }), false);
   assert.equal(mod.isDimmable({ attributes: { supported_color_modes: ["rgb"] } }), true);
   assert.equal(mod.isDimmable({ attributes: {} }), false);
+});
+
+test("horizontal rows keep power toggle separate from sliders, preserve role=switch and aria-checked, and never wrap names", () => {
+  const hass = homeWith({
+    "light.a": light("Bubble Lamp", "on", { brightness: 179 }),
+    "light.b": light("Dining room", "off"),
+    "light.c": { state: "on", attributes: { friendly_name: "Very long hallway chandelier light fixture name", supported_color_modes: ["onoff"], brightness: null } },
+  });
+  const card = make(hass, { compact: true });
+  const html = card.sr.innerHTML;
+  assert.match(html, /role="switch" aria-checked="true" data-toggle="light.a"/);
+  assert.match(html, /role="switch" aria-checked="false" data-toggle="light.b"/);
+  assert.match(html, /class="lt-s">70%<\/span>/);
+  assert.match(html, /class="lt-s">Off<\/span>/);
+  assert.match(html, /class="lt-s">On<\/span>/);
+  assert.match(html, /class="sl-none"/);
+  assert.match(html, /\.lights\{display:flex;flex-direction:column/);
+  assert.match(html, /\.lt-n\{[^}]*white-space:nowrap;overflow:hidden;text-overflow:ellipsis/);
+  assert.match(html, /input\[type=range\]:disabled\{[^}]*pointer-events:none/);
 });
 
 test("tapping toggles the light; moving the slider sets its brightness; an unavailable light is inert", () => {
