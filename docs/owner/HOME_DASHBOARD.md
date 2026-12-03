@@ -118,9 +118,12 @@ either value. The **Tapo Controller Settings** button opens the integration's ow
 ## Lights (automatic)
 
 The Lights card **discovers every eligible light at run time**: a light you add to Home Assistant appears on the
-next update, with nothing to regenerate or paste. Each light shows its friendly name and state, a tap switches
-it, and a brightness slider appears **only for lights that can dim** (any colour mode other than plain on/off)
-and are on. The layout steps down in density from 2 to 10 or more lights.
+next update, with nothing to regenerate or paste. Each light is displayed as a compact, full-width horizontal row
+of fixed height with an aligned icon, single-line name, brightness/status readout, and dedicated power switch.
+Dimmable lights (any colour mode other than plain on/off) keep a brightness slider in a consistent slot underneath
+that stays **disabled when the light is off** (so touching the slider area cannot accidentally turn a light on).
+Non-dimmable lights show an `On / off only` slot of matching height with no slider. Additional discovered lights
+scroll smoothly inside the Home Lights card without causing the Home page to scroll.
 
 Not shown, automatically: lights that are **hidden** or **configuration/diagnostic** entities in the registry,
 **unavailable** lights (the card says how many are not shown), **light groups** (their members are shown
@@ -186,8 +189,14 @@ Existing configuration entries, entity IDs, learned baselines, towel schedules a
    `docs/HUMIDITY_DETECTION_REVIEW.md`).
 2. **Cards (one file):** replace `/config/www/thermowatt/thermowatt-power-flow-card.js` with
    `homeowner/www/thermowatt-power-flow-card.js`. It now contains the power-flow, panel, lights and Device energy
-   cards. To bypass the browser cache, edit the dashboard resource URL (Settings -> Dashboards -> ⋮ -> Resources)
-   to `/local/thermowatt/thermowatt-power-flow-card.js?v=5` (any new number), then hard-refresh. No restart.
+   cards. To bypass browser caches, edit the dashboard resource URL (Settings -> Dashboards -> ⋮ -> Resources)
+   to `/local/thermowatt/thermowatt-power-flow-card.js?v=8` (increment the `?v=N` suffix on every card update),
+   then hard-refresh desktop browsers. No Home Assistant restart is required.
+   - **Android Companion app cache requirement (important):** The Home Assistant Android Companion app WebView
+     can retain a stale custom-card bundle even after bumping `?v=N`, which may appear as an old layout or visual
+     alignment regression on tablets/phones. After every card update, clear the Companion app frontend cache:
+     open **Settings -> Companion app -> Troubleshooting -> Reset frontend cache** (or in Android App Info, tap
+     **Force stop** and **Storage -> Clear cache** — leave **Clear storage** alone), then reopen the app.
 3. **Energy package:** replace `/config/packages/thermowatt_home_energy.yaml` with
    `homeowner/home_energy_package.yaml`. Run **Developer Tools -> YAML -> Check configuration**, then
    **Reload template entities**. The daily utility meters and the integration sensor are defined exactly as
