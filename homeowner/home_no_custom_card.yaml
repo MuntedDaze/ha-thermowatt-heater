@@ -954,6 +954,19 @@ views:
       grid_options:
         columns: 12
     column_span: 3
+- title: Device energy
+  path: device-energy
+  type: sections
+  max_columns: 3
+  dense_section_placement: true
+  sections:
+  - type: grid
+    cards:
+    - type: markdown
+      content: '**Device Energy needs the Thermowatt card.** Use `home.yaml` with the `/local/thermowatt/thermowatt-power-flow-card.js`
+        resource installed; this native fallback has no per-device tables.'
+      grid_options:
+        columns: 12
 - title: Hot water
   path: hot-water
   type: sections
@@ -2202,12 +2215,64 @@ views:
       grid_options:
         columns: 12
     column_span: 2
-- title: Doors
-  path: doors
+- title: Lights & Doors
+  path: lights-doors
   type: sections
   max_columns: 3
   dense_section_placement: true
   sections:
+  - type: grid
+    cards:
+    - type: heading
+      heading: Lights
+      heading_style: subtitle
+      icon: mdi:lightbulb-group
+    - type: tile
+      entity: light.dining_room_light
+      name: Dining room
+      icon: mdi:lightbulb
+      color: blue
+      tap_action:
+        action: perform-action
+        perform_action: light.toggle
+        target:
+          entity_id: light.dining_room_light
+      icon_tap_action:
+        action: perform-action
+        perform_action: light.toggle
+        target:
+          entity_id: light.dining_room_light
+      hold_action:
+        action: none
+      vertical: false
+      features:
+      - type: light-brightness
+      features_position: inline
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: light.living_room_light
+      name: Living room
+      icon: mdi:lightbulb
+      color: blue
+      tap_action:
+        action: perform-action
+        perform_action: light.toggle
+        target:
+          entity_id: light.living_room_light
+      icon_tap_action:
+        action: perform-action
+        perform_action: light.toggle
+        target:
+          entity_id: light.living_room_light
+      hold_action:
+        action: none
+      vertical: false
+      features:
+      - type: light-brightness
+      features_position: inline
+      grid_options:
+        columns: 6
   - type: grid
     cards:
     - type: heading
@@ -2493,16 +2558,25 @@ views:
         navigation_path: /config/integrations/integration/tapo_smart_controller
       grid_options:
         columns: 12
-- title: Device energy
-  path: device-energy
+- title: Lights
+  path: lights
+  visible: false
   type: sections
-  max_columns: 3
-  dense_section_placement: true
   sections:
   - type: grid
     cards:
     - type: markdown
-      content: '**Device Energy needs the Thermowatt card.** Use `home.yaml` with the `/local/thermowatt/thermowatt-power-flow-card.js`
-        resource installed; this native fallback has no per-device tables.'
+      content: '**Lights moved.** It is now the **Lights & Doors** tab.'
+      grid_options:
+        columns: 12
+- title: Doors
+  path: doors
+  visible: false
+  type: sections
+  sections:
+  - type: grid
+    cards:
+    - type: markdown
+      content: '**Doors moved.** It is now the **Lights & Doors** tab.'
       grid_options:
         columns: 12

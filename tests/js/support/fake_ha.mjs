@@ -108,7 +108,9 @@ export function hassFor(spec, { now = Date.now(), retainMs = 10 * 24 * HOUR, log
             }
           } else value = d.hour(hourStart);
           if (value === undefined) continue;
-          const scaled = fine && d.kind === "energy" ? value / 12 : value;
+          const scale = message.units?.energy === "kWh" ? ({ Wh: 0.001, MWh: 1000 })[d.unit] ?? 1 :
+            message.units?.power === "W" ? ({ kW: 1000, MW: 1e6 })[d.unit] ?? 1 : 1;
+          const scaled = value * scale / (fine && d.kind === "energy" ? 12 : 1);
           rows.push({ start: t, end: t + step, [d.kind === "energy" ? "change" : "mean"]: scaled });
         }
         out[id] = rows;

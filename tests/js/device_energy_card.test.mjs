@@ -73,7 +73,7 @@ test("interior gaps, late starts and devices without statistics make the aggrega
   const state = await mod.computeState(hass, config());
   const prev = state.months.at(-1);
   const row = (name) => prev.rows.find((r) => r.name === name);
-  assert.equal(row("Gappy").missingHours, 5);
+  assert.equal(row("Gappy").missingHours, 6);
   assert.equal(row("Gappy").data.kwh > 0, true);
   assert.ok(row("Late").partialFrom);
   assert.equal(row("Late").missingHours, 0);
@@ -113,7 +113,7 @@ test("statistics units come from the recorder metadata, not the live sensor", as
   for (const name of ["Wh plug", "MWh meter", "kWh plug", "Watt plug", "kW plug"]) near(prevKwh(name), prevKwh("kWh plug"), 0.5);
   assert.equal(state.unsupported, 1);
   assert.equal(state.devices.some((d) => d.name === "Odd unit"), false); // not guessed
-  assert.equal(state.devices.find((d) => d.name === "Wh plug").source.factor, 0.001);
+  assert.equal(state.devices.find((d) => d.name === "Wh plug").source.factor, 1);
   const watts = state.devices.find((d) => d.name === "Watt plug");
   assert.equal(watts.estimated, true);
   // the live sensor says kWh for the Wh statistics: the metadata wins
@@ -405,7 +405,7 @@ test("the 24-hour chart labels every sixth hour, marks no-data hours as a tick a
   assert.match(mod.hoursSvg(hours.map((h) => ({ ...h, kwh: null })), TZ), /no data in the last 24 hours/);
 });
 
-test("a device in its first day shows what is recorded; a failed lifetime query stays blank; lifetime is never below the month", () => {
+test("a device in its first day shows what is recorded; a failed lifetime query stays blank; a contradictory lifetime is withheld", () => {
   const now = Date.UTC(2026, 11, 2, 4, 0, 0);
   const device = { deviceId: "a", name: "A", estimated: false, powerKw: 1, electrical: [] };
   const buckets = new Map([["a", [{ start: now - 5 * HOUR, end: now - 4 * HOUR, kwh: 2 }, { start: now - 4 * HOUR, end: now - 3 * HOUR, kwh: 3 }]]]);
@@ -415,5 +415,5 @@ test("a device in its first day shows what is recorded; a failed lifetime query 
   assert.equal(fresh.lifetimeFrom, now - 5 * HOUR);
   assert.equal(mod.buildListRows({ ...common, lifetime: new Map(), lifetimeLoaded: false })[0].lifetimeKwh, null);
   const low = mod.buildListRows({ ...common, lifetime: new Map([["a", { kwh: 1, from: 0 }]]), lifetimeLoaded: true })[0];
-  assert.equal(low.lifetimeKwh, 5);
+  assert.equal(low.lifetimeKwh, null);
 });

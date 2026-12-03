@@ -1032,6 +1032,8 @@ HOT_WATER_PANEL_TEMPLATE = (
 {% set c_why = state_attr('@@CREASON@@', 'why') %}
 {% set cmds = states('@@CMDS@@') %}
 {% set interval = states('@@INTERVAL@@') %}
+{% set fault = states('@@FAULT@@') %}
+{% set has_fault = fault not in ['none', 'None', '', 'unknown', 'unavailable'] %}
 @@METER_SETS@@
 {% set ctrl_names = {'automatic': 'Automatic', 'guest': '12 h override', 'holiday': 'Holiday', 'disabled': 'Off'} %}
 {% set tariff_names = {'off_peak': 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder'} %}
@@ -1048,8 +1050,6 @@ HOT_WATER_PANEL_TEMPLATE = (
   ]},
   {'title': 'Controller', 'rows': [
     {'label': 'Why the heater is in this state', 'value': c_why if c_why else none},
-    {'label': 'Commands in 24 h', 'value': cmds if cmds not in bad else none},
-    {'label': 'Cloud check interval', 'value': ((interval | int(0)) ~ ' s') if interval not in bad else none}
   ]}
 ] %}
 {% set target = ('Target ' ~ ('%d' | format(tgt_r | float(0) | round(0)) ) ~ ' °C') if tgt_r not in bad else none %}
@@ -1064,7 +1064,7 @@ HOT_WATER_PANEL_TEMPLATE = (
 {{ {
   'title': 'Hot water',
   'icon': 'mdi:water-boiler',
-  'badge': {'text': ctrl_names.get(ctrl, nice(ctrl)) if ctrl not in bad else 'Status unknown', 'tone': 'warn' if ctrl == 'guest' else ('idle' if ctrl in bad else 'info')},
+  'badge': {'text': 'Fault: needs acknowledgement', 'tone': 'bad'} if has_fault else {'text': ctrl_names.get(ctrl, nice(ctrl)) if ctrl not in bad else 'Status unknown', 'tone': 'warn' if ctrl == 'guest' else ('idle' if ctrl in bad else 'info')},
   'hero': {'label': 'Water temperature', 'value': ('%.1f' | format(t | float(0))) if t not in bad else none, 'unit': '°C',
            'caption': (('Updated ' ~ (age | int(0)) ~ ' min ago') if age not in bad else 'Age unknown') ~ ' · last poll ' ~ (hhmm(last) if last not in bad else '—')},
   'stats': stats,
@@ -1075,7 +1075,7 @@ HOT_WATER_PANEL_TEMPLATE = (
 )
 
 
-def hot_water_panel(ent, columns=12):
+def hot_water_panel(ent, columns=12, **options):
     last_poll = integration_config.DEFAULT_SOURCES["last_poll"]
     ent.used[last_poll] = "thermann_bridge"
     template = (
@@ -1100,23 +1100,36 @@ def hot_water_panel(ent, columns=12):
         .replace("@@CREASON@@", ent.thermowatt("sensor", "Automatic control reason"))
         .replace("@@CMDS@@", ent.thermowatt("sensor", "Commands in last 24 hours"))
         .replace("@@INTERVAL@@", ent.thermowatt("sensor", "Cloud poll interval"))
+        .replace("@@FAULT@@", ent.thermowatt("sensor", "Controller fault"))
     )
     meter = hot_water_meter_entities(ent)
     sets, rows = "", ""
     if meter.get("element_power"):
-        sets += "{% set el_w = states('" + meter["element_power"] + "') %}\n"
+        sets += (
+            "{% set el = states['" + meter["element_power"] + "'] %}\n"
+            "{% set el_age = (as_timestamp(now()) - as_timestamp(el.last_reported | default(el.last_updated), default=0)) if el else none %}\n"
+            "{% set el_unit = el.attributes.get('unit_of_measurement', '') | lower if el else '' %}\n"
+            "{% set el_w = (el.state | float) * (1000 if el_unit == 'kw' else 1) "
+            "if el and el_age <= 900 and el_unit in ['w', 'kw'] and is_number(el.state) else none %}\n"
+        )
         rows += (
-            "    {'label': 'Circuit meter reading', 'value': (('%d' | format(el_w | float(0) | round(0))) ~ ' W')"
-            " if el_w not in bad else none},\n"
+            "    {'label': 'Circuit meter reading', 'value': (('%d' | format(el_w | round(0))) ~ ' W')"
+            " if el_w is not none else none},\n"
         )
     if meter.get("energy_today"):
-        sets += "{% set el_kwh = states('" + meter["energy_today"] + "') %}\n"
+        sets += (
+            "{% set daily_meter = states['" + meter["energy_today"] + "'] %}\n"
+            "{% set day_report = daily_meter.last_reported | default(daily_meter.last_updated) if daily_meter else none %}\n"
+            "{% set el_kwh = daily_meter.state | float if daily_meter and is_number(daily_meter.state) "
+            "and daily_meter.state | float >= 0 and day_report and as_local(day_report).date() == now().date() "
+            "and daily_meter.attributes.get('unit_of_measurement', '') | lower == 'kwh' else none %}\n"
+        )
         rows += (
-            "    {'label': 'Energy today', 'value': (('%.2f' | format(el_kwh | float(0))) ~ ' kWh')"
-            " if el_kwh not in bad else none},\n"
+            "    {'label': 'Energy today', 'value': (('%.2f' | format(el_kwh)) ~ ' kWh')"
+            " if el_kwh is not none else none},\n"
         )
     template = template.replace("@@METER_SETS@@\n", sets).replace("@@METER_ROWS@@", rows)
-    return panel_card(template, columns=columns)
+    return panel_card(template, columns=columns, **options)
 
 
 DIAGNOSTICS_PANEL_TEMPLATE = (
@@ -1130,16 +1143,14 @@ DIAGNOSTICS_PANEL_TEMPLATE = (
 {% set last = states('@@LAST@@') %}
 {% set reqs = states('@@REQS@@') %}
 {{ {
-  'title': 'Plan and diagnostics',
+  'title': 'Heating plan',
   'icon': 'mdi:text-box-search-outline',
   'rows': [
     {'label': 'Plan', 'value': plan if plan not in bad else none},
     {'label': 'Next action', 'value': nice(nxt) if nxt not in bad else none},
     {'label': 'Next heating start', 'value': hhmm(start) if start not in bad else 'none planned'},
     {'label': 'Solar boost', 'value': nice(boost) if boost not in bad else none},
-    {'label': 'Why this decision', 'value': why if why else none},
-    {'label': 'Last command', 'value': nice(last) if last not in bad else none},
-    {'label': 'Cloud requests in 24 h', 'value': reqs if reqs not in bad else none}
+    {'label': 'Why this decision', 'value': why if why else none}
   ]
 } | tojson }}
 """
@@ -1158,6 +1169,67 @@ def diagnostics_panel(ent, columns=12):
         .replace("@@REQS@@", ent.thermowatt("sensor", "Cloud requests in last 24 hours"))
     )
     return panel_card(template, columns=columns)
+
+
+HOT_WATER_POLL_TEMPLATE = (
+    _PANEL_MACROS
+    + """\
+{% macro dur(v) -%}{% set n = v | int(0) %}{% if n >= 120 and n % 60 == 0 %}{{ n // 60 }} min{% elif n >= 60 %}{{ n // 60 }} min {{ n % 60 }} s{% else %}{{ n }} s{% endif %}{%- endmacro %}
+{% set age = states('@@AGE@@') %}
+{% set last = states('@@LAST@@') %}
+{% set poll = states('@@POLL@@') %}
+{% set interval = states('@@INTERVAL@@') %}
+{% set reqs = states('@@REQS@@') %}
+{% set cmds = states('@@CMDS@@') %}
+{% set result = states('@@RESULT@@') %}
+{% set cloud = states('@@CLOUD@@') %}
+{% set fault = states('@@FAULT@@') %}
+{% set ack_fault = state_attr('@@FAULT@@', 'last_acknowledged_fault') %}
+{% set ack_at = state_attr('@@FAULT@@', 'last_acknowledged_at') %}
+{% set has_fault = fault not in ['none', 'None', '', 'unknown', 'unavailable'] %}
+{% set cloud_names = {'ok': 'Connected', 'disabled': 'Disabled', 'auth_locked': 'Sign-in locked', 'quota_limited': 'Request limit reached', 'backoff': 'Backing off after an error', 'unavailable': 'Unavailable'} %}
+{% set age_min = (age | int(0)) if is_number(age) else none %}
+{% set old = ack_fault and ack_fault not in ['none', 'None', '', 'unknown', 'unavailable'] and not has_fault %}
+{{ {
+  'title': 'Polling and cloud',
+  'icon': 'mdi:cloud-sync-outline',
+  'rows': [
+    {'label': 'Heater status age', 'value': (age_min ~ ' min') if age_min is not none else none, 'tone': ('warn' if age_min > 45 else 'ok') if age_min is not none else 'idle'},
+    {'label': 'Last successful poll', 'value': hhmm(last) if last not in bad else none},
+    {'label': 'Next poll', 'value': hhmm(poll) if poll not in bad else none},
+    {'label': 'Poll interval', 'value': dur(interval) if interval not in bad else none},
+    {'label': 'Cloud requests in 24 h', 'value': reqs if reqs not in bad else none},
+    {'label': 'Commands in 24 h', 'value': cmds if cmds not in bad else none},
+    {'label': 'Last command', 'value': nice(result) if result not in bad else none},
+    {'label': 'Cloud connection', 'value': cloud_names.get(cloud, nice(cloud)) if cloud not in bad else none, 'tone': 'ok' if cloud == 'ok' else ('idle' if cloud in bad else 'warn')},
+    {'label': 'Heating control problem', 'value': 'None' if fault in ['none', 'None', ''] else ('Unknown' if fault in ['unknown', 'unavailable'] else nice(fault)), 'tone': 'ok' if fault in ['none', 'None', ''] else ('idle' if fault in ['unknown', 'unavailable'] else 'bad')}
+  ],
+  'groups': [{'title': 'Previous acknowledged fault', 'collapsed': true, 'rows': [{'label': nice(ack_fault), 'value': as_local(as_datetime(ack_at, none)).strftime('%d %b %H:%M') if as_datetime(ack_at, none) is not none else none, 'tone': 'idle'}]}] if old else []
+} | tojson }}
+"""
+)
+
+
+def hot_water_diagnostics_panel(ent, columns=12):
+    last_poll = integration_config.DEFAULT_SOURCES["last_poll"]
+    ent.used[last_poll] = "thermann_bridge"
+    template = (
+        HOT_WATER_POLL_TEMPLATE.replace("@@BAD@@", BAD)
+        .replace("@@AGE@@", ent.thermowatt("sensor", "Status age"))
+        .replace("@@LAST@@", last_poll)
+        .replace("@@POLL@@", ent.thermowatt("sensor", "Next cloud poll"))
+        .replace("@@INTERVAL@@", ent.thermowatt("sensor", "Cloud poll interval"))
+        .replace("@@REQS@@", ent.thermowatt("sensor", "Cloud requests in last 24 hours"))
+        .replace("@@CMDS@@", ent.thermowatt("sensor", "Commands in last 24 hours"))
+        .replace("@@RESULT@@", ent.thermowatt("sensor", "Last command result"))
+        .replace("@@CLOUD@@", ent.thermowatt("sensor", "Cloud health"))
+        .replace("@@FAULT@@", ent.thermowatt("sensor", "Controller fault"))
+    )
+    return panel_card(template, columns=columns)
+
+
+def hot_water_plan_panel(ent, columns=12):
+    return diagnostics_panel(ent, columns)
 
 
 SYSTEM_PANEL_TEMPLATE = (
@@ -1186,16 +1258,17 @@ SYSTEM_PANEL_TEMPLATE = (
    'value': 'Automatic control is off (fault needs acknowledgement)' if (s == 'disabled' and has_fault) else (sup.get(s, nice(s)) if s not in bad else 'Unknown'),
    'tone': 'bad' if (s == 'fault_locked' or (s == 'disabled' and has_fault)) else ('ok' if s in good_sup else ('warn' if s in wait_sup else 'idle'))}
 ] %}
+{% set tw_groups = [{'title': 'Thermowatt', 'rows': tw_rows}] %}
 {% if not has_fault and ack_fault and ack_fault not in ['none', 'None', '', 'unknown', 'unavailable'] %}
   {% set ack_time = dayhm(ack_at) %}
-  {% set tw_rows = tw_rows + [{'label': 'Last acknowledged fault', 'value': nice(ack_fault) ~ ((' (' ~ ack_time ~ ')') if ack_time else ''), 'tone': 'idle'}] %}
+  {% set tw_groups = tw_groups + [{'title': 'Previous acknowledged fault', 'collapsed': true, 'rows': [{'label': nice(ack_fault), 'value': ack_time or none, 'tone': 'idle'}]}] %}
 {% endif %}
 @@EXTRA@@
 {{ {
   'title': 'System status',
   'icon': 'mdi:stethoscope',
-  'groups': attention_groups + [
-    {'title': 'Thermowatt', 'rows': tw_rows},
+  'attention': attention,
+  'groups': attention_groups + tw_groups + [
     {'title': 'Tapo Smart Controller', 'rows': [
       {'label': 'Health', 'value': ('Problem reported' if is_state('@@HEALTH@@', 'on') else ('No problems detected' if is_state('@@HEALTH@@', 'off') else 'Unknown')) ~ ((' (' ~ w ~ ' active warnings)') if w not in bad else ''),
        'tone': 'bad' if is_state('@@HEALTH@@', 'on') else ('ok' if is_state('@@HEALTH@@', 'off') else 'idle')},
@@ -1231,7 +1304,7 @@ SYSTEM_HEALTH_ENERGY = """\
    'value': ((age | round(0) | int) ~ ' s') if age is not none else 'Unknown',
    'tone': 'ok' if (age is not none and age <= 120) else ('warn' if age is not none else 'idle')}
 ]}] %}
-{% if src == 'no_data' %}{% set attention = attention + ['No whole-house energy measurement'] %}{% endif %}
+{% if src == 'no_data' %}{% set attention = attention + [{'text': 'No whole-house energy measurement', 'tone': 'bad'}] %}{% elif src in bad %}{% set attention = attention + [{'text': 'Energy measurement status unknown', 'tone': 'warn'}] %}{% elif age is not none and age > 900 %}{% set attention = attention + [{'text': 'Energy measurement is stale', 'tone': 'warn'}] %}{% endif %}
 """
 
 SYSTEM_HEALTH_SHELLY_ROW = """\
@@ -1241,7 +1314,7 @@ SYSTEM_HEALTH_SHELLY_ROW = """\
 {% set shelly_rows = shelly_rows + [{'label': '@@NAME@@',
    'value': 'Unavailable' if sgone else ('Reporting' if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int) ~ ' min'),
    'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}
-{% if sgone %}{% set attention = attention + ['@@NAME@@ unavailable'] %}{% endif %}
+{% if sgone %}{% set attention = attention + [{'text': '@@NAME@@ unavailable', 'tone': 'warn'}] %}{% endif %}
 """
 
 SYSTEM_HEALTH_EMHASS = """\
@@ -1268,9 +1341,14 @@ def system_health_extra(ent):
     parts = [
         "{% set attention = [] %}",
         "{% set health_groups = [] %}",
-        "{% if has_fault %}{% set attention = attention + ['Heating control problem'] %}{% endif %}",
-        "{% if is_state('@@HEALTH@@', 'on') %}{% set attention = attention + ['Tapo controller problem'] %}{% endif %}",
-        "{% if c in ['auth_locked', 'unavailable'] %}{% set attention = attention + ['Hot water cloud connection'] %}{% endif %}",
+        "{% if has_fault %}{% set attention = attention + [{'text': 'Heating control problem', 'tone': 'bad'}] %}{% endif %}",
+        "{% if fault in ['unknown', 'unavailable'] %}{% set attention = attention + [{'text': 'Heating controller status unknown', 'tone': 'warn'}] %}{% endif %}",
+        "{% if s == 'fault_locked' and not has_fault %}{% set attention = attention + [{'text': 'Heating supervision fault locked', 'tone': 'bad'}] %}{% endif %}",
+        "{% if is_state('@@HEALTH@@', 'on') %}{% set attention = attention + [{'text': 'Tapo controller problem', 'tone': 'bad'}] %}{% endif %}",
+        "{% if states('@@HEALTH@@') in bad %}{% set attention = attention + [{'text': 'Tapo controller status unknown', 'tone': 'warn'}] %}{% endif %}",
+        "{% if c in ['auth_locked', 'unavailable'] %}{% set attention = attention + [{'text': 'Hot water cloud connection', 'tone': 'bad'}] %}{% endif %}",
+        "{% if c in ['unknown', 'none', ''] %}{% set attention = attention + [{'text': 'Hot water cloud status unknown', 'tone': 'warn'}] %}{% endif %}",
+        "{% if s in bad %}{% set attention = attention + [{'text': 'Heating supervision status unknown', 'tone': 'warn'}] %}{% endif %}",
     ]
     source = cfg.get("energy_source")
     if source:
@@ -1310,8 +1388,8 @@ def system_health_extra(ent):
         )
     parts.append(
         "{% set attention_groups = [{'title': 'Needs attention', 'rows': [{'label': 'Right now', "
-        "'value': 'Nothing needs attention' if not attention else (attention | join('; ')), "
-        "'tone': 'ok' if not attention else 'bad'}]}] %}"
+        "'value': 'Nothing needs attention' if not attention else (attention | map(attribute='text') | join('; ')), "
+        "'tone': 'ok' if not attention else ('bad' if (attention | selectattr('tone', 'equalto', 'bad') | list) else 'warn')}]}] %}"
     )
     return "\n".join(parts)
 
@@ -1329,9 +1407,9 @@ def hot_water_meter_entities(ent):
     return found
 
 
-def system_panel(ent, columns=12):
-    template = (
-        SYSTEM_PANEL_TEMPLATE.replace("@@BAD@@", BAD)
+def _system_replacements(template, ent):
+    return (
+        template.replace("@@BAD@@", BAD)
         .replace("@@FAULT@@", ent.thermowatt("sensor", "Controller fault"))
         .replace("@@CLOUD@@", ent.thermowatt("sensor", "Cloud health"))
         .replace("@@SUP@@", ent.thermowatt("sensor", "Automatic control state"))
@@ -1340,10 +1418,35 @@ def system_panel(ent, columns=12):
         .replace("@@HEALTH@@", ent.tapo("binary_sensor", "Controller Health Problem"))
         .replace("@@SIM@@", ent.tapo("binary_sensor", "Simulation Mode Active"))
     )
-    template = template.replace("@@EXTRA@@", system_health_extra(ent)).replace(
+
+
+def system_panel(ent, columns=12):
+    template = SYSTEM_PANEL_TEMPLATE
+    template = template.replace("@@EXTRA@@", system_health_extra(ent))
+    template = _system_replacements(template, ent).replace(
         "@@HEALTH@@", ent.tapo("binary_sensor", "Controller Health Problem")
     )
-    return panel_card(template, columns=columns)
+    return panel_card(template, columns=columns, layout="grid")
+
+
+ATTENTION_HEAD = (
+    _PANEL_MACROS
+    + """\
+{% set fault = states('@@FAULT@@') %}
+{% set has_fault = fault not in ['none', 'None', '', 'unknown', 'unavailable'] %}
+{% set c = states('@@CLOUD@@') %}
+{% set s = states('@@SUP@@') %}
+"""
+)
+
+
+def attention_template(ent):
+    """What needs attention, as JSON {'items': [{'text', 'tone'}]}: the System page's own attention logic."""
+    template = ATTENTION_HEAD + system_health_extra(ent) + "{{ {'items': attention} | tojson }}\n"
+    template = _system_replacements(template, ent).replace(
+        "@@HEALTH@@", ent.tapo("binary_sensor", "Controller Health Problem")
+    )
+    return template
 
 
 def settings_panel(ent, columns=12):
@@ -1375,97 +1478,6 @@ def settings_panel(ent, columns=12):
     )
 
 
-BATHROOM_PANEL_TEMPLATE = (
-    _PANEL_MACROS
-    + """\
-{% set h = states('@@HUM@@') %}
-{% set t = states('@@TEMP@@') %}
-{% set shower = states('@@SHOWER@@') %}
-{% set bg = states('@@BG@@') %}
-{% set reason = state_attr('@@FANSTATUS@@', 'reason') %}
-{% set rows = [
-  {'label': 'Learned background humidity', 'value': (('%d' | format(bg | float(0) | round(0))) ~ ' %') if bg not in bad else none},
-  {'label': 'Why the fan is in this state', 'value': reason if reason else none}
-] %}
-{{ {
-  'title': @@NAME@@,
-  'icon': 'mdi:shower-head',
-  'badge': {'text': 'Shower detected', 'tone': 'info', 'icon': 'mdi:shower'} if shower == 'on' else ({'text': 'No shower detected', 'tone': 'idle'} if shower == 'off' else {'text': 'Shower status unknown', 'tone': 'idle'}),
-  'heroes': [
-    {'label': 'Humidity', 'value': ('%d' | format(h | float(0) | round(0))) if h not in bad else none, 'unit': '%', 'tone': 'info' if shower == 'on' else 'idle'},
-    {'label': 'Temperature', 'value': ('%.1f' | format(t | float(0))) if t not in bad else none, 'unit': '°C'}
-  ],
-  'groups': [{'title': 'Monitoring', 'rows': rows}] if @@DETAIL@@ else []
-} | tojson }}
-"""
-)
-
-
-def bathroom_panel(ent, name, columns=12, detail=False):
-    template = (
-        BATHROOM_PANEL_TEMPLATE.replace("@@BAD@@", BAD)
-        .replace("@@NAME@@", _js(name))
-        .replace("@@HUM@@", ent.tapo("sensor", name, "Humidity"))
-        .replace("@@TEMP@@", ent.tapo("sensor", name, "Temperature"))
-        .replace("@@SHOWER@@", ent.tapo("binary_sensor", name, "Shower Detected"))
-        .replace("@@BG@@", ent.tapo("sensor", name, "Background Humidity"))
-        .replace("@@FANSTATUS@@", ent.tapo("sensor", name, "Fan Status"))
-        .replace("@@DETAIL@@", "true" if detail else "false")
-    )
-    return panel_card(template, columns=columns)
-
-
-def bathroom_setting_tiles(ent, name, columns=12):
-    """The two per-bathroom settings as the Tapo integration's own number entities (tap to type a value).
-
-    They are views of the integration's saved options (the same values Configure edits), not copies."""
-    fan_minutes = ent.tapo("number", name, "Manual Fan Duration")
-    towel_hours = ent.tapo("number", name, "Towel Drying Duration")
-    return [
-        tile(
-            fan_minutes,
-            "Run fan length (5-120 min): tap to change",
-            "mdi:fan-clock",
-            "blue",
-            content="state",
-            columns=columns,
-        ),
-        tile(
-            towel_hours,
-            "Towel drying per shower (1-12 h): tap to change",
-            "mdi:radiator",
-            "orange",
-            content="state",
-            columns=columns,
-        ),
-    ]
-
-
-DOORS_PANEL_TEMPLATE = (
-    _PANEL_MACROS
-    + """\
-{% set gp = states('@@GARAGE_POS@@') %}
-{% set gs = state_attr('@@GARAGE_STATUS@@', 'summary') %}
-{% set fo = states('@@FRONT_OPEN@@') %}
-{% set fs = state_attr('@@FRONT_STATUS@@', 'summary') %}
-{% macro tail(v) -%}{{ v.split(' — ')[1] if v and ' — ' in v else '' }}{%- endmacro %}
-{{ {
-  'title': 'Doors',
-  'icon': 'mdi:shield-home',
-  'badge': {'text': 'Monitoring only', 'tone': 'idle'},
-  'stats': [
-    {'label': 'Garage door', 'value': gp if gp in ['Closed', 'Not closed'] else 'Unknown',
-     'tone': 'ok' if gp == 'Closed' else ('warn' if gp == 'Not closed' else 'idle'), 'detail': tail(gs) or none},
-    {'label': 'Front door', 'value': 'Open' if fo == 'on' else ('Closed' if fo == 'off' else 'Unknown'),
-     'tone': 'warn' if fo == 'on' else ('ok' if fo == 'off' else 'idle'), 'detail': tail(fs) or none}
-  ],
-  'columns': 2,
-  'lines': [@@LINES@@]
-} | tojson }}
-"""
-)
-
-
 def guarded(names, body):
     """A state template that renders ``body`` only when every named entity is numeric.
 
@@ -1477,76 +1489,6 @@ def guarded(names, body):
     sets = "".join(f"{{% set {n} = states('{eid}') | float(none) %}}" for n, eid in names)
     condition = " and ".join(f"{n} is not none" for n, _ in names)
     return f"{sets}{{{{ ({body}) if {condition} else none }}}}"
-
-
-def doors_panel(ent, detailed=False, columns=12):
-    template = (
-        DOORS_PANEL_TEMPLATE.replace("@@BAD@@", BAD)
-        .replace("@@GARAGE_POS@@", ent.tapo("sensor", "Garage Door Position"))
-        .replace("@@GARAGE_STATUS@@", ent.tapo("sensor", "Garage Door Status"))
-        .replace("@@FRONT_OPEN@@", ent.tapo("binary_sensor", "Front Door Open"))
-        .replace("@@FRONT_STATUS@@", ent.tapo("sensor", "Front Door Lock Status"))
-        .replace("@@LINES@@", "")
-    )
-    return panel_card(template, columns=columns)
-
-
-ENERGY_PANEL_TEMPLATE = (
-    _PANEL_MACROS
-    + """\
-{% set s = states('@@STATUS@@') %}
-{% macro kwh(e) -%}{{ ('%.2f' | format(states(e) | float(0)) ~ ' kWh') if is_number(states(e)) else '—' }}{%- endmacro %}
-{% set figures = [
-  {'label': 'Household today', 'value': kwh('@@CONSUMPTION@@'), 'tone': 'info'},
-  {'label': 'Solar used directly', 'value': kwh('@@USED@@'), 'tone': 'ok'},
-  {'label': 'Self-consumption', 'value': (('%d' | format(states('@@SELF@@') | float(0))) ~ ' %') if is_number(states('@@SELF@@')) else '—', 'tone': 'ok'}
-] %}
-{% set meters = [
-  {'label': 'Grid import since the meter started', 'value': kwh('@@IMPORT_METER@@')},
-  {'label': 'Grid export since the meter started', 'value': kwh('@@EXPORT_METER@@')},
-  {'label': 'Household, integrated from power (estimate)', 'value': kwh('@@ESTIMATE@@')}
-] %}
-{% set lines = {
-  'collecting_first_day': 'Household, direct-use and self-consumption appear once the daily meters cover a full day (after the next midnight). Solar, import and export are shown from existing statistics.',
-  'sources_unavailable': 'Check the inverter integration; figures are withheld, not zero.',
-  'inconsistent': 'Daily counters disagree (export exceeds generation); figures are withheld until they agree.',
-  'battery_unconfirmed': 'Set battery_present: false in the mapping if there is no battery.'
-} %}
-{% set badges = {
-  'ready': {'text': 'Complete day', 'tone': 'ok'},
-  'collecting_first_day': {'text': 'Collecting daily data', 'tone': 'info'},
-  'sources_unavailable': {'text': 'Readings unavailable', 'tone': 'bad'},
-  'inconsistent': {'text': 'Counters disagree', 'tone': 'bad'},
-  'battery_unconfirmed': {'text': 'Battery not confirmed', 'tone': 'warn'}
-} %}
-{{ {
-  'title': "Today's energy",
-  'icon': 'mdi:chart-bar',
-  'badge': badges.get(s, {'text': 'Status unknown', 'tone': 'idle'}),
-  'stats': figures if s == 'ready' else [],
-  'columns': 3,
-  'groups': [] if s == 'ready' else [{'title': 'Daily meters (partial on the day installed)', 'rows': meters}],
-  'lines': [lines[s]] if s in lines else []
-} | tojson }}
-"""
-)
-
-
-def energy_panel_card(ent, columns=12):
-    ids = package_ids()
-    for value in ids.values():
-        ent.used[value] = "home_energy_package"
-    template = (
-        ENERGY_PANEL_TEMPLATE.replace("@@BAD@@", BAD)
-        .replace("@@STATUS@@", ids["status"])
-        .replace("@@CONSUMPTION@@", ids["consumption_today"])
-        .replace("@@USED@@", ids["used_today"])
-        .replace("@@SELF@@", ids["selfcons_today"])
-        .replace("@@IMPORT_METER@@", ids["import_meter"])
-        .replace("@@EXPORT_METER@@", ids["export_meter"])
-        .replace("@@ESTIMATE@@", ids["consumption_meter"])
-    )
-    return panel_card(template, columns=columns)
 
 
 def lights_card(ent, columns=12):
@@ -1599,6 +1541,10 @@ def home_page_card(ent):
             "next_action": ent.thermowatt("sensor", "Next intended action"),
             "last_poll": last_poll,
             "next_poll": ent.thermowatt("sensor", "Next cloud poll"),
+            "age": ent.thermowatt("sensor", "Status age"),
+            "control_state": ent.thermowatt("sensor", "Automatic control state"),
+            # the same authorised 12-hour override action and confirmations as the Hot water page
+            "override": native_control(override_toggle(ent)),
         },
         "doors": {
             "garage_position": ent.tapo("sensor", "Garage Door Position"),
@@ -1606,18 +1552,16 @@ def home_page_card(ent):
         },
         "bathrooms": [
             {
-                "name": b["name"],
-                "humidity": ent.tapo("sensor", b["name"], "Humidity"),
-                "temperature": ent.tapo("sensor", b["name"], "Temperature"),
-                "shower": ent.tapo("binary_sensor", b["name"], "Shower Detected"),
-                "fan_running": ent.tapo("binary_sensor", b["name"], "Fan Running"),
-                "towel_heating": ent.tapo("binary_sensor", b["name"], "Towel Rail Heating"),
-                "towel_remaining": ent.tapo("sensor", b["name"], "Towel Rail Remaining Time"),
-                "fan_switch": ent.tapo("switch", b["name"], "Fan Manual Override"),
+                k: v
+                for k, v in bathroom_card_config(ent, b["name"], i, compact=True).items()
+                if k not in ("type", "compact")
             }
-            for b in mapping["bathrooms"]
+            for i, b in enumerate(mapping["bathrooms"])
         ],
         "lights": lights,
+        # view paths are relative to this dashboard, so the same configuration works under any dashboard URL
+        "nav": {"hot_water": "hot-water", "doors": "lights-doors"},
+        "health": {"template": attention_template(ent), "path": "system"},
     }
     if weather_entity:
         card["weather"] = {"entity": weather_entity, **({"name": place} if place else {})}
@@ -1629,55 +1573,6 @@ def home_page_card(ent):
 LIGHTING_PACKAGE = "homeowner/optional/evening_lights_schedule.yaml"
 LIGHTING_AUTOMATIONS = ("automation.evening_lights_on", "automation.evening_lights_off")
 LIGHT_LABEL = "Evening lights"
-
-
-def lighting_view(ent):
-    """Lights page: every light with its brightness (troubleshooting collapsed) and the optional evening schedule tiles."""
-    lights = lights_card(ent)
-    lights["diagnostics"] = True
-    lights.pop("grid_options", None)
-    on_automation, off_automation = LIGHTING_AUTOMATIONS
-    for automation in LIGHTING_AUTOMATIONS:
-        ent.used[automation] = "lighting_schedule_package"
-
-    def schedule_tile(automation, name, icon):
-        known = [{"condition": "state", "entity": automation, "state": st} for st in ("on", "off")]
-        return conditional(
-            [{"condition": "or", "conditions": known}],
-            tile(
-                automation,
-                name,
-                icon,
-                "orange",
-                content="state",
-                tap=call(
-                    "automation.toggle",
-                    automation,
-                    f'Switch the "{name}" schedule on or off?',
-                ),
-            ),
-            12,
-        )
-
-    return {
-        "title": "Lights",
-        "path": "lights",
-        "type": "sections",
-        "max_columns": 2,
-        "dense_section_placement": True,
-        "sections": [
-            section(lights),
-            # Optional and opt-in: these two tiles exist only when the owner has installed the schedule package.
-            section(
-                schedule_tile(
-                    on_automation,
-                    "Evening lights on (2 h before sunset)",
-                    "mdi:weather-sunset-down",
-                ),
-                schedule_tile(off_automation, "Evening lights off (01:00)", "mdi:weather-night"),
-            ),
-        ],
-    }
 
 
 def bathroom_toggles(ent, name):
@@ -2004,6 +1899,7 @@ def build_views_native(ent):
         "doors",
         "mdi:door",
         [
+            section(heading("Lights", "mdi:lightbulb-group", "subtitle"), *lights),
             section(
                 heading("Doors (monitoring only)", "mdi:shield-home", "subtitle"),
                 *door_tiles(ent, 6),
@@ -2052,7 +1948,26 @@ def build_views_native(ent):
         device_energy_sections(ent, custom),
         max_columns=3,
     )
-    return [home, energy, hot_water, bath_view, doors_view, system, device_energy]
+    doors_view["title"] = "Lights & Doors"
+    doors_view["path"] = "lights-doors"
+    legacy = [
+        {
+            "title": title,
+            "path": path,
+            "visible": False,
+            "type": "sections",
+            "sections": [
+                section(
+                    note(
+                        f"**{title} moved.** It is now the **Lights & Doors** tab.",
+                        12,
+                    )
+                )
+            ],
+        }
+        for path, title in (("lights", "Lights"), ("doors", "Doors"))
+    ]
+    return [home, energy, device_energy, hot_water, bath_view, doors_view, system, *legacy]
 
 
 def _weather_card(ent, place):
@@ -2070,140 +1985,708 @@ def _weather_card(ent, place):
     }
 
 
-def build_views_designed(ent):
-    """The designed dashboard: large-type display cards, native controls, text tabs.
+# ------------------------------------------------------------------ custom pages (December 2026 refinement)
+PAGE_CARD = "custom:thermowatt-page"
+CHART_CARD = "custom:thermowatt-chart-card"
+CONTROLS_CARD = "custom:thermowatt-controls-card"
+BATHROOM_CARD = "custom:thermowatt-bathroom-card"
+DOORS_CARD = "custom:thermowatt-doors-card"
+REDIRECT_CARD = "custom:thermowatt-redirect-card"
+ATTENTION_CARD = "custom:thermowatt-attention-strip"
+COLOR_TONES = {"blue": "info", "orange": "warn", "grey": "idle", "red": "bad", "green": "ok"}
+CONFIRM_LABELS = {"button.press": "Confirm"}
 
-    Display (read-only) cards are the Thermowatt custom cards; every control stays a native tile with its
-    original state-aware logic, so nothing about what can be operated changes.
+# Chart colours: the energy palette (see thermowatt-power-flow-card.js) plus two bathroom colours.
+SERIES_COLOURS = {
+    "humidity": "#4f8ff7",
+    "temperature": "#ff8a65",
+    "fan": "#26c6da",
+    "towel": "#ffa726",
+}
+
+
+def bare(card):
+    """A card without its sections-view sizing (the page container does the layout)."""
+    return {k: v for k, v in card.items() if k != "grid_options"}
+
+
+def _timezone(ent):
+    zone = (ent.mapping.get("device_energy") or {}).get("timezone")
+    return {"timezone": str(zone)} if zone else {}
+
+
+def _condition_rules(conditions):
+    """Native conditional-card conditions -> the controls card's {entity, state | state_not} / {or: [...]} rules."""
+    out = []
+    for cond in conditions:
+        if cond.get("condition") == "or":
+            out.append({"or": [r for c in cond["conditions"] for r in _condition_rules([c])]})
+            continue
+        rule = {"entity": cond["entity"]}
+        if "state" in cond:
+            rule["state"] = cond["state"]
+        if "state_not" in cond:
+            rule["state_not"] = cond["state_not"]
+        out.append(rule)
+    return out
+
+
+def _tile_rule(conditions, tile_card):
+    """One native tile (its conditions, label, icon, colour and its ONE action with its confirmation) -> one rule."""
+    tap = tile_card.get("tap_action") or {}
+    action = None
+    if tap.get("action") == "perform-action":
+        domain, service = tap["perform_action"].split(".", 1)
+        action = {
+            "domain": domain,
+            "service": service,
+            "entity_id": tap["target"]["entity_id"],
+        }
+        if tap.get("confirmation"):
+            action["confirm"] = tap["confirmation"]["text"]
+            action["confirm_label"] = CONFIRM_LABELS.get(tap["perform_action"], "Yes, do it")
+    rule = {
+        "when": _condition_rules(conditions),
+        "label": tile_card["name"],
+        "icon": tile_card.get("icon"),
+        "tone": COLOR_TONES.get(tile_card.get("color"), "idle"),
+        "tap": action,
+    }
+    if tile_card.get("state_content") == "state" and not tile_card.get("hide_state"):
+        rule["state_entity"] = tile_card[
+            "entity"
+        ]  # the tile showed this entity's state next to its name
+    return rule
+
+
+def native_control(cards, optional=False):
+    """The existing native conditional tiles of ONE control, converted rule for rule (same states, same action,
+    same confirmation text). The custom controls card therefore cannot operate anything the native tiles could not."""
+    rules = []
+    for card in cards:
+        if card.get("type") == "conditional":
+            rules.append(_tile_rule(card["conditions"], card["card"]))
+        else:
+            rules.append(_tile_rule([], card))
+    control = {"rules": rules}
+    if optional:
+        control["optional"] = True
+    return control
+
+
+def chart_card(title, icon, lanes, ent, hours=24, window=None, note=None):
+    card = {"type": CHART_CARD, "title": title, "icon": icon, "lanes": lanes, **_timezone(ent)}
+    if window:
+        card["window"] = window
+    else:
+        card["hours"] = hours
+    if note:
+        card["note"] = note
+    return card
+
+
+def controls_card(controls, title=None, icon=None, columns=1, note=None):
+    card = {"type": CONTROLS_CARD, "controls": controls, "columns": columns}
+    if title:
+        card["title"] = title
+    if icon:
+        card["icon"] = icon
+    if note:
+        card["note"] = note
+    return card
+
+
+def bathroom_card_config(ent, name, index, compact=False):
+    """One bathroom for the shared card: readings, status, the two existing authorised manual overrides and (full
+    size) the aligned history. Nothing here commands a relay or an original device."""
+    hum = ent.original(index, "humidity") or ent.tapo("sensor", name, "Humidity")
+    temp = ent.original(index, "temperature") or ent.tapo("sensor", name, "Temperature")
+    fan = ent.original(index, "fan") or ent.tapo("binary_sensor", name, "Fan Running")
+    towel = ent.original(index, "towel") or ent.tapo("binary_sensor", name, "Towel Rail Heating")
+    ent.used[ent.tapo("sensor", name, "Towel Rail Status")] = "tapo_smart_controller"
+    ent.used[ent.tapo("sensor", name, "Fan Status")] = "tapo_smart_controller"
+    card = {
+        "type": BATHROOM_CARD,
+        "name": name,
+        "humidity": ent.tapo("sensor", name, "Humidity"),
+        "temperature": ent.tapo("sensor", name, "Temperature"),
+        "shower": ent.tapo("binary_sensor", name, "Shower Detected"),
+        "fan_running": ent.tapo("binary_sensor", name, "Fan Running"),
+        "towel_heating": ent.tapo("binary_sensor", name, "Towel Rail Heating"),
+        "towel_remaining": ent.tapo("sensor", name, "Towel Rail Remaining Time"),
+        "fan_switch": ent.tapo("switch", name, "Fan Manual Override"),
+        "towel_switch": ent.tapo("switch", name, "Towel Rail Manual Override"),
+        "background": ent.tapo("sensor", name, "Background Humidity"),
+        "fan_duration": ent.tapo("number", name, "Manual Fan Duration"),
+        "towel_duration": ent.tapo("number", name, "Towel Drying Duration"),
+        **_timezone(ent),
+    }
+    if compact:
+        card["compact"] = True
+        return card
+    card["history"] = {
+        "hours": 24,
+        "lanes": [
+            {
+                "kind": "lines",
+                "label": "Humidity",
+                "unit": "%",
+                "height": 84,
+                "zero": False,
+                "series": [
+                    {
+                        "entity": hum,
+                        "label": "Humidity",
+                        "color": SERIES_COLOURS["humidity"],
+                        "type": "line",
+                    }
+                ],
+            },
+            {
+                "kind": "lines",
+                "label": "Temperature",
+                "unit": "°C",
+                "height": 64,
+                "zero": False,
+                "series": [
+                    {
+                        "entity": temp,
+                        "label": "Temperature",
+                        "color": SERIES_COLOURS["temperature"],
+                        "type": "line",
+                    }
+                ],
+            },
+            {
+                "kind": "timeline",
+                "label": "Relay state",
+                "series": [
+                    {
+                        "entity": fan,
+                        "label": "Fan",
+                        "color": SERIES_COLOURS["fan"],
+                        "on": "on",
+                        "onLabel": "running",
+                        "offLabel": "off",
+                    },
+                    {
+                        "entity": towel,
+                        "label": "Towel",
+                        "color": SERIES_COLOURS["towel"],
+                        "on": "on",
+                        "onLabel": "heating",
+                        "offLabel": "off",
+                    },
+                ],
+            },
+        ],
+    }
+    return card
+
+
+def doors_card_config(ent):
+    mapping = ent.mapping
+    card = {
+        "type": DOORS_CARD,
+        "garage_position": ent.tapo("sensor", "Garage Door Position"),
+        "front_open": ent.tapo("binary_sensor", "Front Door Open"),
+        **_timezone(ent),
+    }
+    ent.used[ent.tapo("sensor", "Garage Door Status")] = "tapo_smart_controller"
+    ent.used[ent.tapo("sensor", "Front Door Lock Status")] = "tapo_smart_controller"
+    for key, field in (("garage_contact", "garage_contact"), ("front_contact", "front_contact")):
+        node = (mapping.get("doors") or {}).get(key) or {}
+        if node.get("entity"):
+            ent.used[node["entity"]] = "home_mapping"
+            card[field] = node["entity"]
+    return card
+
+
+def energy_power_chart(ent):
+    """Solar, household and signed grid power for the last 24 hours (import above zero, export below)."""
+    export_positive = bool(ent.mapping["energy"]["grid_export_positive"])
+    return chart_card(
+        "Power · last 24 hours",
+        "mdi:chart-areaspline",
+        [
+            {
+                "kind": "lines",
+                "label": "Power",
+                "unit": "W",
+                "height": 150,
+                "series": [
+                    {
+                        "entity": ent.energy("solar_power"),
+                        "label": "Solar",
+                        "color": "solar",
+                        "type": "area",
+                    },
+                    {
+                        "entity": ent.energy("house_power"),
+                        "label": "Household",
+                        "color": "house",
+                        "type": "line",
+                    },
+                    {
+                        "entity": ent.energy("grid_power"),
+                        "label": "Grid",
+                        "color": "import",
+                        "type": "area",
+                        "signed": True,
+                        "factor": -1 if export_positive else 1,
+                        "maxHoldMs": 900000,
+                    },
+                ],
+            }
+        ],
+        ent,
+        hours=24,
+        note="Grid above zero is import (amber), below zero is export (cyan). A grey band means no reading was recorded.",
+    )
+
+
+def solar_forecast_chart(ent):
+    """Solar power today against the EMHASS forecast that already exists (no new polling or forecasting)."""
+    cfg = ent.mapping.get("system_health") or {}
+    forecast = cfg.get("pv_forecast")
+    if not forecast:
+        return None
+    ent.used[forecast] = "home_mapping"
+    return chart_card(
+        "Solar today · actual and forecast",
+        "mdi:weather-sunny",
+        [
+            {
+                "kind": "lines",
+                "label": "Solar power",
+                "unit": "W",
+                "height": 130,
+                "series": [
+                    {
+                        "entity": ent.energy("solar_power"),
+                        "label": "Actual",
+                        "color": "solar",
+                        "type": "area",
+                    },
+                    {
+                        "entity": forecast,
+                        "label": "Forecast (EMHASS)",
+                        "color": "#e0e0e0",
+                        "type": "step",
+                        "dash": "5 4",
+                        "forecast": {"attribute": "forecasts", "key": "p_pv_forecast"},
+                    },
+                ],
+            }
+        ],
+        ent,
+        window="today",
+        note="The forecast is a prediction, not a measurement. Past hours show measured solar only.",
+    )
+
+
+def attention_card(ent):
+    """The one-line health strip: the SAME template as the System page's attention list."""
+    return {
+        "type": ATTENTION_CARD,
+        "template": attention_template(ent),
+        "path": "system",
+    }
+
+
+def page_view(title, path, cards, layouts, **extra):
+    """A panel view holding one responsive page container (see thermowatt-page)."""
+    return {
+        "title": title,
+        "path": path,
+        "type": "panel",
+        "cards": [{"type": PAGE_CARD, "cards": cards, "layouts": layouts, **extra}],
+    }
+
+
+def legacy_redirect(path, label):
+    """Old /lights and /doors links keep working: hidden tabs that forward to the combined page."""
+    return {
+        "title": label,
+        "path": path,
+        "type": "panel",
+        "visible": False,
+        "cards": [{"type": REDIRECT_CARD, "to": "lights-doors", "label": "Lights & Doors"}],
+    }
+
+
+def lights_page_card(ent):
+    lights = lights_card(ent)
+    lights["diagnostics"] = True
+    lights["title"] = "Lights"
+    lights["all_off"] = True
+    return bare(lights)
+
+
+def schedule_controls(ent):
+    """The optional evening-lights automations: present only when they exist, with their own confirmation."""
+    controls = []
+    for automation, name, icon in (
+        (
+            LIGHTING_AUTOMATIONS[0],
+            "Evening lights on (2 h before sunset)",
+            "mdi:weather-sunset-down",
+        ),
+        (LIGHTING_AUTOMATIONS[1], "Evening lights off (01:00)", "mdi:weather-night"),
+    ):
+        ent.used[automation] = "lighting_schedule_package"
+        known = [{"condition": "state", "entity": automation, "state": st} for st in ("on", "off")]
+        card = conditional(
+            [{"condition": "or", "conditions": known}],
+            tile(
+                automation,
+                name,
+                icon,
+                "orange",
+                content="state",
+                tap=call(
+                    "automation.toggle",
+                    automation,
+                    f'Switch the "{name}" schedule on or off?',
+                ),
+            ),
+        )
+        controls.append(native_control([card], optional=True))
+    return controls
+
+
+def build_views_designed(ent):
+    """The designed dashboard: one responsive page container per view, built from the shared Thermowatt cards.
+
+    Controls are converted from the native tiles (same states, actions and confirmations), so nothing about what
+    can be operated changes; every display is read only.
     """
     mapping = ent.mapping
     names = [b["name"] for b in mapping["bathrooms"]]
-    flow = power_flow_card(ent, True)
+    flow = {**bare(power_flow_card(ent, True)), "diagram_max_width": 365}
 
-    # The Home page is ONE card in a panel view: it fits a tablet in landscape without scrolling.
+    # Home: ONE card in a panel view; it fits the tablet in landscape without scrolling.
     home = {"title": "Home", "path": "home", "type": "panel", "cards": [home_page_card(ent)]}
+
+    # Energy -------------------------------------------------------------------------------------------------
     de_base = device_energy_card(ent)
-    energy_mini = (
-        [{**de_base, "part": "balancemini"}] if de_base.get("type") == DEVICE_ENERGY_CARD else []
-    )
-    energy = view(
-        "Energy",
-        "energy",
-        None,
-        [
-            section(flow),
-            # The whole-house balance is the tallest card: it gets a column of its own so that the page is
-            # three columns of similar height (it used to sit under Today's energy and run off the screen).
-            section(
-                energy_panel_card(ent),
-                history(
-                    "Power, last 24 hours",
-                    [
-                        ent.energy("solar_power"),
-                        ent.energy("house_power"),
-                        ent.energy("grid_power"),
+    de_ok = de_base.get("type") == DEVICE_ENERGY_CARD
+
+    def part(name, view):
+        return {
+            **{k: v for k, v in de_base.items() if k != "grid_options"},
+            "part": name,
+            "view": view,
+        }
+
+    forecast = solar_forecast_chart(ent)
+    if de_ok:
+        cards = {
+            "periods": part("periods", "energy"),
+            "flow": flow,
+            "power": energy_power_chart(ent),
+            "balance": part("energybalance", "energy"),
+            "daily": part("energydaily", "energy"),
+            "cost": part("energycost", "energy"),
+            "loads": part("energyloads", "energy"),
+            **({"forecast": forecast} if forecast else {}),
+        }
+        fc = ["forecast"] if forecast else []
+        energy = page_view(
+            "Energy",
+            "energy",
+            cards,
+            {
+                "wide": {
+                    "top": ["periods"],
+                    "columns": [
+                        {"cards": ["flow", "power", "loads", *fc], "flex": 1},
+                        {"cards": ["balance", "daily", "cost"], "flex": 1.3},
                     ],
-                    24,
-                    12,
-                ),
-            ),
-            *([section(*energy_mini)] if energy_mini else []),
-        ],
-        max_columns=3,
-    )
-    hot_water = view(
+                },
+                "mid": {
+                    "top": ["periods"],
+                    "columns": [["flow", "power", "loads", *fc], ["balance", "daily", "cost"]],
+                },
+                "narrow": {
+                    "top": ["periods"],
+                    "columns": [["flow", "balance", "power", "cost", "daily", "loads", *fc]],
+                },
+            },
+        )
+    else:  # no rates configured: the live flow and the power chart still work
+        energy = page_view(
+            "Energy",
+            "energy",
+            {"flow": flow, "power": energy_power_chart(ent), "note": de_base},
+            {
+                "wide": {"columns": [["flow", "note"], ["power"]]},
+                "mid": {"columns": [["flow", "note"], ["power"]]},
+                "narrow": {"columns": [["flow", "power", "note"]]},
+            },
+        )
+
+    # Device energy -------------------------------------------------------------------------------------------
+    if de_ok:
+        cards = {
+            "periods": part("periods", "device"),
+            "kpis": part("devicekpis", "device"),
+            "ranking": part("ranking", "device"),
+            "reconcile": part("reconcile", "device"),
+            "list": part("devicelist", "device"),
+            "week": part("week", "device"),
+            "history": part("history", "device"),
+        }
+        device_energy = page_view(
+            "Device energy",
+            "device-energy",
+            cards,
+            {
+                "wide": {
+                    "top": ["periods", "kpis"],
+                    "columns": [
+                        {"cards": ["list"], "flex": 1.55},
+                        {"cards": ["ranking", "reconcile", "week", "history"], "flex": 1},
+                    ],
+                },
+                "mid": {
+                    "top": ["periods", "kpis"],
+                    "columns": [["list"], ["ranking", "reconcile", "week", "history"]],
+                },
+                "narrow": {
+                    "top": ["periods", "kpis"],
+                    "columns": [["ranking", "list", "reconcile", "week", "history"]],
+                },
+            },
+        )
+    else:
+        device_energy = device_energy_view(ent)
+
+    # Hot water -------------------------------------------------------------------------------------------------
+    hw_chart_lanes = [
+        {
+            "kind": "lines",
+            "label": "Bottom temperature",
+            "unit": "°C",
+            "height": 120,
+            "zero": False,
+            "series": [
+                {
+                    "entity": ent.thermowatt("sensor", "Bottom temperature"),
+                    "label": "Bottom temperature",
+                    "color": "#ff8a65",
+                    "type": "line",
+                    "maxHoldMs": 10800000,
+                }
+            ],
+        }
+    ]
+    meter = hot_water_meter_entities(ent)
+    if meter.get("element_power"):
+        hw_chart_lanes.append(
+            {
+                "kind": "lines",
+                "label": "Element power",
+                "unit": "W",
+                "height": 90,
+                "min": 0,
+                "series": [
+                    {
+                        "entity": meter["element_power"],
+                        "label": "Element",
+                        "color": "#ffb300",
+                        "type": "step",
+                    }
+                ],
+            }
+        )
+    hot_cards = {
+        "status": bare(hot_water_panel(ent, only_groups=["Heating element"])),
+        "controls": controls_card(
+            [
+                native_control(automatic_toggle(ent)),
+                native_control(solar_boost_toggle(ent)),
+                native_control(override_toggle(ent)),
+            ],
+            title="Everyday controls",
+            icon="mdi:tune-variant",
+        ),
+        "plan": bare(hot_water_plan_panel(ent)),
+        "boost": bare(
+            hot_water_panel(
+                ent,
+                only_groups=["Solar boost", "Controller"],
+                skip=["heroes", "stats"],
+                title="Solar boost and controller",
+                icon="mdi:solar-power-variant",
+            )
+        ),
+        "chart": chart_card(
+            "Temperature and element power · 48 hours",
+            "mdi:chart-line",
+            hw_chart_lanes,
+            ent,
+            hours=48,
+            note="Gaps are periods with no reading, not zero.",
+        ),
+        "diag": bare(hot_water_diagnostics_panel(ent)),
+        "advanced": controls_card(
+            [
+                native_control(hold_toggle(ent)),
+                native_control([fault_acknowledge_tile(ent)], optional=True),
+            ],
+            title="Advanced",
+            icon="mdi:cog-outline",
+            note="Hold pauses automatic heating until you resume it. It is separate from turning automatic control off.",
+        ),
+        "settings": bare(
+            panel_card(
+                model={
+                    "title": "Settings",
+                    "icon": "mdi:cog-outline",
+                    "lines": [],
+                },
+                actions=[
+                    {
+                        "label": "Thermowatt settings and diagnostic report",
+                        "detail": "Hot-water heating, tariff and cloud settings",
+                        "icon": "mdi:water-boiler",
+                        "path": THERMOWATT_SETTINGS_PATH,
+                    }
+                ],
+            )
+        ),
+    }
+    meter_history = []
+    if energy_id := (mapping.get("hot_water_meter") or {}).get("energy"):
+        ent.used[energy_id] = "home_mapping"
+        hot_cards["daily_energy"] = {
+            "type": "custom:thermowatt-daily-meter-card",
+            "entity": energy_id,
+            **_timezone(ent),
+        }
+        meter_history = ["daily_energy"]
+    ent.used[ent.thermowatt("sensor", "Automatic control state")] = "thermann_shadow"
+    hot_water = page_view(
         "Hot water",
         "hot-water",
-        None,
-        [
-            section(hot_water_panel(ent), *hot_water_controls(ent)),
-            section(
-                diagnostics_panel(ent),
-                heading("Advanced", "mdi:cog-outline", "subtitle"),
-                *hold_toggle(ent),
-                settings_tile(
-                    ent.thermowatt("sensor", "Automatic control state"),
-                    "Thermowatt Settings",
-                    THERMOWATT_SETTINGS_PATH,
-                    12,
-                ),
-            ),
-            section(
-                history(
-                    "Water temperature, last 48 hours",
-                    [ent.thermowatt("sensor", "Bottom temperature")],
-                    48,
-                    12,
-                )
-            ),
-        ],
-        max_columns=3,
+        hot_cards,
+        {
+            "wide": {
+                "columns": [
+                    ["status", "controls", "advanced"],
+                    ["plan", "boost", "settings"],
+                    ["chart", *meter_history, "diag"],
+                ]
+            },
+            "mid": {
+                "columns": [
+                    ["status", "controls", "boost", "advanced"],
+                    ["plan", "chart", *meter_history, "diag", "settings"],
+                ]
+            },
+            "narrow": {
+                "columns": [
+                    [
+                        "status",
+                        "controls",
+                        "plan",
+                        "boost",
+                        "chart",
+                        *meter_history,
+                        "diag",
+                        "advanced",
+                        "settings",
+                    ]
+                ]
+            },
+        },
     )
-    bath_view = view(
+
+    # Bathrooms ---------------------------------------------------------------------------------------------------
+    bath_cards = {
+        f"b{index}": bathroom_card_config(ent, name, index) for index, name in enumerate(names)
+    }
+    bath_cards["tapo"] = bare(
+        panel_card(
+            model={"title": "Bathroom tuning", "icon": "mdi:cog-outline", "lines": []},
+            actions=[
+                {
+                    "label": "Tapo Controller settings",
+                    "detail": "Towel-rail schedules, humidity tuning, relays and diagnostics",
+                    "icon": "mdi:shower-head",
+                    "path": TAPO_SETTINGS_PATH,
+                }
+            ],
+        )
+    )
+    ent.used[ent.tapo("binary_sensor", "Controller Health Problem")] = "tapo_smart_controller"
+    ids = list(bath_cards)[:-1]
+    bath_view = page_view(
         "Bathrooms",
         "bathrooms",
-        None,
-        [
-            section(
-                bathroom_panel(ent, name, detail=True),
-                heading("Controls", "mdi:tune-variant", "subtitle"),
-                *bathroom_toggles(ent, name),
-                heading("Settings", "mdi:cog-outline", "subtitle"),
-                *bathroom_setting_tiles(ent, name),
-                *bathroom_history(ent, index, name),
-                settings_tile(
-                    ent.tapo("binary_sensor", "Controller Health Problem"),
-                    "Tapo Controller Settings",
-                    TAPO_SETTINGS_PATH,
-                    12,
-                ),
-            )
-            for index, name in enumerate(names)
-        ],
-        max_columns=2,
+        bath_cards,
+        {
+            "wide": {"columns": [[i] for i in ids], "bottom": ["tapo"]},
+            "mid": {"columns": [[i] for i in ids], "bottom": ["tapo"]},
+            "narrow": {"columns": [[*ids, "tapo"]]},
+        },
     )
-    lights_view = lighting_view(ent)
-    contacts = []
-    for key in ("garage_contact", "front_contact"):
-        node = mapping["doors"].get(key) or {}
-        if node.get("entity"):
-            ent.used[node["entity"]] = "home_mapping"
-            contacts.append(node["entity"])
-    doors_view = view(
-        "Doors",
-        "doors",
-        None,
-        [
-            section(
-                doors_panel(ent, detailed=True),
-                *([history("Door contacts, last 7 days", contacts, 168, 12)] if contacts else []),
-            ),
-            *(
-                [
-                    section(
-                        {
-                            "type": "logbook",
-                            "target": {"entity_id": contacts},
-                            "hours_to_show": 168,
-                            **span(12),
-                        }
-                    )
-                ]
-                if contacts
-                else []
-            ),
-        ],
-        max_columns=2,
+
+    # Lights & Doors ----------------------------------------------------------------------------------------------
+    ld_cards = {
+        "lights": lights_page_card(ent),
+        "doors": doors_card_config(ent),
+    }
+    schedule = schedule_controls(ent)
+    if schedule:
+        ld_cards["schedule"] = controls_card(
+            schedule, title="Lighting schedules", icon="mdi:calendar-clock"
+        )
+    sched = ["schedule"] if schedule else []
+    lights_doors = page_view(
+        "Lights & Doors",
+        "lights-doors",
+        ld_cards,
+        {
+            "wide": {"columns": [["lights", *sched], ["doors"]]},
+            "mid": {"columns": [["lights", *sched], ["doors"]]},
+            "narrow": {"columns": [["lights", "doors", *sched]]},
+        },
     )
-    system = view(
+
+    # System ----------------------------------------------------------------------------------------------------
+    sys_cards = {
+        "system": bare(system_panel(ent)),
+        "ack": controls_card(
+            [native_control([fault_acknowledge_tile(ent)], optional=True)],
+            title="Controller fault",
+            icon="mdi:alert-circle-outline",
+        ),
+        "settings": bare(settings_panel(ent)),
+    }
+    system = page_view(
         "System",
         "system",
-        None,
-        [section(system_panel(ent), fault_acknowledge_tile(ent)), section(settings_panel(ent))],
-        max_columns=2,
+        sys_cards,
+        {
+            "wide": {"top": ["system", "ack", "settings"], "columns": []},
+            "mid": {"top": ["system", "ack", "settings"], "columns": []},
+            "narrow": {"top": ["system", "ack", "settings"], "columns": []},
+        },
     )
-    device_energy = device_energy_view(ent)
-    return [home, energy, hot_water, bath_view, lights_view, doors_view, system, device_energy]
+
+    return [
+        home,
+        energy,
+        device_energy,
+        hot_water,
+        bath_view,
+        lights_doors,
+        system,
+        legacy_redirect("lights", "Lights"),
+        legacy_redirect("doors", "Doors"),
+    ]
 
 
 def build_views(ent, custom):

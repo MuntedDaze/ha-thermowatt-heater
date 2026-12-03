@@ -38,6 +38,63 @@ views:
       next_action: sensor.thermann_shadow_next_intended_action
       last_poll: sensor.home_last_successful_poll
       next_poll: sensor.thermann_shadow_next_cloud_poll
+      age: sensor.thermann_shadow_status_age
+      control_state: sensor.thermann_shadow_automatic_control_state
+      override:
+        rules:
+        - when:
+          - entity: sensor.thermann_shadow_hot_water_operating_mode
+            state: guest
+          label: '12-hour 62 °C override: ON'
+          icon: mdi:water-boiler
+          tone: info
+          tap:
+            domain: button
+            service: press
+            entity_id: button.thermann_shadow_cancel_guest_mode
+            confirm: Cancel the 12-hour 62 °C override? Normal automatic control resumes.
+            confirm_label: Confirm
+        - when:
+          - entity: sensor.thermann_shadow_hot_water_operating_mode
+            state_not: guest
+          - entity: sensor.thermann_shadow_hot_water_operating_mode
+            state_not: unavailable
+          - entity: sensor.thermann_shadow_hot_water_operating_mode
+            state_not: unknown
+          - entity: sensor.thermann_shadow_hot_water_operating_mode
+            state_not: holiday
+          - entity: sensor.thermann_shadow_hot_water_operating_mode
+            state_not: disabled
+          label: '12-hour 62 °C override: OFF'
+          icon: mdi:water-boiler-off
+          tone: idle
+          tap:
+            domain: button
+            service: press
+            entity_id: button.thermann_shadow_start_guest_mode_12_h
+            confirm: Start the 12-hour 62 °C override? It may heat during peak hours; controller
+              safeguards still apply.
+            confirm_label: Confirm
+        - when:
+          - or:
+            - entity: sensor.thermann_shadow_hot_water_operating_mode
+              state: unavailable
+            - entity: sensor.thermann_shadow_hot_water_operating_mode
+              state: unknown
+          label: '12-hour 62 °C override: status unknown'
+          icon: mdi:water-boiler-alert
+          tone: idle
+          tap: null
+        - when:
+          - or:
+            - entity: sensor.thermann_shadow_hot_water_operating_mode
+              state: holiday
+            - entity: sensor.thermann_shadow_hot_water_operating_mode
+              state: disabled
+          label: '12-hour 62 °C override: not available now'
+          icon: mdi:water-boiler-off
+          tone: idle
+          tap: null
     doors:
       garage_position: sensor.tapo_smart_controller_garage_door_position
       front_open: binary_sensor.tapo_smart_controller_front_door_open
@@ -50,6 +107,11 @@ views:
       towel_heating: binary_sensor.tapo_smart_controller_main_bathroom_towel_rail_heating
       towel_remaining: sensor.tapo_smart_controller_main_bathroom_towel_rail_remaining_time
       fan_switch: switch.tapo_smart_controller_main_bathroom_fan_manual_override
+      towel_switch: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
+      background: sensor.tapo_smart_controller_main_bathroom_background_humidity
+      fan_duration: number.tapo_smart_controller_main_bathroom_manual_fan_duration
+      towel_duration: number.tapo_smart_controller_main_bathroom_towel_drying_duration
+      timezone: Australia/Hobart
     - name: Ensuite
       humidity: sensor.tapo_smart_controller_ensuite_humidity
       temperature: sensor.tapo_smart_controller_ensuite_temperature
@@ -58,1614 +120,46 @@ views:
       towel_heating: binary_sensor.tapo_smart_controller_ensuite_towel_rail_heating
       towel_remaining: sensor.tapo_smart_controller_ensuite_towel_rail_remaining_time
       fan_switch: switch.tapo_smart_controller_ensuite_fan_manual_override
+      towel_switch: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
+      background: sensor.tapo_smart_controller_ensuite_background_humidity
+      fan_duration: number.tapo_smart_controller_ensuite_manual_fan_duration
+      towel_duration: number.tapo_smart_controller_ensuite_towel_drying_duration
+      timezone: Australia/Hobart
     lights:
       discover: true
       exclude_label: hide_from_dashboard
       names:
         light.dining_room_light: Dining room
         light.living_room_light: Living room
-    weather:
-      entity: weather.home
-      name: Rokeby, TAS
-    timezone: Australia/Hobart
-- title: Energy
-  path: energy
-  type: sections
-  max_columns: 3
-  dense_section_placement: true
-  sections:
-  - type: grid
-    cards:
-    - type: custom:thermowatt-power-flow-card
-      solar_entity: sensor.home_energy_solar_power
-      house_entity: sensor.home_energy_household_power
-      grid_entity: sensor.home_energy_grid_power
-      grid_export_positive: false
-      source_entity: sensor.home_energy_source
-      today:
-        solar: sensor.goodwe_inverter_today_s_pv_generation
-        import: sensor.goodwe_inverter_meter_total_energy_import
-        export: sensor.goodwe_inverter_meter_total_energy_export
-        used: sensor.home_solar_used_directly_today
-        status: sensor.home_energy_status
-      timezone: Australia/Hobart
-      grid_options:
-        columns: 12
-  - type: grid
-    cards:
-    - type: custom:thermowatt-panel-card
-      grid_options:
-        columns: 12
+    nav:
+      hot_water: hot-water
+      doors: lights-doors
+    health:
       template: "{% set bad = ['unknown', 'unavailable', 'none', ''] %}\n{% macro nice(v) -%}{{ v\
         \ | replace('_', ' ') | capitalize }}{%- endmacro %}\n{% macro hhmm(v) -%}{% set d = as_datetime(v,\
         \ none) %}{{ as_local(d).strftime('%H:%M') if d is not none else '—' }}{%- endmacro %}\n\
-        {% set s = states('sensor.home_energy_status') %}\n{% macro kwh(e) -%}{{ ('%.2f' | format(states(e)\
-        \ | float(0)) ~ ' kWh') if is_number(states(e)) else '—' }}{%- endmacro %}\n{% set figures\
-        \ = [\n  {'label': 'Household today', 'value': kwh('sensor.home_consumption_today'), 'tone':\
-        \ 'info'},\n  {'label': 'Solar used directly', 'value': kwh('sensor.home_solar_used_directly_today'),\
-        \ 'tone': 'ok'},\n  {'label': 'Self-consumption', 'value': (('%d' | format(states('sensor.home_self_consumption_today')\
-        \ | float(0))) ~ ' %') if is_number(states('sensor.home_self_consumption_today')) else '—',\
-        \ 'tone': 'ok'}\n] %}\n{% set meters = [\n  {'label': 'Grid import since the meter started',\
-        \ 'value': kwh('sensor.home_grid_import_meter')},\n  {'label': 'Grid export since the meter\
-        \ started', 'value': kwh('sensor.home_grid_export_meter')},\n  {'label': 'Household, integrated\
-        \ from power (estimate)', 'value': kwh('sensor.home_consumption_meter')}\n] %}\n{% set lines\
-        \ = {\n  'collecting_first_day': 'Household, direct-use and self-consumption appear once\
-        \ the daily meters cover a full day (after the next midnight). Solar, import and export are\
-        \ shown from existing statistics.',\n  'sources_unavailable': 'Check the inverter integration;\
-        \ figures are withheld, not zero.',\n  'inconsistent': 'Daily counters disagree (export exceeds\
-        \ generation); figures are withheld until they agree.',\n  'battery_unconfirmed': 'Set battery_present:\
-        \ false in the mapping if there is no battery.'\n} %}\n{% set badges = {\n  'ready': {'text':\
-        \ 'Complete day', 'tone': 'ok'},\n  'collecting_first_day': {'text': 'Collecting daily data',\
-        \ 'tone': 'info'},\n  'sources_unavailable': {'text': 'Readings unavailable', 'tone': 'bad'},\n\
-        \  'inconsistent': {'text': 'Counters disagree', 'tone': 'bad'},\n  'battery_unconfirmed':\
-        \ {'text': 'Battery not confirmed', 'tone': 'warn'}\n} %}\n{{ {\n  'title': \"Today's energy\"\
-        ,\n  'icon': 'mdi:chart-bar',\n  'badge': badges.get(s, {'text': 'Status unknown', 'tone':\
-        \ 'idle'}),\n  'stats': figures if s == 'ready' else [],\n  'columns': 3,\n  'groups': []\
-        \ if s == 'ready' else [{'title': 'Daily meters (partial on the day installed)', 'rows':\
-        \ meters}],\n  'lines': [lines[s]] if s in lines else []\n} | tojson }}\n"
-    - type: history-graph
-      title: Power, last 24 hours
-      hours_to_show: 24
-      entities:
-      - sensor.home_energy_solar_power
-      - sensor.home_energy_household_power
-      - sensor.home_energy_grid_power
-      grid_options:
-        columns: 12
-  - type: grid
-    cards:
-    - type: custom:thermowatt-device-energy-card
-      tariff:
-        clock: standard
-        utc_offset_hours: 10
-        peak_windows:
-        - days:
-          - 0
-          - 1
-          - 2
-          - 3
-          - 4
-          start: '07:00'
-          end: '10:00'
-        - days:
-          - 0
-          - 1
-          - 2
-          - 3
-          - 4
-          start: '16:00'
-          end: '21:00'
-      rates:
-      - effective_from: null
-        offpeak: 0.1419
-        peak: 0.1907
-      platforms: auto
-      history_months: 6
-      grid_options:
-        columns: 12
-      house:
-        solar: sensor.goodwe_inverter_today_s_pv_generation
-        import: sensor.goodwe_inverter_meter_total_energy_import
-        export: sensor.goodwe_inverter_meter_total_energy_export
-        battery_present: false
-      timezone: Australia/Hobart
-      part: balancemini
-- title: Hot water
-  path: hot-water
-  type: sections
-  max_columns: 3
-  dense_section_placement: true
-  sections:
-  - type: grid
-    cards:
-    - type: custom:thermowatt-panel-card
-      grid_options:
-        columns: 12
-      template: "{% set bad = ['unknown', 'unavailable', 'none', ''] %}\n{% macro nice(v) -%}{{ v\
-        \ | replace('_', ' ') | capitalize }}{%- endmacro %}\n{% macro hhmm(v) -%}{% set d = as_datetime(v,\
-        \ none) %}{{ as_local(d).strftime('%H:%M') if d is not none else '—' }}{%- endmacro %}\n\
-        {% set t = states('sensor.thermann_shadow_bottom_temperature') %}\n{% set age = states('sensor.thermann_shadow_status_age')\
-        \ %}\n{% set mode_r = states('sensor.thermann_shadow_thermann_mode') %}\n{% set tgt_r = states('sensor.thermann_shadow_thermann_target')\
-        \ %}\n{% set tgt_d = states('sensor.thermann_shadow_desired_thermostat_temperature') %}\n\
-        {% set ctrl = states('sensor.thermann_shadow_hot_water_operating_mode') %}\n{% set tariff\
-        \ = states('sensor.thermann_shadow_current_tariff') %}\n{% set boost = states('sensor.thermann_shadow_solar_boost_status')\
-        \ %}\n{% set nxt = states('sensor.thermann_shadow_next_intended_action') %}\n{% set poll\
-        \ = states('sensor.thermann_shadow_next_cloud_poll') %}\n{% set last = states('sensor.home_last_successful_poll')\
-        \ %}\n{% set ends = states('sensor.thermann_shadow_guest_mode_ends') %}\n{% set el_state\
-        \ = states('sensor.thermann_shadow_hot_water_measured_element_state') %}\n{% set qual = states('sensor.thermann_shadow_hot_water_meter_quality')\
-        \ %}\n{% set surplus = states('sensor.thermann_shadow_measured_surplus_excluding_element')\
-        \ %}\n{% set b_on = states('switch.thermann_shadow_enable_optional_solar_boost') %}\n{% set\
-        \ b_why = state_attr('sensor.thermann_shadow_solar_boost_reason', 'why') %}\n{% set c_why\
-        \ = state_attr('sensor.thermann_shadow_automatic_control_reason', 'why') %}\n{% set cmds\
-        \ = states('sensor.thermann_shadow_commands_in_last_24_hours') %}\n{% set interval = states('sensor.thermann_shadow_cloud_poll_interval')\
-        \ %}\n{% set el_w = states('sensor.hot_water_meter_power') %}\n{% set el_kwh = states('sensor.home_hot_water_meter')\
-        \ %}\n{% set ctrl_names = {'automatic': 'Automatic', 'guest': '12 h override', 'holiday':\
-        \ 'Holiday', 'disabled': 'Off'} %}\n{% set tariff_names = {'off_peak': 'Off-peak', 'peak':\
-        \ 'Peak', 'shoulder': 'Shoulder'} %}\n{% set qual_names = {'verified': 'Commissioned', 'unverified':\
-        \ 'Not yet commissioned', 'missing': 'No circuit meter qualified'} %}\n{% set groups = [\n\
-        \  {'title': 'Heating element', 'rows': [\n    {'label': 'Element', 'value': nice(el_state)\
-        \ if el_state not in bad else none, 'tone': 'info' if el_state == 'on' else 'idle'},\n  \
-        \  {'label': 'Circuit meter reading', 'value': (('%d' | format(el_w | float(0) | round(0)))\
-        \ ~ ' W') if el_w not in bad else none},\n    {'label': 'Energy today', 'value': (('%.2f'\
-        \ | format(el_kwh | float(0))) ~ ' kWh') if el_kwh not in bad else none},\n    {'label':\
-        \ 'Circuit meter', 'value': qual_names.get(qual, nice(qual)) if qual not in bad else none,\
-        \ 'tone': 'ok' if qual == 'verified' else 'warn'}\n  ]},\n  {'title': 'Solar boost', 'rows':\
-        \ [\n    {'label': 'Optional boost', 'value': 'Allowed' if b_on == 'on' else ('Switched off'\
-        \ if b_on == 'off' else none)},\n    {'label': 'Why', 'value': b_why if b_why else none},\n\
-        \    {'label': 'Surplus before the heater', 'value': (('%.1f' | format(surplus | float(0)))\
-        \ ~ ' kW') if surplus not in bad else none}\n  ]},\n  {'title': 'Controller', 'rows': [\n\
-        \    {'label': 'Why the heater is in this state', 'value': c_why if c_why else none},\n \
-        \   {'label': 'Commands in 24 h', 'value': cmds if cmds not in bad else none},\n    {'label':\
-        \ 'Cloud check interval', 'value': ((interval | int(0)) ~ ' s') if interval not in bad else\
-        \ none}\n  ]}\n] %}\n{% set target = ('Target ' ~ ('%d' | format(tgt_r | float(0) | round(0))\
-        \ ) ~ ' °C') if tgt_r not in bad else none %}\n{% set desired = (' · desired ' ~ ('%d' |\
-        \ format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not in bad and tgt_r not in bad\
-        \ and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0))) else '' %}\n{% set\
-        \ stats = [\n  {'label': 'Heater', 'value': nice(mode_r) if mode_r not in bad else none,\
-        \ 'detail': (target ~ desired) if target else none},\n  {'label': 'Tariff', 'value': tariff_names.get(tariff,\
-        \ nice(tariff)) if tariff not in bad else none, 'tone': 'warn' if tariff == 'peak' else ('ok'\
-        \ if tariff == 'off_peak' else 'idle')},\n  {'label': 'Solar boost', 'value': nice(boost)\
-        \ if boost not in bad else none},\n  {'label': 'Next', 'value': nice(nxt) if nxt not in bad\
-        \ else none, 'detail': ('Next poll ' ~ hhmm(poll)) if poll not in bad else none}\n] %}\n\
-        {% if ctrl == 'guest' and ends not in bad %}{% set left = ((as_datetime(ends, none) - now()).total_seconds()\
-        \ // 60) | int(0) if as_datetime(ends, none) is not none else none %}{% set stats = stats\
-        \ + [{'label': '12 h override ends', 'value': hhmm(ends), 'tone': 'warn', 'detail': ((((left\
-        \ // 60) | string) ~ ' h ' ~ ((left % 60) | string) ~ ' min left') if left is not none and\
-        \ left > 0 else none)}] %}{% endif %}\n{{ {\n  'title': 'Hot water',\n  'icon': 'mdi:water-boiler',\n\
-        \  'badge': {'text': ctrl_names.get(ctrl, nice(ctrl)) if ctrl not in bad else 'Status unknown',\
-        \ 'tone': 'warn' if ctrl == 'guest' else ('idle' if ctrl in bad else 'info')},\n  'hero':\
-        \ {'label': 'Water temperature', 'value': ('%.1f' | format(t | float(0))) if t not in bad\
-        \ else none, 'unit': '°C',\n           'caption': (('Updated ' ~ (age | int(0)) ~ ' min ago')\
-        \ if age not in bad else 'Age unknown') ~ ' · last poll ' ~ (hhmm(last) if last not in bad\
-        \ else '—')},\n  'stats': stats,\n  'groups': groups,\n  'columns': 2\n} | tojson }}\n"
-    - type: heading
-      heading: Everyday controls
-      heading_style: subtitle
-      icon: mdi:tune-variant
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.thermann_shadow_automatic_heater_control
-        state: 'on'
-      card:
-        type: tile
-        entity: switch.thermann_shadow_automatic_heater_control
-        name: 'Automatic heater control: ON'
-        icon: mdi:robot
-        color: blue
-        hide_state: true
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_off
-          target:
-            entity_id: switch.thermann_shadow_automatic_heater_control
-          confirmation:
-            text: Turn automatic heater control OFF? Thermowatt stops sending commands to the heater
-              (the heater keeps its current mode) until you turn it on again.
-        icon_tap_action:
-          action: perform-action
-          perform_action: switch.turn_off
-          target:
-            entity_id: switch.thermann_shadow_automatic_heater_control
-          confirmation:
-            text: Turn automatic heater control OFF? Thermowatt stops sending commands to the heater
-              (the heater keeps its current mode) until you turn it on again.
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.thermann_shadow_automatic_heater_control
-        state: 'off'
-      card:
-        type: tile
-        entity: switch.thermann_shadow_automatic_heater_control
-        name: 'Automatic heater control: OFF'
-        icon: mdi:robot-off
-        color: grey
-        hide_state: true
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.thermann_shadow_automatic_heater_control
-          confirmation:
-            text: Turn automatic heater control ON? Thermowatt will start managing the heater. It
-              refuses to start until commissioning is complete.
-        icon_tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.thermann_shadow_automatic_heater_control
-          confirmation:
-            text: Turn automatic heater control ON? Thermowatt will start managing the heater. It
-              refuses to start until commissioning is complete.
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-    - type: conditional
-      conditions:
-      - condition: or
-        conditions:
-        - condition: state
-          entity: switch.thermann_shadow_automatic_heater_control
-          state: unavailable
-        - condition: state
-          entity: switch.thermann_shadow_automatic_heater_control
-          state: unknown
-      card:
-        type: tile
-        entity: switch.thermann_shadow_automatic_heater_control
-        name: 'Automatic heater control: status unknown'
-        icon: mdi:robot-confused
-        color: grey
-        hide_state: true
-        tap_action:
-          action: more-info
-        icon_tap_action:
-          action: more-info
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.thermann_shadow_automatic_heater_control
-        state: 'on'
-      - condition: state
-        entity: switch.thermann_shadow_enable_optional_solar_boost
-        state: 'on'
-      card:
-        type: tile
-        entity: switch.thermann_shadow_enable_optional_solar_boost
-        name: 'Optional solar boost: enabled (locked: automatic control is on)'
-        icon: mdi:solar-power-variant
-        color: grey
-        hide_state: true
-        tap_action:
-          action: none
-        icon_tap_action:
-          action: none
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.thermann_shadow_automatic_heater_control
-        state: 'on'
-      - condition: state
-        entity: switch.thermann_shadow_enable_optional_solar_boost
-        state: 'off'
-      card:
-        type: tile
-        entity: switch.thermann_shadow_enable_optional_solar_boost
-        name: 'Optional solar boost: disabled (locked: automatic control is on)'
-        icon: mdi:solar-power-variant-outline
-        color: grey
-        hide_state: true
-        tap_action:
-          action: none
-        icon_tap_action:
-          action: none
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.thermann_shadow_automatic_heater_control
-        state: 'off'
-      - condition: state
-        entity: switch.thermann_shadow_enable_optional_solar_boost
-        state: 'on'
-      card:
-        type: tile
-        entity: switch.thermann_shadow_enable_optional_solar_boost
-        name: 'Optional solar boost: enabled'
-        icon: mdi:solar-power-variant
-        color: orange
-        hide_state: true
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_off
-          target:
-            entity_id: switch.thermann_shadow_enable_optional_solar_boost
-          confirmation:
-            text: Disable optional solar boost? This only stops extra solar storage; it does not
-              turn the heater on or off.
-        icon_tap_action:
-          action: perform-action
-          perform_action: switch.turn_off
-          target:
-            entity_id: switch.thermann_shadow_enable_optional_solar_boost
-          confirmation:
-            text: Disable optional solar boost? This only stops extra solar storage; it does not
-              turn the heater on or off.
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.thermann_shadow_automatic_heater_control
-        state: 'off'
-      - condition: state
-        entity: switch.thermann_shadow_enable_optional_solar_boost
-        state: 'off'
-      card:
-        type: tile
-        entity: switch.thermann_shadow_enable_optional_solar_boost
-        name: 'Optional solar boost: disabled'
-        icon: mdi:solar-power-variant-outline
-        color: grey
-        hide_state: true
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.thermann_shadow_enable_optional_solar_boost
-          confirmation:
-            text: 'Enable optional solar boost? It does not start boosting by itself: automatic control
-              and every safety check still apply.'
-        icon_tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.thermann_shadow_enable_optional_solar_boost
-          confirmation:
-            text: 'Enable optional solar boost? It does not start boosting by itself: automatic control
-              and every safety check still apply.'
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-    - type: conditional
-      conditions:
-      - condition: or
-        conditions:
-        - condition: state
-          entity: switch.thermann_shadow_automatic_heater_control
-          state: unavailable
-        - condition: state
-          entity: switch.thermann_shadow_automatic_heater_control
-          state: unknown
-        - condition: state
-          entity: switch.thermann_shadow_enable_optional_solar_boost
-          state: unavailable
-        - condition: state
-          entity: switch.thermann_shadow_enable_optional_solar_boost
-          state: unknown
-      card:
-        type: tile
-        entity: switch.thermann_shadow_enable_optional_solar_boost
-        name: 'Optional solar boost: status unknown'
-        icon: mdi:solar-power-variant-outline
-        color: grey
-        hide_state: true
-        tap_action:
-          action: more-info
-        icon_tap_action:
-          action: more-info
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: sensor.thermann_shadow_hot_water_operating_mode
-        state: guest
-      card:
-        type: tile
-        entity: sensor.thermann_shadow_hot_water_operating_mode
-        name: '12-hour 62 °C override: ON'
-        icon: mdi:water-boiler
-        color: blue
-        hide_state: true
-        tap_action:
-          action: perform-action
-          perform_action: button.press
-          target:
-            entity_id: button.thermann_shadow_cancel_guest_mode
-          confirmation:
-            text: Cancel the 12-hour 62 °C override? Normal automatic control resumes.
-        icon_tap_action:
-          action: perform-action
-          perform_action: button.press
-          target:
-            entity_id: button.thermann_shadow_cancel_guest_mode
-          confirmation:
-            text: Cancel the 12-hour 62 °C override? Normal automatic control resumes.
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: sensor.thermann_shadow_hot_water_operating_mode
-        state_not: guest
-      - condition: state
-        entity: sensor.thermann_shadow_hot_water_operating_mode
-        state_not: unavailable
-      - condition: state
-        entity: sensor.thermann_shadow_hot_water_operating_mode
-        state_not: unknown
-      - condition: state
-        entity: sensor.thermann_shadow_hot_water_operating_mode
-        state_not: holiday
-      - condition: state
-        entity: sensor.thermann_shadow_hot_water_operating_mode
-        state_not: disabled
-      card:
-        type: tile
-        entity: sensor.thermann_shadow_hot_water_operating_mode
-        name: '12-hour 62 °C override: OFF'
-        icon: mdi:water-boiler-off
-        color: grey
-        hide_state: true
-        tap_action:
-          action: perform-action
-          perform_action: button.press
-          target:
-            entity_id: button.thermann_shadow_start_guest_mode_12_h
-          confirmation:
-            text: Start the 12-hour 62 °C override? It may heat during peak hours; controller safeguards
-              still apply.
-        icon_tap_action:
-          action: perform-action
-          perform_action: button.press
-          target:
-            entity_id: button.thermann_shadow_start_guest_mode_12_h
-          confirmation:
-            text: Start the 12-hour 62 °C override? It may heat during peak hours; controller safeguards
-              still apply.
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-    - type: conditional
-      conditions:
-      - condition: or
-        conditions:
-        - condition: state
-          entity: sensor.thermann_shadow_hot_water_operating_mode
-          state: unavailable
-        - condition: state
-          entity: sensor.thermann_shadow_hot_water_operating_mode
-          state: unknown
-      card:
-        type: tile
-        entity: sensor.thermann_shadow_hot_water_operating_mode
-        name: '12-hour 62 °C override: status unknown'
-        icon: mdi:water-boiler-alert
-        color: grey
-        hide_state: true
-        tap_action:
-          action: more-info
-        icon_tap_action:
-          action: more-info
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-    - type: conditional
-      conditions:
-      - condition: or
-        conditions:
-        - condition: state
-          entity: sensor.thermann_shadow_hot_water_operating_mode
-          state: holiday
-        - condition: state
-          entity: sensor.thermann_shadow_hot_water_operating_mode
-          state: disabled
-      card:
-        type: tile
-        entity: sensor.thermann_shadow_hot_water_operating_mode
-        name: '12-hour 62 °C override: not available now'
-        icon: mdi:water-boiler-off
-        color: grey
-        hide_state: true
-        tap_action:
-          action: more-info
-        icon_tap_action:
-          action: more-info
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-  - type: grid
-    cards:
-    - type: custom:thermowatt-panel-card
-      grid_options:
-        columns: 12
-      template: "{% set bad = ['unknown', 'unavailable', 'none', ''] %}\n{% macro nice(v) -%}{{ v\
-        \ | replace('_', ' ') | capitalize }}{%- endmacro %}\n{% macro hhmm(v) -%}{% set d = as_datetime(v,\
-        \ none) %}{{ as_local(d).strftime('%H:%M') if d is not none else '—' }}{%- endmacro %}\n\
-        {% set plan = states('sensor.thermann_shadow_current_heating_plan') %}\n{% set nxt = states('sensor.thermann_shadow_next_intended_action')\
-        \ %}\n{% set start = states('sensor.thermann_shadow_next_heating_start') %}\n{% set boost\
-        \ = states('sensor.thermann_shadow_solar_boost_status') %}\n{% set why = state_attr('sensor.thermann_shadow_decision_code',\
-        \ 'why') %}\n{% set last = states('sensor.thermann_shadow_last_command_result') %}\n{% set\
-        \ reqs = states('sensor.thermann_shadow_cloud_requests_in_last_24_hours') %}\n{{ {\n  'title':\
-        \ 'Plan and diagnostics',\n  'icon': 'mdi:text-box-search-outline',\n  'rows': [\n    {'label':\
-        \ 'Plan', 'value': plan if plan not in bad else none},\n    {'label': 'Next action', 'value':\
-        \ nice(nxt) if nxt not in bad else none},\n    {'label': 'Next heating start', 'value': hhmm(start)\
-        \ if start not in bad else 'none planned'},\n    {'label': 'Solar boost', 'value': nice(boost)\
-        \ if boost not in bad else none},\n    {'label': 'Why this decision', 'value': why if why\
-        \ else none},\n    {'label': 'Last command', 'value': nice(last) if last not in bad else\
-        \ none},\n    {'label': 'Cloud requests in 24 h', 'value': reqs if reqs not in bad else none}\n\
-        \  ]\n} | tojson }}\n"
-    - type: heading
-      heading: Advanced
-      heading_style: subtitle
-      icon: mdi:cog-outline
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: sensor.thermann_shadow_automatic_control_state
-        state: owner_override
-      card:
-        type: tile
-        entity: sensor.thermann_shadow_automatic_control_state
-        name: 'Automatic heating: on hold'
-        icon: mdi:pause-circle
-        color: orange
-        hide_state: true
-        tap_action:
-          action: perform-action
-          perform_action: button.press
-          target:
-            entity_id: button.thermann_shadow_resume_automatic_control
-          confirmation:
-            text: Resume automatic heating? The controller re-inspects the heater first.
-        icon_tap_action:
-          action: perform-action
-          perform_action: button.press
-          target:
-            entity_id: button.thermann_shadow_resume_automatic_control
-          confirmation:
-            text: Resume automatic heating? The controller re-inspects the heater first.
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-    - type: conditional
-      conditions:
-      - condition: or
-        conditions:
-        - condition: state
-          entity: sensor.thermann_shadow_automatic_control_state
-          state: observing
-        - condition: state
-          entity: sensor.thermann_shadow_automatic_control_state
-          state: parked
-        - condition: state
-          entity: sensor.thermann_shadow_automatic_control_state
-          state: baseline_45
-        - condition: state
-          entity: sensor.thermann_shadow_automatic_control_state
-          state: normal_storage_62
-        - condition: state
-          entity: sensor.thermann_shadow_automatic_control_state
-          state: storage_70
-        - condition: state
-          entity: sensor.thermann_shadow_automatic_control_state
-          state: change_requested
-        - condition: state
-          entity: sensor.thermann_shadow_automatic_control_state
-          state: confirming
-      card:
-        type: tile
-        entity: sensor.thermann_shadow_automatic_control_state
-        name: 'Automatic heating: active'
-        icon: mdi:play-circle
-        color: blue
-        hide_state: true
-        tap_action:
-          action: perform-action
-          perform_action: button.press
-          target:
-            entity_id: button.thermann_shadow_hold_heater_owner_override
-          confirmation:
-            text: Hold automatic heating? Nothing is sent to the heater until you resume.
-        icon_tap_action:
-          action: perform-action
-          perform_action: button.press
-          target:
-            entity_id: button.thermann_shadow_hold_heater_owner_override
-          confirmation:
-            text: Hold automatic heating? Nothing is sent to the heater until you resume.
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: sensor.thermann_shadow_automatic_control_state
-        state_not: observing
-      - condition: state
-        entity: sensor.thermann_shadow_automatic_control_state
-        state_not: parked
-      - condition: state
-        entity: sensor.thermann_shadow_automatic_control_state
-        state_not: baseline_45
-      - condition: state
-        entity: sensor.thermann_shadow_automatic_control_state
-        state_not: normal_storage_62
-      - condition: state
-        entity: sensor.thermann_shadow_automatic_control_state
-        state_not: storage_70
-      - condition: state
-        entity: sensor.thermann_shadow_automatic_control_state
-        state_not: change_requested
-      - condition: state
-        entity: sensor.thermann_shadow_automatic_control_state
-        state_not: confirming
-      - condition: state
-        entity: sensor.thermann_shadow_automatic_control_state
-        state_not: owner_override
-      card:
-        type: tile
-        entity: sensor.thermann_shadow_automatic_control_state
-        name: 'Automatic heating: not available'
-        icon: mdi:cancel
-        color: grey
-        hide_state: true
-        tap_action:
-          action: more-info
-        icon_tap_action:
-          action: more-info
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-    - type: tile
-      entity: sensor.thermann_shadow_automatic_control_state
-      hide_state: true
-      name: Thermowatt Settings
-      icon: mdi:cog-outline
-      vertical: false
-      tap_action:
-        action: navigate
-        navigation_path: /config/integrations/integration/thermann_shadow
-      icon_tap_action:
-        action: navigate
-        navigation_path: /config/integrations/integration/thermann_shadow
-      grid_options:
-        columns: 12
-  - type: grid
-    cards:
-    - type: history-graph
-      title: Water temperature, last 48 hours
-      hours_to_show: 48
-      entities:
-      - sensor.thermann_shadow_bottom_temperature
-      grid_options:
-        columns: 12
-- title: Bathrooms
-  path: bathrooms
-  type: sections
-  max_columns: 2
-  dense_section_placement: true
-  sections:
-  - type: grid
-    cards:
-    - type: custom:thermowatt-panel-card
-      grid_options:
-        columns: 12
-      template: "{% set bad = ['unknown', 'unavailable', 'none', ''] %}\n{% macro nice(v) -%}{{ v\
-        \ | replace('_', ' ') | capitalize }}{%- endmacro %}\n{% macro hhmm(v) -%}{% set d = as_datetime(v,\
-        \ none) %}{{ as_local(d).strftime('%H:%M') if d is not none else '—' }}{%- endmacro %}\n\
-        {% set h = states('sensor.tapo_smart_controller_main_bathroom_humidity') %}\n{% set t = states('sensor.tapo_smart_controller_main_bathroom_temperature')\
-        \ %}\n{% set shower = states('binary_sensor.tapo_smart_controller_main_bathroom_shower_detected')\
-        \ %}\n{% set bg = states('sensor.tapo_smart_controller_main_bathroom_background_humidity')\
-        \ %}\n{% set reason = state_attr('sensor.tapo_smart_controller_main_bathroom_fan_status',\
-        \ 'reason') %}\n{% set rows = [\n  {'label': 'Learned background humidity', 'value': (('%d'\
-        \ | format(bg | float(0) | round(0))) ~ ' %') if bg not in bad else none},\n  {'label': 'Why\
-        \ the fan is in this state', 'value': reason if reason else none}\n] %}\n{{ {\n  'title':\
-        \ \"Main Bathroom\",\n  'icon': 'mdi:shower-head',\n  'badge': {'text': 'Shower detected',\
-        \ 'tone': 'info', 'icon': 'mdi:shower'} if shower == 'on' else ({'text': 'No shower detected',\
-        \ 'tone': 'idle'} if shower == 'off' else {'text': 'Shower status unknown', 'tone': 'idle'}),\n\
-        \  'heroes': [\n    {'label': 'Humidity', 'value': ('%d' | format(h | float(0) | round(0)))\
-        \ if h not in bad else none, 'unit': '%', 'tone': 'info' if shower == 'on' else 'idle'},\n\
-        \    {'label': 'Temperature', 'value': ('%.1f' | format(t | float(0))) if t not in bad else\
-        \ none, 'unit': '°C'}\n  ],\n  'groups': [{'title': 'Monitoring', 'rows': rows}] if true\
-        \ else []\n} | tojson }}\n"
-    - type: heading
-      heading: Controls
-      heading_style: subtitle
-      icon: mdi:tune-variant
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.tapo_smart_controller_main_bathroom_fan_manual_override
-        state: 'on'
-      card:
-        type: tile
-        entity: binary_sensor.tapo_smart_controller_main_bathroom_fan_running
-        name: 'Fan: manual'
-        icon: mdi:fan-clock
-        color: blue
-        state_content: summary
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_off
-          target:
-            entity_id: switch.tapo_smart_controller_main_bathroom_fan_manual_override
-        icon_tap_action:
-          action: perform-action
-          perform_action: switch.turn_off
-          target:
-            entity_id: switch.tapo_smart_controller_main_bathroom_fan_manual_override
-        hold_action:
-          action: none
-        vertical: false
-        grid_options:
-          columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.tapo_smart_controller_main_bathroom_fan_manual_override
-        state: 'off'
-      - condition: state
-        entity: binary_sensor.tapo_smart_controller_main_bathroom_fan_running
-        state: 'on'
-      card:
-        type: tile
-        entity: binary_sensor.tapo_smart_controller_main_bathroom_fan_running
-        name: 'Fan: automatic'
-        icon: mdi:fan
-        color: blue
-        state_content: summary
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.tapo_smart_controller_main_bathroom_fan_manual_override
-        icon_tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.tapo_smart_controller_main_bathroom_fan_manual_override
-        hold_action:
-          action: none
-        vertical: false
-        grid_options:
-          columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.tapo_smart_controller_main_bathroom_fan_manual_override
-        state: 'off'
-      - condition: state
-        entity: binary_sensor.tapo_smart_controller_main_bathroom_fan_running
-        state: 'off'
-      card:
-        type: tile
-        entity: binary_sensor.tapo_smart_controller_main_bathroom_fan_running
-        name: 'Fan: off'
-        icon: mdi:fan-off
-        color: grey
-        state_content: summary
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.tapo_smart_controller_main_bathroom_fan_manual_override
-        icon_tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.tapo_smart_controller_main_bathroom_fan_manual_override
-        hold_action:
-          action: none
-        vertical: false
-        grid_options:
-          columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.tapo_smart_controller_main_bathroom_fan_manual_override
-        state_not: 'on'
-      - condition: or
-        conditions:
-        - condition: state
-          entity: switch.tapo_smart_controller_main_bathroom_fan_manual_override
-          state: unavailable
-        - condition: state
-          entity: switch.tapo_smart_controller_main_bathroom_fan_manual_override
-          state: unknown
-        - condition: state
-          entity: binary_sensor.tapo_smart_controller_main_bathroom_fan_running
-          state: unavailable
-        - condition: state
-          entity: binary_sensor.tapo_smart_controller_main_bathroom_fan_running
-          state: unknown
-      card:
-        type: tile
-        entity: binary_sensor.tapo_smart_controller_main_bathroom_fan_running
-        name: 'Fan: status unknown'
-        icon: mdi:fan-alert
-        color: grey
-        state_content: summary
-        tap_action:
-          action: more-info
-        icon_tap_action:
-          action: more-info
-        hold_action:
-          action: none
-        vertical: false
-        grid_options:
-          columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
-        state: 'on'
-      card:
-        type: tile
-        entity: binary_sensor.tapo_smart_controller_main_bathroom_towel_rail_heating
-        name: 'Towel rail: manual'
-        icon: mdi:radiator
-        color: blue
-        state_content: summary
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_off
-          target:
-            entity_id: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
-        icon_tap_action:
-          action: perform-action
-          perform_action: switch.turn_off
-          target:
-            entity_id: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
-        hold_action:
-          action: none
-        vertical: false
-        grid_options:
-          columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
-        state: 'off'
-      - condition: state
-        entity: binary_sensor.tapo_smart_controller_main_bathroom_towel_rail_heating
-        state: 'on'
-      card:
-        type: tile
-        entity: binary_sensor.tapo_smart_controller_main_bathroom_towel_rail_heating
-        name: 'Towel rail: automatic'
-        icon: mdi:radiator
-        color: blue
-        state_content: summary
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
-          confirmation:
-            text: Request one towel-rail drying cycle? It only heats during off-peak.
-        icon_tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
-          confirmation:
-            text: Request one towel-rail drying cycle? It only heats during off-peak.
-        hold_action:
-          action: none
-        vertical: false
-        grid_options:
-          columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
-        state: 'off'
-      - condition: state
-        entity: binary_sensor.tapo_smart_controller_main_bathroom_towel_rail_heating
-        state: 'off'
-      card:
-        type: tile
-        entity: binary_sensor.tapo_smart_controller_main_bathroom_towel_rail_heating
-        name: 'Towel rail: off'
-        icon: mdi:radiator-off
-        color: grey
-        state_content: summary
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
-          confirmation:
-            text: Request one towel-rail drying cycle? It only heats during off-peak.
-        icon_tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
-          confirmation:
-            text: Request one towel-rail drying cycle? It only heats during off-peak.
-        hold_action:
-          action: none
-        vertical: false
-        grid_options:
-          columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
-        state_not: 'on'
-      - condition: or
-        conditions:
-        - condition: state
-          entity: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
-          state: unavailable
-        - condition: state
-          entity: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
-          state: unknown
-        - condition: state
-          entity: binary_sensor.tapo_smart_controller_main_bathroom_towel_rail_heating
-          state: unavailable
-        - condition: state
-          entity: binary_sensor.tapo_smart_controller_main_bathroom_towel_rail_heating
-          state: unknown
-      card:
-        type: tile
-        entity: binary_sensor.tapo_smart_controller_main_bathroom_towel_rail_heating
-        name: 'Towel rail: status unknown'
-        icon: mdi:radiator-disabled
-        color: grey
-        state_content: summary
-        tap_action:
-          action: more-info
-        icon_tap_action:
-          action: more-info
-        hold_action:
-          action: none
-        vertical: false
-        grid_options:
-          columns: 12
-    - type: heading
-      heading: Settings
-      heading_style: subtitle
-      icon: mdi:cog-outline
-    - type: tile
-      entity: number.tapo_smart_controller_main_bathroom_manual_fan_duration
-      name: 'Run fan length (5-120 min): tap to change'
-      icon: mdi:fan-clock
-      color: blue
-      state_content: state
-      tap_action:
-        action: more-info
-      icon_tap_action:
-        action: more-info
-      hold_action:
-        action: none
-      vertical: false
-      grid_options:
-        columns: 12
-    - type: tile
-      entity: number.tapo_smart_controller_main_bathroom_towel_drying_duration
-      name: 'Towel drying per shower (1-12 h): tap to change'
-      icon: mdi:radiator
-      color: orange
-      state_content: state
-      tap_action:
-        action: more-info
-      icon_tap_action:
-        action: more-info
-      hold_action:
-        action: none
-      vertical: false
-      grid_options:
-        columns: 12
-    - type: history-graph
-      title: 'Main Bathroom: humidity and temperature'
-      hours_to_show: 24
-      entities:
-      - sensor.main_temp_humidity
-      - sensor.main_temp_temperature
-      grid_options:
-        columns: 12
-    - type: history-graph
-      title: 'Main Bathroom: fan and towel rail relays'
-      hours_to_show: 24
-      entities:
-      - switch.main_fan
-      - switch.main_towel_rail
-      grid_options:
-        columns: 12
-    - type: tile
-      entity: binary_sensor.tapo_smart_controller_controller_health_problem
-      hide_state: true
-      name: Tapo Controller Settings
-      icon: mdi:cog-outline
-      vertical: false
-      tap_action:
-        action: navigate
-        navigation_path: /config/integrations/integration/tapo_smart_controller
-      icon_tap_action:
-        action: navigate
-        navigation_path: /config/integrations/integration/tapo_smart_controller
-      grid_options:
-        columns: 12
-  - type: grid
-    cards:
-    - type: custom:thermowatt-panel-card
-      grid_options:
-        columns: 12
-      template: "{% set bad = ['unknown', 'unavailable', 'none', ''] %}\n{% macro nice(v) -%}{{ v\
-        \ | replace('_', ' ') | capitalize }}{%- endmacro %}\n{% macro hhmm(v) -%}{% set d = as_datetime(v,\
-        \ none) %}{{ as_local(d).strftime('%H:%M') if d is not none else '—' }}{%- endmacro %}\n\
-        {% set h = states('sensor.tapo_smart_controller_ensuite_humidity') %}\n{% set t = states('sensor.tapo_smart_controller_ensuite_temperature')\
-        \ %}\n{% set shower = states('binary_sensor.tapo_smart_controller_ensuite_shower_detected')\
-        \ %}\n{% set bg = states('sensor.tapo_smart_controller_ensuite_background_humidity') %}\n\
-        {% set reason = state_attr('sensor.tapo_smart_controller_ensuite_fan_status', 'reason') %}\n\
-        {% set rows = [\n  {'label': 'Learned background humidity', 'value': (('%d' | format(bg |\
-        \ float(0) | round(0))) ~ ' %') if bg not in bad else none},\n  {'label': 'Why the fan is\
-        \ in this state', 'value': reason if reason else none}\n] %}\n{{ {\n  'title': \"Ensuite\"\
-        ,\n  'icon': 'mdi:shower-head',\n  'badge': {'text': 'Shower detected', 'tone': 'info', 'icon':\
-        \ 'mdi:shower'} if shower == 'on' else ({'text': 'No shower detected', 'tone': 'idle'} if\
-        \ shower == 'off' else {'text': 'Shower status unknown', 'tone': 'idle'}),\n  'heroes': [\n\
-        \    {'label': 'Humidity', 'value': ('%d' | format(h | float(0) | round(0))) if h not in\
-        \ bad else none, 'unit': '%', 'tone': 'info' if shower == 'on' else 'idle'},\n    {'label':\
-        \ 'Temperature', 'value': ('%.1f' | format(t | float(0))) if t not in bad else none, 'unit':\
-        \ '°C'}\n  ],\n  'groups': [{'title': 'Monitoring', 'rows': rows}] if true else []\n} | tojson\
-        \ }}\n"
-    - type: heading
-      heading: Controls
-      heading_style: subtitle
-      icon: mdi:tune-variant
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.tapo_smart_controller_ensuite_fan_manual_override
-        state: 'on'
-      card:
-        type: tile
-        entity: binary_sensor.tapo_smart_controller_ensuite_fan_running
-        name: 'Fan: manual'
-        icon: mdi:fan-clock
-        color: blue
-        state_content: summary
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_off
-          target:
-            entity_id: switch.tapo_smart_controller_ensuite_fan_manual_override
-        icon_tap_action:
-          action: perform-action
-          perform_action: switch.turn_off
-          target:
-            entity_id: switch.tapo_smart_controller_ensuite_fan_manual_override
-        hold_action:
-          action: none
-        vertical: false
-        grid_options:
-          columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.tapo_smart_controller_ensuite_fan_manual_override
-        state: 'off'
-      - condition: state
-        entity: binary_sensor.tapo_smart_controller_ensuite_fan_running
-        state: 'on'
-      card:
-        type: tile
-        entity: binary_sensor.tapo_smart_controller_ensuite_fan_running
-        name: 'Fan: automatic'
-        icon: mdi:fan
-        color: blue
-        state_content: summary
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.tapo_smart_controller_ensuite_fan_manual_override
-        icon_tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.tapo_smart_controller_ensuite_fan_manual_override
-        hold_action:
-          action: none
-        vertical: false
-        grid_options:
-          columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.tapo_smart_controller_ensuite_fan_manual_override
-        state: 'off'
-      - condition: state
-        entity: binary_sensor.tapo_smart_controller_ensuite_fan_running
-        state: 'off'
-      card:
-        type: tile
-        entity: binary_sensor.tapo_smart_controller_ensuite_fan_running
-        name: 'Fan: off'
-        icon: mdi:fan-off
-        color: grey
-        state_content: summary
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.tapo_smart_controller_ensuite_fan_manual_override
-        icon_tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.tapo_smart_controller_ensuite_fan_manual_override
-        hold_action:
-          action: none
-        vertical: false
-        grid_options:
-          columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.tapo_smart_controller_ensuite_fan_manual_override
-        state_not: 'on'
-      - condition: or
-        conditions:
-        - condition: state
-          entity: switch.tapo_smart_controller_ensuite_fan_manual_override
-          state: unavailable
-        - condition: state
-          entity: switch.tapo_smart_controller_ensuite_fan_manual_override
-          state: unknown
-        - condition: state
-          entity: binary_sensor.tapo_smart_controller_ensuite_fan_running
-          state: unavailable
-        - condition: state
-          entity: binary_sensor.tapo_smart_controller_ensuite_fan_running
-          state: unknown
-      card:
-        type: tile
-        entity: binary_sensor.tapo_smart_controller_ensuite_fan_running
-        name: 'Fan: status unknown'
-        icon: mdi:fan-alert
-        color: grey
-        state_content: summary
-        tap_action:
-          action: more-info
-        icon_tap_action:
-          action: more-info
-        hold_action:
-          action: none
-        vertical: false
-        grid_options:
-          columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
-        state: 'on'
-      card:
-        type: tile
-        entity: binary_sensor.tapo_smart_controller_ensuite_towel_rail_heating
-        name: 'Towel rail: manual'
-        icon: mdi:radiator
-        color: blue
-        state_content: summary
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_off
-          target:
-            entity_id: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
-        icon_tap_action:
-          action: perform-action
-          perform_action: switch.turn_off
-          target:
-            entity_id: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
-        hold_action:
-          action: none
-        vertical: false
-        grid_options:
-          columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
-        state: 'off'
-      - condition: state
-        entity: binary_sensor.tapo_smart_controller_ensuite_towel_rail_heating
-        state: 'on'
-      card:
-        type: tile
-        entity: binary_sensor.tapo_smart_controller_ensuite_towel_rail_heating
-        name: 'Towel rail: automatic'
-        icon: mdi:radiator
-        color: blue
-        state_content: summary
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
-          confirmation:
-            text: Request one towel-rail drying cycle? It only heats during off-peak.
-        icon_tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
-          confirmation:
-            text: Request one towel-rail drying cycle? It only heats during off-peak.
-        hold_action:
-          action: none
-        vertical: false
-        grid_options:
-          columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
-        state: 'off'
-      - condition: state
-        entity: binary_sensor.tapo_smart_controller_ensuite_towel_rail_heating
-        state: 'off'
-      card:
-        type: tile
-        entity: binary_sensor.tapo_smart_controller_ensuite_towel_rail_heating
-        name: 'Towel rail: off'
-        icon: mdi:radiator-off
-        color: grey
-        state_content: summary
-        tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
-          confirmation:
-            text: Request one towel-rail drying cycle? It only heats during off-peak.
-        icon_tap_action:
-          action: perform-action
-          perform_action: switch.turn_on
-          target:
-            entity_id: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
-          confirmation:
-            text: Request one towel-rail drying cycle? It only heats during off-peak.
-        hold_action:
-          action: none
-        vertical: false
-        grid_options:
-          columns: 12
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
-        state_not: 'on'
-      - condition: or
-        conditions:
-        - condition: state
-          entity: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
-          state: unavailable
-        - condition: state
-          entity: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
-          state: unknown
-        - condition: state
-          entity: binary_sensor.tapo_smart_controller_ensuite_towel_rail_heating
-          state: unavailable
-        - condition: state
-          entity: binary_sensor.tapo_smart_controller_ensuite_towel_rail_heating
-          state: unknown
-      card:
-        type: tile
-        entity: binary_sensor.tapo_smart_controller_ensuite_towel_rail_heating
-        name: 'Towel rail: status unknown'
-        icon: mdi:radiator-disabled
-        color: grey
-        state_content: summary
-        tap_action:
-          action: more-info
-        icon_tap_action:
-          action: more-info
-        hold_action:
-          action: none
-        vertical: false
-        grid_options:
-          columns: 12
-    - type: heading
-      heading: Settings
-      heading_style: subtitle
-      icon: mdi:cog-outline
-    - type: tile
-      entity: number.tapo_smart_controller_ensuite_manual_fan_duration
-      name: 'Run fan length (5-120 min): tap to change'
-      icon: mdi:fan-clock
-      color: blue
-      state_content: state
-      tap_action:
-        action: more-info
-      icon_tap_action:
-        action: more-info
-      hold_action:
-        action: none
-      vertical: false
-      grid_options:
-        columns: 12
-    - type: tile
-      entity: number.tapo_smart_controller_ensuite_towel_drying_duration
-      name: 'Towel drying per shower (1-12 h): tap to change'
-      icon: mdi:radiator
-      color: orange
-      state_content: state
-      tap_action:
-        action: more-info
-      icon_tap_action:
-        action: more-info
-      hold_action:
-        action: none
-      vertical: false
-      grid_options:
-        columns: 12
-    - type: history-graph
-      title: 'Ensuite: humidity and temperature'
-      hours_to_show: 24
-      entities:
-      - sensor.ensuite_temp_humidity
-      - sensor.ensuite_temp_temperature
-      grid_options:
-        columns: 12
-    - type: history-graph
-      title: 'Ensuite: fan and towel rail relays'
-      hours_to_show: 24
-      entities:
-      - switch.ensuite_fan
-      - switch.ensuite_towel_rail
-      grid_options:
-        columns: 12
-    - type: tile
-      entity: binary_sensor.tapo_smart_controller_controller_health_problem
-      hide_state: true
-      name: Tapo Controller Settings
-      icon: mdi:cog-outline
-      vertical: false
-      tap_action:
-        action: navigate
-        navigation_path: /config/integrations/integration/tapo_smart_controller
-      icon_tap_action:
-        action: navigate
-        navigation_path: /config/integrations/integration/tapo_smart_controller
-      grid_options:
-        columns: 12
-- title: Lights
-  path: lights
-  type: sections
-  max_columns: 2
-  dense_section_placement: true
-  sections:
-  - type: grid
-    cards:
-    - type: custom:thermowatt-lights-card
-      discover: true
-      exclude_label: hide_from_dashboard
-      names:
-        light.dining_room_light: Dining room
-        light.living_room_light: Living room
-      diagnostics: true
-  - type: grid
-    cards:
-    - type: conditional
-      conditions:
-      - condition: or
-        conditions:
-        - condition: state
-          entity: automation.evening_lights_on
-          state: 'on'
-        - condition: state
-          entity: automation.evening_lights_on
-          state: 'off'
-      card:
-        type: tile
-        entity: automation.evening_lights_on
-        name: Evening lights on (2 h before sunset)
-        icon: mdi:weather-sunset-down
-        color: orange
-        state_content: state
-        tap_action:
-          action: perform-action
-          perform_action: automation.toggle
-          target:
-            entity_id: automation.evening_lights_on
-          confirmation:
-            text: Switch the "Evening lights on (2 h before sunset)" schedule on or off?
-        icon_tap_action:
-          action: perform-action
-          perform_action: automation.toggle
-          target:
-            entity_id: automation.evening_lights_on
-          confirmation:
-            text: Switch the "Evening lights on (2 h before sunset)" schedule on or off?
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-    - type: conditional
-      conditions:
-      - condition: or
-        conditions:
-        - condition: state
-          entity: automation.evening_lights_off
-          state: 'on'
-        - condition: state
-          entity: automation.evening_lights_off
-          state: 'off'
-      card:
-        type: tile
-        entity: automation.evening_lights_off
-        name: Evening lights off (01:00)
-        icon: mdi:weather-night
-        color: orange
-        state_content: state
-        tap_action:
-          action: perform-action
-          perform_action: automation.toggle
-          target:
-            entity_id: automation.evening_lights_off
-          confirmation:
-            text: Switch the "Evening lights off (01:00)" schedule on or off?
-        icon_tap_action:
-          action: perform-action
-          perform_action: automation.toggle
-          target:
-            entity_id: automation.evening_lights_off
-          confirmation:
-            text: Switch the "Evening lights off (01:00)" schedule on or off?
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-- title: Doors
-  path: doors
-  type: sections
-  max_columns: 2
-  dense_section_placement: true
-  sections:
-  - type: grid
-    cards:
-    - type: custom:thermowatt-panel-card
-      grid_options:
-        columns: 12
-      template: "{% set bad = ['unknown', 'unavailable', 'none', ''] %}\n{% macro nice(v) -%}{{ v\
-        \ | replace('_', ' ') | capitalize }}{%- endmacro %}\n{% macro hhmm(v) -%}{% set d = as_datetime(v,\
-        \ none) %}{{ as_local(d).strftime('%H:%M') if d is not none else '—' }}{%- endmacro %}\n\
-        {% set gp = states('sensor.tapo_smart_controller_garage_door_position') %}\n{% set gs = state_attr('sensor.tapo_smart_controller_garage_door_status',\
-        \ 'summary') %}\n{% set fo = states('binary_sensor.tapo_smart_controller_front_door_open')\
-        \ %}\n{% set fs = state_attr('sensor.tapo_smart_controller_front_door_lock_status', 'summary')\
-        \ %}\n{% macro tail(v) -%}{{ v.split(' — ')[1] if v and ' — ' in v else '' }}{%- endmacro\
-        \ %}\n{{ {\n  'title': 'Doors',\n  'icon': 'mdi:shield-home',\n  'badge': {'text': 'Monitoring\
-        \ only', 'tone': 'idle'},\n  'stats': [\n    {'label': 'Garage door', 'value': gp if gp in\
-        \ ['Closed', 'Not closed'] else 'Unknown',\n     'tone': 'ok' if gp == 'Closed' else ('warn'\
-        \ if gp == 'Not closed' else 'idle'), 'detail': tail(gs) or none},\n    {'label': 'Front\
-        \ door', 'value': 'Open' if fo == 'on' else ('Closed' if fo == 'off' else 'Unknown'),\n \
-        \    'tone': 'warn' if fo == 'on' else ('ok' if fo == 'off' else 'idle'), 'detail': tail(fs)\
-        \ or none}\n  ],\n  'columns': 2,\n  'lines': []\n} | tojson }}\n"
-    - type: history-graph
-      title: Door contacts, last 7 days
-      hours_to_show: 168
-      entities:
-      - binary_sensor.garage_door
-      - binary_sensor.front_door_door
-      grid_options:
-        columns: 12
-  - type: grid
-    cards:
-    - type: logbook
-      target:
-        entity_id:
-        - binary_sensor.garage_door
-        - binary_sensor.front_door_door
-      hours_to_show: 168
-      grid_options:
-        columns: 12
-- title: System
-  path: system
-  type: sections
-  max_columns: 2
-  dense_section_placement: true
-  sections:
-  - type: grid
-    cards:
-    - type: custom:thermowatt-panel-card
-      grid_options:
-        columns: 12
-      template: "{% set bad = ['unknown', 'unavailable', 'none', ''] %}\n{% macro nice(v) -%}{{ v\
-        \ | replace('_', ' ') | capitalize }}{%- endmacro %}\n{% macro hhmm(v) -%}{% set d = as_datetime(v,\
-        \ none) %}{{ as_local(d).strftime('%H:%M') if d is not none else '—' }}{%- endmacro %}\n\
-        {% macro dayhm(v) -%}{% set d = as_datetime(v, none) %}{{ as_local(d).strftime('%d %b %H:%M')\
-        \ if d is not none else '' }}{%- endmacro %}\n{% set cloud = {'ok': 'Connected', 'disabled':\
-        \ 'Disabled', 'auth_locked': 'Sign-in locked: check the Thermann app', 'quota_limited': 'Request\
-        \ limit reached', 'backoff': 'Backing off after an error', 'unavailable': 'Unavailable'}\
-        \ %}\n{% set sup = {'observing': 'Observing: checking the heater before acting', 'parked':\
-        \ 'Heater confirmed off', 'baseline_45': 'Holding the 45 °C baseline', 'normal_storage_62':\
-        \ 'Holding 62 °C storage', 'storage_70': 'Holding the 70 °C boost', 'change_requested': 'A\
-        \ change is needed but is waiting for conditions', 'confirming': 'Command sent: waiting for\
-        \ confirmation', 'owner_override': 'On hold: you pressed Hold', 'disabled': 'Automatic control\
-        \ is off', 'fault_locked': 'Fault: needs acknowledgement'} %}\n{% set tariff = {'off_peak':\
-        \ 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder', 'unknown': 'Unknown'} %}\n{% set fault\
-        \ = states('sensor.thermann_shadow_controller_fault') %}\n{% set ack_fault = state_attr('sensor.thermann_shadow_controller_fault',\
-        \ 'last_acknowledged_fault') %}\n{% set ack_at = state_attr('sensor.thermann_shadow_controller_fault',\
-        \ 'last_acknowledged_at') %}\n{% set has_fault = fault not in ['none', 'None', '', 'unknown',\
-        \ 'unavailable'] %}\n{% set c = states('sensor.thermann_shadow_cloud_health') %}\n{% set\
-        \ s = states('sensor.thermann_shadow_automatic_control_state') %}\n{% set t = states('sensor.tapo_smart_controller_electricity_tariff_status')\
-        \ %}\n{% set w = states('sensor.tapo_smart_controller_active_health_warnings') %}\n{% set\
-        \ good_sup = ['observing', 'parked', 'baseline_45', 'normal_storage_62', 'storage_70'] %}\n\
-        {% set wait_sup = ['change_requested', 'confirming', 'owner_override', 'disabled'] %}\n{%\
-        \ set tw_rows = [\n  {'label': 'Cloud connection', 'value': cloud.get(c, nice(c)) if c not\
-        \ in bad else 'Unknown',\n   'tone': 'ok' if c == 'ok' else ('warn' if c in ['disabled',\
-        \ 'quota_limited', 'backoff'] else ('bad' if c in ['auth_locked', 'unavailable'] else 'idle'))},\n\
-        \  {'label': 'Heating control problem', 'value': 'No problems detected' if fault in ['none',\
-        \ 'None', ''] else ('Unknown' if fault in ['unknown', 'unavailable'] else nice(fault)),\n\
-        \   'tone': 'ok' if fault in ['none', 'None', ''] else ('idle' if fault in ['unknown', 'unavailable']\
-        \ else 'bad')},\n  {'label': 'Supervision',\n   'value': 'Automatic control is off (fault\
-        \ needs acknowledgement)' if (s == 'disabled' and has_fault) else (sup.get(s, nice(s)) if\
-        \ s not in bad else 'Unknown'),\n   'tone': 'bad' if (s == 'fault_locked' or (s == 'disabled'\
-        \ and has_fault)) else ('ok' if s in good_sup else ('warn' if s in wait_sup else 'idle'))}\n\
-        ] %}\n{% if not has_fault and ack_fault and ack_fault not in ['none', 'None', '', 'unknown',\
-        \ 'unavailable'] %}\n  {% set ack_time = dayhm(ack_at) %}\n  {% set tw_rows = tw_rows + [{'label':\
-        \ 'Last acknowledged fault', 'value': nice(ack_fault) ~ ((' (' ~ ack_time ~ ')') if ack_time\
-        \ else ''), 'tone': 'idle'}] %}\n{% endif %}\n{% set attention = [] %}\n{% set health_groups\
-        \ = [] %}\n{% if has_fault %}{% set attention = attention + ['Heating control problem'] %}{%\
-        \ endif %}\n{% if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
-        \ 'on') %}{% set attention = attention + ['Tapo controller problem'] %}{% endif %}\n{% if\
-        \ c in ['auth_locked', 'unavailable'] %}{% set attention = attention + ['Hot water cloud\
-        \ connection'] %}{% endif %}\n{% set src = states('sensor.home_energy_source') %}\n{% set\
-        \ src_reason = state_attr('sensor.home_energy_source', 'reason') %}\n{% set inv_ok = state_attr('sensor.home_energy_source',\
-        \ 'inverter_valid') %}\n{% set hk_ok = state_attr('sensor.home_energy_source', 'hk1000_valid')\
-        \ %}\n{% set hold_s = state_attr('sensor.home_energy_source', 'recovery_hold_remaining_s')\
-        \ | float(0) %}\n{% set night = is_state('sun.sun', 'below_horizon') %}\n{% set age = states('sensor.home_energy_data_age')\
+        {% set fault = states('sensor.thermann_shadow_controller_fault') %}\n{% set has_fault = fault\
+        \ not in ['none', 'None', '', 'unknown', 'unavailable'] %}\n{% set c = states('sensor.thermann_shadow_cloud_health')\
+        \ %}\n{% set s = states('sensor.thermann_shadow_automatic_control_state') %}\n{% set attention\
+        \ = [] %}\n{% set health_groups = [] %}\n{% if has_fault %}{% set attention = attention +\
+        \ [{'text': 'Heating control problem', 'tone': 'bad'}] %}{% endif %}\n{% if fault in ['unknown',\
+        \ 'unavailable'] %}{% set attention = attention + [{'text': 'Heating controller status unknown',\
+        \ 'tone': 'warn'}] %}{% endif %}\n{% if s == 'fault_locked' and not has_fault %}{% set attention\
+        \ = attention + [{'text': 'Heating supervision fault locked', 'tone': 'bad'}] %}{% endif\
+        \ %}\n{% if is_state('binary_sensor.tapo_smart_controller_controller_health_problem', 'on')\
+        \ %}{% set attention = attention + [{'text': 'Tapo controller problem', 'tone': 'bad'}] %}{%\
+        \ endif %}\n{% if states('binary_sensor.tapo_smart_controller_controller_health_problem')\
+        \ in bad %}{% set attention = attention + [{'text': 'Tapo controller status unknown', 'tone':\
+        \ 'warn'}] %}{% endif %}\n{% if c in ['auth_locked', 'unavailable'] %}{% set attention =\
+        \ attention + [{'text': 'Hot water cloud connection', 'tone': 'bad'}] %}{% endif %}\n{% if\
+        \ c in ['unknown', 'none', ''] %}{% set attention = attention + [{'text': 'Hot water cloud\
+        \ status unknown', 'tone': 'warn'}] %}{% endif %}\n{% if s in bad %}{% set attention = attention\
+        \ + [{'text': 'Heating supervision status unknown', 'tone': 'warn'}] %}{% endif %}\n{% set\
+        \ src = states('sensor.home_energy_source') %}\n{% set src_reason = state_attr('sensor.home_energy_source',\
+        \ 'reason') %}\n{% set inv_ok = state_attr('sensor.home_energy_source', 'inverter_valid')\
+        \ %}\n{% set hk_ok = state_attr('sensor.home_energy_source', 'hk1000_valid') %}\n{% set hold_s\
+        \ = state_attr('sensor.home_energy_source', 'recovery_hold_remaining_s') | float(0) %}\n\
+        {% set night = is_state('sun.sun', 'below_horizon') %}\n{% set age = states('sensor.home_energy_data_age')\
         \ | float(none) %}\n{% set health_groups = health_groups + [{'title': 'Energy measurement',\
         \ 'rows': [\n  {'label': 'Whole-house measurement',\n   'value': 'GoodWe inverter (preferred\
         \ source)' if src == 'inverter' else ('HK1000 in use: a healthy fallback, measurements are\
@@ -1681,27 +175,31 @@ views:
         \ 'tone': 'ok' if hk_ok == true else 'warn'},\n  {'label': 'Measurement age',\n   'value':\
         \ ((age | round(0) | int) ~ ' s') if age is not none else 'Unknown',\n   'tone': 'ok' if\
         \ (age is not none and age <= 120) else ('warn' if age is not none else 'idle')}\n]}] %}\n\
-        {% if src == 'no_data' %}{% set attention = attention + ['No whole-house energy measurement']\
-        \ %}{% endif %}\n\n{% set shelly_rows = [] %}\n{% set sx = states['sensor.hot_water_meter_power']\
+        {% if src == 'no_data' %}{% set attention = attention + [{'text': 'No whole-house energy\
+        \ measurement', 'tone': 'bad'}] %}{% elif src in bad %}{% set attention = attention + [{'text':\
+        \ 'Energy measurement status unknown', 'tone': 'warn'}] %}{% elif age is not none and age\
+        \ > 900 %}{% set attention = attention + [{'text': 'Energy measurement is stale', 'tone':\
+        \ 'warn'}] %}{% endif %}\n\n{% set shelly_rows = [] %}\n{% set sx = states['sensor.hot_water_meter_power']\
         \ %}\n{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported)) if sx is not\
         \ none else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set shelly_rows\
         \ = shelly_rows + [{'label': 'Hot water meter',\n   'value': 'Unavailable' if sgone else\
         \ ('Reporting' if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int) ~ '\
         \ min'),\n   'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if sgone\
-        \ %}{% set attention = attention + ['Hot water meter unavailable'] %}{% endif %}\n\n{% set\
-        \ sx = states['sensor.aircon_meter_power'] %}\n{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported))\
-        \ if sx is not none else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set\
-        \ shelly_rows = shelly_rows + [{'label': 'Aircon meter',\n   'value': 'Unavailable' if sgone\
-        \ else ('Reporting' if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int)\
-        \ ~ ' min'),\n   'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if\
-        \ sgone %}{% set attention = attention + ['Aircon meter unavailable'] %}{% endif %}\n\n{%\
-        \ set sx = states['sensor.oven_meter_power'] %}\n{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported))\
-        \ if sx is not none else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set\
-        \ shelly_rows = shelly_rows + [{'label': 'Oven meter',\n   'value': 'Unavailable' if sgone\
-        \ else ('Reporting' if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int)\
-        \ ~ ' min'),\n   'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if\
-        \ sgone %}{% set attention = attention + ['Oven meter unavailable'] %}{% endif %}\n\n{% set\
-        \ health_groups = health_groups + [{'title': 'Dedicated circuit meters (Shelly)', 'rows':\
+        \ %}{% set attention = attention + [{'text': 'Hot water meter unavailable', 'tone': 'warn'}]\
+        \ %}{% endif %}\n\n{% set sx = states['sensor.aircon_meter_power'] %}\n{% set sage = ((as_timestamp(now())\
+        \ - as_timestamp(sx.last_reported)) if sx is not none else none) %}\n{% set sgone = sx is\
+        \ none or sx.state in bad %}\n{% set shelly_rows = shelly_rows + [{'label': 'Aircon meter',\n\
+        \   'value': 'Unavailable' if sgone else ('Reporting' if sage <= 180 else 'No report for\
+        \ ' ~ ((sage / 60) | round(0) | int) ~ ' min'),\n   'tone': 'bad' if sgone else ('ok' if\
+        \ sage <= 180 else 'warn')}] %}\n{% if sgone %}{% set attention = attention + [{'text': 'Aircon\
+        \ meter unavailable', 'tone': 'warn'}] %}{% endif %}\n\n{% set sx = states['sensor.oven_meter_power']\
+        \ %}\n{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported)) if sx is not\
+        \ none else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set shelly_rows\
+        \ = shelly_rows + [{'label': 'Oven meter',\n   'value': 'Unavailable' if sgone else ('Reporting'\
+        \ if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int) ~ ' min'),\n   'tone':\
+        \ 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if sgone %}{% set attention\
+        \ = attention + [{'text': 'Oven meter unavailable', 'tone': 'warn'}] %}{% endif %}\n\n{%\
+        \ set health_groups = health_groups + [{'title': 'Dedicated circuit meters (Shelly)', 'rows':\
         \ shelly_rows}] %}\n{% set fgen = as_timestamp(states('input_datetime.emhass_forecast_generated'),\
         \ none) %}\n{% set fmin = ((as_timestamp(now()) - fgen) / 60) if fgen is not none else none\
         \ %}\n{% set emhass_rows = [\n  {'label': 'Forecast last updated',\n   'value': ((fmin |\
@@ -1712,115 +210,1565 @@ views:
         \ else 'warn'}] %}\n{% set health_groups = health_groups + [{'title': 'Solar forecast (EMHASS)',\
         \ 'rows': emhass_rows}] %}\n\n{% set attention_groups = [{'title': 'Needs attention', 'rows':\
         \ [{'label': 'Right now', 'value': 'Nothing needs attention' if not attention else (attention\
-        \ | join('; ')), 'tone': 'ok' if not attention else 'bad'}]}] %}\n{{ {\n  'title': 'System\
-        \ status',\n  'icon': 'mdi:stethoscope',\n  'groups': attention_groups + [\n    {'title':\
-        \ 'Thermowatt', 'rows': tw_rows},\n    {'title': 'Tapo Smart Controller', 'rows': [\n   \
-        \   {'label': 'Health', 'value': ('Problem reported' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
-        \ 'on') else ('No problems detected' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
-        \ 'off') else 'Unknown')) ~ ((' (' ~ w ~ ' active warnings)') if w not in bad else ''),\n\
-        \       'tone': 'bad' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
-        \ 'on') else ('ok' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
-        \ 'off') else 'idle')},\n      {'label': 'Mode', 'value': 'Simulation: no devices are switched'\
-        \ if is_state('binary_sensor.tapo_smart_controller_simulation_mode_active', 'on') else ('Live\
-        \ control' if is_state('binary_sensor.tapo_smart_controller_simulation_mode_active', 'off')\
-        \ else 'Unknown'),\n       'tone': 'warn' if is_state('binary_sensor.tapo_smart_controller_simulation_mode_active',\
-        \ 'on') else ('ok' if is_state('binary_sensor.tapo_smart_controller_simulation_mode_active',\
-        \ 'off') else 'idle')},\n      {'label': 'Tariff read by the controller', 'value': tariff.get(t,\
-        \ nice(t)) if t not in bad else 'Unknown'}\n    ]}\n  ] + health_groups\n} | tojson }}\n"
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: sensor.thermann_shadow_controller_fault
-        state_not: none
-      - condition: state
-        entity: sensor.thermann_shadow_controller_fault
-        state_not: unknown
-      - condition: state
-        entity: sensor.thermann_shadow_controller_fault
-        state_not: unavailable
-      card:
-        type: tile
-        entity: sensor.thermann_shadow_controller_fault
-        name: Acknowledge controller fault
-        icon: mdi:alert-circle-check-outline
-        color: red
-        hide_state: true
-        tap_action:
-          action: perform-action
-          perform_action: button.press
-          target:
-            entity_id: button.thermann_shadow_acknowledge_controller_fault
-          confirmation:
-            text: Acknowledge controller fault? Check the official Thermann app first. The controller
-              will wait for a fresh heater status read before acting and never retries an uncertain
-              command.
-        icon_tap_action:
-          action: perform-action
-          perform_action: button.press
-          target:
-            entity_id: button.thermann_shadow_acknowledge_controller_fault
-          confirmation:
-            text: Acknowledge controller fault? Check the official Thermann app first. The controller
-              will wait for a fresh heater status read before acting and never retries an uncertain
-              command.
-        hold_action:
-          action: none
-        vertical: false
-      grid_options:
-        columns: 12
-  - type: grid
+        \ | map(attribute='text') | join('; ')), 'tone': 'ok' if not attention else ('bad' if (attention\
+        \ | selectattr('tone', 'equalto', 'bad') | list) else 'warn')}]}] %}{{ {'items': attention}\
+        \ | tojson }}\n"
+      path: system
+    weather:
+      entity: weather.home
+      name: Rokeby, TAS
+    timezone: Australia/Hobart
+- title: Energy
+  path: energy
+  type: panel
+  cards:
+  - type: custom:thermowatt-page
     cards:
-    - type: custom:thermowatt-panel-card
-      grid_options:
-        columns: 12
-      model:
-        title: Settings
-        icon: mdi:cog-outline
-        lines:
-        - Tuning, schedules and diagnostic reports live in the two integrations' own settings pages.
-      actions:
-      - label: Thermowatt settings and diagnostic report
-        detail: Hot-water heating, tariff and cloud settings
-        icon: mdi:water-boiler
-        path: /config/integrations/integration/thermann_shadow
-      - label: Tapo Smart Controller settings
-        detail: Bathroom tuning, towel-rail schedules and relays
-        icon: mdi:shower-head
-        path: /config/integrations/integration/tapo_smart_controller
+      periods:
+        type: custom:thermowatt-device-energy-card
+        tariff:
+          clock: standard
+          utc_offset_hours: 10
+          peak_windows:
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '07:00'
+            end: '10:00'
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '16:00'
+            end: '21:00'
+        rates:
+        - effective_from: null
+          offpeak: 0.1419
+          peak: 0.1907
+        platforms: auto
+        history_months: 6
+        house:
+          solar: sensor.goodwe_inverter_today_s_pv_generation
+          import: sensor.goodwe_inverter_meter_total_energy_import
+          export: sensor.goodwe_inverter_meter_total_energy_export
+          battery_present: false
+        timezone: Australia/Hobart
+        part: periods
+        view: energy
+      flow:
+        type: custom:thermowatt-power-flow-card
+        solar_entity: sensor.home_energy_solar_power
+        house_entity: sensor.home_energy_household_power
+        grid_entity: sensor.home_energy_grid_power
+        grid_export_positive: false
+        source_entity: sensor.home_energy_source
+        today:
+          solar: sensor.goodwe_inverter_today_s_pv_generation
+          import: sensor.goodwe_inverter_meter_total_energy_import
+          export: sensor.goodwe_inverter_meter_total_energy_export
+          used: sensor.home_solar_used_directly_today
+          status: sensor.home_energy_status
+        timezone: Australia/Hobart
+        diagram_max_width: 365
+      power:
+        type: custom:thermowatt-chart-card
+        title: Power · last 24 hours
+        icon: mdi:chart-areaspline
+        lanes:
+        - kind: lines
+          label: Power
+          unit: W
+          height: 150
+          series:
+          - entity: sensor.home_energy_solar_power
+            label: Solar
+            color: solar
+            type: area
+          - entity: sensor.home_energy_household_power
+            label: Household
+            color: house
+            type: line
+          - entity: sensor.home_energy_grid_power
+            label: Grid
+            color: import
+            type: area
+            signed: true
+            factor: 1
+            maxHoldMs: 900000
+        timezone: Australia/Hobart
+        hours: 24
+        note: Grid above zero is import (amber), below zero is export (cyan). A grey band means no
+          reading was recorded.
+      balance:
+        type: custom:thermowatt-device-energy-card
+        tariff:
+          clock: standard
+          utc_offset_hours: 10
+          peak_windows:
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '07:00'
+            end: '10:00'
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '16:00'
+            end: '21:00'
+        rates:
+        - effective_from: null
+          offpeak: 0.1419
+          peak: 0.1907
+        platforms: auto
+        history_months: 6
+        house:
+          solar: sensor.goodwe_inverter_today_s_pv_generation
+          import: sensor.goodwe_inverter_meter_total_energy_import
+          export: sensor.goodwe_inverter_meter_total_energy_export
+          battery_present: false
+        timezone: Australia/Hobart
+        part: energybalance
+        view: energy
+      daily:
+        type: custom:thermowatt-device-energy-card
+        tariff:
+          clock: standard
+          utc_offset_hours: 10
+          peak_windows:
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '07:00'
+            end: '10:00'
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '16:00'
+            end: '21:00'
+        rates:
+        - effective_from: null
+          offpeak: 0.1419
+          peak: 0.1907
+        platforms: auto
+        history_months: 6
+        house:
+          solar: sensor.goodwe_inverter_today_s_pv_generation
+          import: sensor.goodwe_inverter_meter_total_energy_import
+          export: sensor.goodwe_inverter_meter_total_energy_export
+          battery_present: false
+        timezone: Australia/Hobart
+        part: energydaily
+        view: energy
+      cost:
+        type: custom:thermowatt-device-energy-card
+        tariff:
+          clock: standard
+          utc_offset_hours: 10
+          peak_windows:
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '07:00'
+            end: '10:00'
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '16:00'
+            end: '21:00'
+        rates:
+        - effective_from: null
+          offpeak: 0.1419
+          peak: 0.1907
+        platforms: auto
+        history_months: 6
+        house:
+          solar: sensor.goodwe_inverter_today_s_pv_generation
+          import: sensor.goodwe_inverter_meter_total_energy_import
+          export: sensor.goodwe_inverter_meter_total_energy_export
+          battery_present: false
+        timezone: Australia/Hobart
+        part: energycost
+        view: energy
+      loads:
+        type: custom:thermowatt-device-energy-card
+        tariff:
+          clock: standard
+          utc_offset_hours: 10
+          peak_windows:
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '07:00'
+            end: '10:00'
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '16:00'
+            end: '21:00'
+        rates:
+        - effective_from: null
+          offpeak: 0.1419
+          peak: 0.1907
+        platforms: auto
+        history_months: 6
+        house:
+          solar: sensor.goodwe_inverter_today_s_pv_generation
+          import: sensor.goodwe_inverter_meter_total_energy_import
+          export: sensor.goodwe_inverter_meter_total_energy_export
+          battery_present: false
+        timezone: Australia/Hobart
+        part: energyloads
+        view: energy
+      forecast:
+        type: custom:thermowatt-chart-card
+        title: Solar today · actual and forecast
+        icon: mdi:weather-sunny
+        lanes:
+        - kind: lines
+          label: Solar power
+          unit: W
+          height: 130
+          series:
+          - entity: sensor.home_energy_solar_power
+            label: Actual
+            color: solar
+            type: area
+          - entity: sensor.p_pv_forecast
+            label: Forecast (EMHASS)
+            color: '#e0e0e0'
+            type: step
+            dash: 5 4
+            forecast:
+              attribute: forecasts
+              key: p_pv_forecast
+        timezone: Australia/Hobart
+        window: today
+        note: The forecast is a prediction, not a measurement. Past hours show measured solar only.
+    layouts:
+      wide:
+        top:
+        - periods
+        columns:
+        - cards:
+          - flow
+          - power
+          - loads
+          - forecast
+          flex: 1
+        - cards:
+          - balance
+          - daily
+          - cost
+          flex: 1.3
+      mid:
+        top:
+        - periods
+        columns:
+        - - flow
+          - power
+          - loads
+          - forecast
+        - - balance
+          - daily
+          - cost
+      narrow:
+        top:
+        - periods
+        columns:
+        - - flow
+          - balance
+          - power
+          - cost
+          - daily
+          - loads
+          - forecast
 - title: Device energy
   path: device-energy
   type: panel
   cards:
-  - type: custom:thermowatt-device-energy-page
-    tariff:
-      clock: standard
-      utc_offset_hours: 10
-      peak_windows:
-      - days:
-        - 0
-        - 1
-        - 2
-        - 3
-        - 4
-        start: '07:00'
-        end: '10:00'
-      - days:
-        - 0
-        - 1
-        - 2
-        - 3
-        - 4
-        start: '16:00'
-        end: '21:00'
-    rates:
-    - effective_from: null
-      offpeak: 0.1419
-      peak: 0.1907
-    platforms: auto
-    history_months: 6
-    house:
-      solar: sensor.goodwe_inverter_today_s_pv_generation
-      import: sensor.goodwe_inverter_meter_total_energy_import
-      export: sensor.goodwe_inverter_meter_total_energy_export
-      battery_present: false
-    timezone: Australia/Hobart
+  - type: custom:thermowatt-page
+    cards:
+      periods:
+        type: custom:thermowatt-device-energy-card
+        tariff:
+          clock: standard
+          utc_offset_hours: 10
+          peak_windows:
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '07:00'
+            end: '10:00'
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '16:00'
+            end: '21:00'
+        rates:
+        - effective_from: null
+          offpeak: 0.1419
+          peak: 0.1907
+        platforms: auto
+        history_months: 6
+        house:
+          solar: sensor.goodwe_inverter_today_s_pv_generation
+          import: sensor.goodwe_inverter_meter_total_energy_import
+          export: sensor.goodwe_inverter_meter_total_energy_export
+          battery_present: false
+        timezone: Australia/Hobart
+        part: periods
+        view: device
+      kpis:
+        type: custom:thermowatt-device-energy-card
+        tariff:
+          clock: standard
+          utc_offset_hours: 10
+          peak_windows:
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '07:00'
+            end: '10:00'
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '16:00'
+            end: '21:00'
+        rates:
+        - effective_from: null
+          offpeak: 0.1419
+          peak: 0.1907
+        platforms: auto
+        history_months: 6
+        house:
+          solar: sensor.goodwe_inverter_today_s_pv_generation
+          import: sensor.goodwe_inverter_meter_total_energy_import
+          export: sensor.goodwe_inverter_meter_total_energy_export
+          battery_present: false
+        timezone: Australia/Hobart
+        part: devicekpis
+        view: device
+      ranking:
+        type: custom:thermowatt-device-energy-card
+        tariff:
+          clock: standard
+          utc_offset_hours: 10
+          peak_windows:
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '07:00'
+            end: '10:00'
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '16:00'
+            end: '21:00'
+        rates:
+        - effective_from: null
+          offpeak: 0.1419
+          peak: 0.1907
+        platforms: auto
+        history_months: 6
+        house:
+          solar: sensor.goodwe_inverter_today_s_pv_generation
+          import: sensor.goodwe_inverter_meter_total_energy_import
+          export: sensor.goodwe_inverter_meter_total_energy_export
+          battery_present: false
+        timezone: Australia/Hobart
+        part: ranking
+        view: device
+      reconcile:
+        type: custom:thermowatt-device-energy-card
+        tariff:
+          clock: standard
+          utc_offset_hours: 10
+          peak_windows:
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '07:00'
+            end: '10:00'
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '16:00'
+            end: '21:00'
+        rates:
+        - effective_from: null
+          offpeak: 0.1419
+          peak: 0.1907
+        platforms: auto
+        history_months: 6
+        house:
+          solar: sensor.goodwe_inverter_today_s_pv_generation
+          import: sensor.goodwe_inverter_meter_total_energy_import
+          export: sensor.goodwe_inverter_meter_total_energy_export
+          battery_present: false
+        timezone: Australia/Hobart
+        part: reconcile
+        view: device
+      list:
+        type: custom:thermowatt-device-energy-card
+        tariff:
+          clock: standard
+          utc_offset_hours: 10
+          peak_windows:
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '07:00'
+            end: '10:00'
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '16:00'
+            end: '21:00'
+        rates:
+        - effective_from: null
+          offpeak: 0.1419
+          peak: 0.1907
+        platforms: auto
+        history_months: 6
+        house:
+          solar: sensor.goodwe_inverter_today_s_pv_generation
+          import: sensor.goodwe_inverter_meter_total_energy_import
+          export: sensor.goodwe_inverter_meter_total_energy_export
+          battery_present: false
+        timezone: Australia/Hobart
+        part: devicelist
+        view: device
+      week:
+        type: custom:thermowatt-device-energy-card
+        tariff:
+          clock: standard
+          utc_offset_hours: 10
+          peak_windows:
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '07:00'
+            end: '10:00'
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '16:00'
+            end: '21:00'
+        rates:
+        - effective_from: null
+          offpeak: 0.1419
+          peak: 0.1907
+        platforms: auto
+        history_months: 6
+        house:
+          solar: sensor.goodwe_inverter_today_s_pv_generation
+          import: sensor.goodwe_inverter_meter_total_energy_import
+          export: sensor.goodwe_inverter_meter_total_energy_export
+          battery_present: false
+        timezone: Australia/Hobart
+        part: week
+        view: device
+      history:
+        type: custom:thermowatt-device-energy-card
+        tariff:
+          clock: standard
+          utc_offset_hours: 10
+          peak_windows:
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '07:00'
+            end: '10:00'
+          - days:
+            - 0
+            - 1
+            - 2
+            - 3
+            - 4
+            start: '16:00'
+            end: '21:00'
+        rates:
+        - effective_from: null
+          offpeak: 0.1419
+          peak: 0.1907
+        platforms: auto
+        history_months: 6
+        house:
+          solar: sensor.goodwe_inverter_today_s_pv_generation
+          import: sensor.goodwe_inverter_meter_total_energy_import
+          export: sensor.goodwe_inverter_meter_total_energy_export
+          battery_present: false
+        timezone: Australia/Hobart
+        part: history
+        view: device
+    layouts:
+      wide:
+        top:
+        - periods
+        - kpis
+        columns:
+        - cards:
+          - list
+          flex: 1.55
+        - cards:
+          - ranking
+          - reconcile
+          - week
+          - history
+          flex: 1
+      mid:
+        top:
+        - periods
+        - kpis
+        columns:
+        - - list
+        - - ranking
+          - reconcile
+          - week
+          - history
+      narrow:
+        top:
+        - periods
+        - kpis
+        columns:
+        - - ranking
+          - list
+          - reconcile
+          - week
+          - history
+- title: Hot water
+  path: hot-water
+  type: panel
+  cards:
+  - type: custom:thermowatt-page
+    cards:
+      status:
+        type: custom:thermowatt-panel-card
+        template: "{% set bad = ['unknown', 'unavailable', 'none', ''] %}\n{% macro nice(v) -%}{{\
+          \ v | replace('_', ' ') | capitalize }}{%- endmacro %}\n{% macro hhmm(v) -%}{% set d =\
+          \ as_datetime(v, none) %}{{ as_local(d).strftime('%H:%M') if d is not none else '—' }}{%-\
+          \ endmacro %}\n{% set t = states('sensor.thermann_shadow_bottom_temperature') %}\n{% set\
+          \ age = states('sensor.thermann_shadow_status_age') %}\n{% set mode_r = states('sensor.thermann_shadow_thermann_mode')\
+          \ %}\n{% set tgt_r = states('sensor.thermann_shadow_thermann_target') %}\n{% set tgt_d\
+          \ = states('sensor.thermann_shadow_desired_thermostat_temperature') %}\n{% set ctrl = states('sensor.thermann_shadow_hot_water_operating_mode')\
+          \ %}\n{% set tariff = states('sensor.thermann_shadow_current_tariff') %}\n{% set boost\
+          \ = states('sensor.thermann_shadow_solar_boost_status') %}\n{% set nxt = states('sensor.thermann_shadow_next_intended_action')\
+          \ %}\n{% set poll = states('sensor.thermann_shadow_next_cloud_poll') %}\n{% set last =\
+          \ states('sensor.home_last_successful_poll') %}\n{% set ends = states('sensor.thermann_shadow_guest_mode_ends')\
+          \ %}\n{% set el_state = states('sensor.thermann_shadow_hot_water_measured_element_state')\
+          \ %}\n{% set qual = states('sensor.thermann_shadow_hot_water_meter_quality') %}\n{% set\
+          \ surplus = states('sensor.thermann_shadow_measured_surplus_excluding_element') %}\n{%\
+          \ set b_on = states('switch.thermann_shadow_enable_optional_solar_boost') %}\n{% set b_why\
+          \ = state_attr('sensor.thermann_shadow_solar_boost_reason', 'why') %}\n{% set c_why = state_attr('sensor.thermann_shadow_automatic_control_reason',\
+          \ 'why') %}\n{% set cmds = states('sensor.thermann_shadow_commands_in_last_24_hours') %}\n\
+          {% set interval = states('sensor.thermann_shadow_cloud_poll_interval') %}\n{% set fault\
+          \ = states('sensor.thermann_shadow_controller_fault') %}\n{% set has_fault = fault not\
+          \ in ['none', 'None', '', 'unknown', 'unavailable'] %}\n{% set el = states['sensor.hot_water_meter_power']\
+          \ %}\n{% set el_age = (as_timestamp(now()) - as_timestamp(el.last_reported | default(el.last_updated),\
+          \ default=0)) if el else none %}\n{% set el_unit = el.attributes.get('unit_of_measurement',\
+          \ '') | lower if el else '' %}\n{% set el_w = (el.state | float) * (1000 if el_unit ==\
+          \ 'kw' else 1) if el and el_age <= 900 and el_unit in ['w', 'kw'] and is_number(el.state)\
+          \ else none %}\n{% set daily_meter = states['sensor.home_hot_water_meter'] %}\n{% set day_report\
+          \ = daily_meter.last_reported | default(daily_meter.last_updated) if daily_meter else none\
+          \ %}\n{% set el_kwh = daily_meter.state | float if daily_meter and is_number(daily_meter.state)\
+          \ and daily_meter.state | float >= 0 and day_report and as_local(day_report).date() ==\
+          \ now().date() and daily_meter.attributes.get('unit_of_measurement', '') | lower == 'kwh'\
+          \ else none %}\n{% set ctrl_names = {'automatic': 'Automatic', 'guest': '12 h override',\
+          \ 'holiday': 'Holiday', 'disabled': 'Off'} %}\n{% set tariff_names = {'off_peak': 'Off-peak',\
+          \ 'peak': 'Peak', 'shoulder': 'Shoulder'} %}\n{% set qual_names = {'verified': 'Commissioned',\
+          \ 'unverified': 'Not yet commissioned', 'missing': 'No circuit meter qualified'} %}\n{%\
+          \ set groups = [\n  {'title': 'Heating element', 'rows': [\n    {'label': 'Element', 'value':\
+          \ nice(el_state) if el_state not in bad else none, 'tone': 'info' if el_state == 'on' else\
+          \ 'idle'},\n    {'label': 'Circuit meter reading', 'value': (('%d' | format(el_w | round(0)))\
+          \ ~ ' W') if el_w is not none else none},\n    {'label': 'Energy today', 'value': (('%.2f'\
+          \ | format(el_kwh)) ~ ' kWh') if el_kwh is not none else none},\n    {'label': 'Circuit\
+          \ meter', 'value': qual_names.get(qual, nice(qual)) if qual not in bad else none, 'tone':\
+          \ 'ok' if qual == 'verified' else 'warn'}\n  ]},\n  {'title': 'Solar boost', 'rows': [\n\
+          \    {'label': 'Optional boost', 'value': 'Allowed' if b_on == 'on' else ('Switched off'\
+          \ if b_on == 'off' else none)},\n    {'label': 'Why', 'value': b_why if b_why else none},\n\
+          \    {'label': 'Surplus before the heater', 'value': (('%.1f' | format(surplus | float(0)))\
+          \ ~ ' kW') if surplus not in bad else none}\n  ]},\n  {'title': 'Controller', 'rows': [\n\
+          \    {'label': 'Why the heater is in this state', 'value': c_why if c_why else none},\n\
+          \  ]}\n] %}\n{% set target = ('Target ' ~ ('%d' | format(tgt_r | float(0) | round(0)) )\
+          \ ~ ' °C') if tgt_r not in bad else none %}\n{% set desired = (' · desired ' ~ ('%d' |\
+          \ format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not in bad and tgt_r not in bad\
+          \ and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0))) else '' %}\n{% set\
+          \ stats = [\n  {'label': 'Heater', 'value': nice(mode_r) if mode_r not in bad else none,\
+          \ 'detail': (target ~ desired) if target else none},\n  {'label': 'Tariff', 'value': tariff_names.get(tariff,\
+          \ nice(tariff)) if tariff not in bad else none, 'tone': 'warn' if tariff == 'peak' else\
+          \ ('ok' if tariff == 'off_peak' else 'idle')},\n  {'label': 'Solar boost', 'value': nice(boost)\
+          \ if boost not in bad else none},\n  {'label': 'Next', 'value': nice(nxt) if nxt not in\
+          \ bad else none, 'detail': ('Next poll ' ~ hhmm(poll)) if poll not in bad else none}\n\
+          ] %}\n{% if ctrl == 'guest' and ends not in bad %}{% set left = ((as_datetime(ends, none)\
+          \ - now()).total_seconds() // 60) | int(0) if as_datetime(ends, none) is not none else\
+          \ none %}{% set stats = stats + [{'label': '12 h override ends', 'value': hhmm(ends), 'tone':\
+          \ 'warn', 'detail': ((((left // 60) | string) ~ ' h ' ~ ((left % 60) | string) ~ ' min\
+          \ left') if left is not none and left > 0 else none)}] %}{% endif %}\n{{ {\n  'title':\
+          \ 'Hot water',\n  'icon': 'mdi:water-boiler',\n  'badge': {'text': 'Fault: needs acknowledgement',\
+          \ 'tone': 'bad'} if has_fault else {'text': ctrl_names.get(ctrl, nice(ctrl)) if ctrl not\
+          \ in bad else 'Status unknown', 'tone': 'warn' if ctrl == 'guest' else ('idle' if ctrl\
+          \ in bad else 'info')},\n  'hero': {'label': 'Water temperature', 'value': ('%.1f' | format(t\
+          \ | float(0))) if t not in bad else none, 'unit': '°C',\n           'caption': (('Updated\
+          \ ' ~ (age | int(0)) ~ ' min ago') if age not in bad else 'Age unknown') ~ ' · last poll\
+          \ ' ~ (hhmm(last) if last not in bad else '—')},\n  'stats': stats,\n  'groups': groups,\n\
+          \  'columns': 2\n} | tojson }}\n"
+        only_groups:
+        - Heating element
+      controls:
+        type: custom:thermowatt-controls-card
+        controls:
+        - rules:
+          - when:
+            - entity: switch.thermann_shadow_automatic_heater_control
+              state: 'on'
+            label: 'Automatic heater control: ON'
+            icon: mdi:robot
+            tone: info
+            tap:
+              domain: switch
+              service: turn_off
+              entity_id: switch.thermann_shadow_automatic_heater_control
+              confirm: Turn automatic heater control OFF? Thermowatt stops sending commands to the
+                heater (the heater keeps its current mode) until you turn it on again.
+              confirm_label: Yes, do it
+          - when:
+            - entity: switch.thermann_shadow_automatic_heater_control
+              state: 'off'
+            label: 'Automatic heater control: OFF'
+            icon: mdi:robot-off
+            tone: idle
+            tap:
+              domain: switch
+              service: turn_on
+              entity_id: switch.thermann_shadow_automatic_heater_control
+              confirm: Turn automatic heater control ON? Thermowatt will start managing the heater.
+                It refuses to start until commissioning is complete.
+              confirm_label: Yes, do it
+          - when:
+            - or:
+              - entity: switch.thermann_shadow_automatic_heater_control
+                state: unavailable
+              - entity: switch.thermann_shadow_automatic_heater_control
+                state: unknown
+            label: 'Automatic heater control: status unknown'
+            icon: mdi:robot-confused
+            tone: idle
+            tap: null
+        - rules:
+          - when:
+            - entity: switch.thermann_shadow_automatic_heater_control
+              state: 'on'
+            - entity: switch.thermann_shadow_enable_optional_solar_boost
+              state: 'on'
+            label: 'Optional solar boost: enabled (locked: automatic control is on)'
+            icon: mdi:solar-power-variant
+            tone: idle
+            tap: null
+          - when:
+            - entity: switch.thermann_shadow_automatic_heater_control
+              state: 'on'
+            - entity: switch.thermann_shadow_enable_optional_solar_boost
+              state: 'off'
+            label: 'Optional solar boost: disabled (locked: automatic control is on)'
+            icon: mdi:solar-power-variant-outline
+            tone: idle
+            tap: null
+          - when:
+            - entity: switch.thermann_shadow_automatic_heater_control
+              state: 'off'
+            - entity: switch.thermann_shadow_enable_optional_solar_boost
+              state: 'on'
+            label: 'Optional solar boost: enabled'
+            icon: mdi:solar-power-variant
+            tone: warn
+            tap:
+              domain: switch
+              service: turn_off
+              entity_id: switch.thermann_shadow_enable_optional_solar_boost
+              confirm: Disable optional solar boost? This only stops extra solar storage; it does
+                not turn the heater on or off.
+              confirm_label: Yes, do it
+          - when:
+            - entity: switch.thermann_shadow_automatic_heater_control
+              state: 'off'
+            - entity: switch.thermann_shadow_enable_optional_solar_boost
+              state: 'off'
+            label: 'Optional solar boost: disabled'
+            icon: mdi:solar-power-variant-outline
+            tone: idle
+            tap:
+              domain: switch
+              service: turn_on
+              entity_id: switch.thermann_shadow_enable_optional_solar_boost
+              confirm: 'Enable optional solar boost? It does not start boosting by itself: automatic
+                control and every safety check still apply.'
+              confirm_label: Yes, do it
+          - when:
+            - or:
+              - entity: switch.thermann_shadow_automatic_heater_control
+                state: unavailable
+              - entity: switch.thermann_shadow_automatic_heater_control
+                state: unknown
+              - entity: switch.thermann_shadow_enable_optional_solar_boost
+                state: unavailable
+              - entity: switch.thermann_shadow_enable_optional_solar_boost
+                state: unknown
+            label: 'Optional solar boost: status unknown'
+            icon: mdi:solar-power-variant-outline
+            tone: idle
+            tap: null
+        - rules:
+          - when:
+            - entity: sensor.thermann_shadow_hot_water_operating_mode
+              state: guest
+            label: '12-hour 62 °C override: ON'
+            icon: mdi:water-boiler
+            tone: info
+            tap:
+              domain: button
+              service: press
+              entity_id: button.thermann_shadow_cancel_guest_mode
+              confirm: Cancel the 12-hour 62 °C override? Normal automatic control resumes.
+              confirm_label: Confirm
+          - when:
+            - entity: sensor.thermann_shadow_hot_water_operating_mode
+              state_not: guest
+            - entity: sensor.thermann_shadow_hot_water_operating_mode
+              state_not: unavailable
+            - entity: sensor.thermann_shadow_hot_water_operating_mode
+              state_not: unknown
+            - entity: sensor.thermann_shadow_hot_water_operating_mode
+              state_not: holiday
+            - entity: sensor.thermann_shadow_hot_water_operating_mode
+              state_not: disabled
+            label: '12-hour 62 °C override: OFF'
+            icon: mdi:water-boiler-off
+            tone: idle
+            tap:
+              domain: button
+              service: press
+              entity_id: button.thermann_shadow_start_guest_mode_12_h
+              confirm: Start the 12-hour 62 °C override? It may heat during peak hours; controller
+                safeguards still apply.
+              confirm_label: Confirm
+          - when:
+            - or:
+              - entity: sensor.thermann_shadow_hot_water_operating_mode
+                state: unavailable
+              - entity: sensor.thermann_shadow_hot_water_operating_mode
+                state: unknown
+            label: '12-hour 62 °C override: status unknown'
+            icon: mdi:water-boiler-alert
+            tone: idle
+            tap: null
+          - when:
+            - or:
+              - entity: sensor.thermann_shadow_hot_water_operating_mode
+                state: holiday
+              - entity: sensor.thermann_shadow_hot_water_operating_mode
+                state: disabled
+            label: '12-hour 62 °C override: not available now'
+            icon: mdi:water-boiler-off
+            tone: idle
+            tap: null
+        columns: 1
+        title: Everyday controls
+        icon: mdi:tune-variant
+      plan:
+        type: custom:thermowatt-panel-card
+        template: "{% set bad = ['unknown', 'unavailable', 'none', ''] %}\n{% macro nice(v) -%}{{\
+          \ v | replace('_', ' ') | capitalize }}{%- endmacro %}\n{% macro hhmm(v) -%}{% set d =\
+          \ as_datetime(v, none) %}{{ as_local(d).strftime('%H:%M') if d is not none else '—' }}{%-\
+          \ endmacro %}\n{% set plan = states('sensor.thermann_shadow_current_heating_plan') %}\n\
+          {% set nxt = states('sensor.thermann_shadow_next_intended_action') %}\n{% set start = states('sensor.thermann_shadow_next_heating_start')\
+          \ %}\n{% set boost = states('sensor.thermann_shadow_solar_boost_status') %}\n{% set why\
+          \ = state_attr('sensor.thermann_shadow_decision_code', 'why') %}\n{% set last = states('sensor.thermann_shadow_last_command_result')\
+          \ %}\n{% set reqs = states('sensor.thermann_shadow_cloud_requests_in_last_24_hours') %}\n\
+          {{ {\n  'title': 'Heating plan',\n  'icon': 'mdi:text-box-search-outline',\n  'rows': [\n\
+          \    {'label': 'Plan', 'value': plan if plan not in bad else none},\n    {'label': 'Next\
+          \ action', 'value': nice(nxt) if nxt not in bad else none},\n    {'label': 'Next heating\
+          \ start', 'value': hhmm(start) if start not in bad else 'none planned'},\n    {'label':\
+          \ 'Solar boost', 'value': nice(boost) if boost not in bad else none},\n    {'label': 'Why\
+          \ this decision', 'value': why if why else none}\n  ]\n} | tojson }}\n"
+      boost:
+        type: custom:thermowatt-panel-card
+        template: "{% set bad = ['unknown', 'unavailable', 'none', ''] %}\n{% macro nice(v) -%}{{\
+          \ v | replace('_', ' ') | capitalize }}{%- endmacro %}\n{% macro hhmm(v) -%}{% set d =\
+          \ as_datetime(v, none) %}{{ as_local(d).strftime('%H:%M') if d is not none else '—' }}{%-\
+          \ endmacro %}\n{% set t = states('sensor.thermann_shadow_bottom_temperature') %}\n{% set\
+          \ age = states('sensor.thermann_shadow_status_age') %}\n{% set mode_r = states('sensor.thermann_shadow_thermann_mode')\
+          \ %}\n{% set tgt_r = states('sensor.thermann_shadow_thermann_target') %}\n{% set tgt_d\
+          \ = states('sensor.thermann_shadow_desired_thermostat_temperature') %}\n{% set ctrl = states('sensor.thermann_shadow_hot_water_operating_mode')\
+          \ %}\n{% set tariff = states('sensor.thermann_shadow_current_tariff') %}\n{% set boost\
+          \ = states('sensor.thermann_shadow_solar_boost_status') %}\n{% set nxt = states('sensor.thermann_shadow_next_intended_action')\
+          \ %}\n{% set poll = states('sensor.thermann_shadow_next_cloud_poll') %}\n{% set last =\
+          \ states('sensor.home_last_successful_poll') %}\n{% set ends = states('sensor.thermann_shadow_guest_mode_ends')\
+          \ %}\n{% set el_state = states('sensor.thermann_shadow_hot_water_measured_element_state')\
+          \ %}\n{% set qual = states('sensor.thermann_shadow_hot_water_meter_quality') %}\n{% set\
+          \ surplus = states('sensor.thermann_shadow_measured_surplus_excluding_element') %}\n{%\
+          \ set b_on = states('switch.thermann_shadow_enable_optional_solar_boost') %}\n{% set b_why\
+          \ = state_attr('sensor.thermann_shadow_solar_boost_reason', 'why') %}\n{% set c_why = state_attr('sensor.thermann_shadow_automatic_control_reason',\
+          \ 'why') %}\n{% set cmds = states('sensor.thermann_shadow_commands_in_last_24_hours') %}\n\
+          {% set interval = states('sensor.thermann_shadow_cloud_poll_interval') %}\n{% set fault\
+          \ = states('sensor.thermann_shadow_controller_fault') %}\n{% set has_fault = fault not\
+          \ in ['none', 'None', '', 'unknown', 'unavailable'] %}\n{% set el = states['sensor.hot_water_meter_power']\
+          \ %}\n{% set el_age = (as_timestamp(now()) - as_timestamp(el.last_reported | default(el.last_updated),\
+          \ default=0)) if el else none %}\n{% set el_unit = el.attributes.get('unit_of_measurement',\
+          \ '') | lower if el else '' %}\n{% set el_w = (el.state | float) * (1000 if el_unit ==\
+          \ 'kw' else 1) if el and el_age <= 900 and el_unit in ['w', 'kw'] and is_number(el.state)\
+          \ else none %}\n{% set daily_meter = states['sensor.home_hot_water_meter'] %}\n{% set day_report\
+          \ = daily_meter.last_reported | default(daily_meter.last_updated) if daily_meter else none\
+          \ %}\n{% set el_kwh = daily_meter.state | float if daily_meter and is_number(daily_meter.state)\
+          \ and daily_meter.state | float >= 0 and day_report and as_local(day_report).date() ==\
+          \ now().date() and daily_meter.attributes.get('unit_of_measurement', '') | lower == 'kwh'\
+          \ else none %}\n{% set ctrl_names = {'automatic': 'Automatic', 'guest': '12 h override',\
+          \ 'holiday': 'Holiday', 'disabled': 'Off'} %}\n{% set tariff_names = {'off_peak': 'Off-peak',\
+          \ 'peak': 'Peak', 'shoulder': 'Shoulder'} %}\n{% set qual_names = {'verified': 'Commissioned',\
+          \ 'unverified': 'Not yet commissioned', 'missing': 'No circuit meter qualified'} %}\n{%\
+          \ set groups = [\n  {'title': 'Heating element', 'rows': [\n    {'label': 'Element', 'value':\
+          \ nice(el_state) if el_state not in bad else none, 'tone': 'info' if el_state == 'on' else\
+          \ 'idle'},\n    {'label': 'Circuit meter reading', 'value': (('%d' | format(el_w | round(0)))\
+          \ ~ ' W') if el_w is not none else none},\n    {'label': 'Energy today', 'value': (('%.2f'\
+          \ | format(el_kwh)) ~ ' kWh') if el_kwh is not none else none},\n    {'label': 'Circuit\
+          \ meter', 'value': qual_names.get(qual, nice(qual)) if qual not in bad else none, 'tone':\
+          \ 'ok' if qual == 'verified' else 'warn'}\n  ]},\n  {'title': 'Solar boost', 'rows': [\n\
+          \    {'label': 'Optional boost', 'value': 'Allowed' if b_on == 'on' else ('Switched off'\
+          \ if b_on == 'off' else none)},\n    {'label': 'Why', 'value': b_why if b_why else none},\n\
+          \    {'label': 'Surplus before the heater', 'value': (('%.1f' | format(surplus | float(0)))\
+          \ ~ ' kW') if surplus not in bad else none}\n  ]},\n  {'title': 'Controller', 'rows': [\n\
+          \    {'label': 'Why the heater is in this state', 'value': c_why if c_why else none},\n\
+          \  ]}\n] %}\n{% set target = ('Target ' ~ ('%d' | format(tgt_r | float(0) | round(0)) )\
+          \ ~ ' °C') if tgt_r not in bad else none %}\n{% set desired = (' · desired ' ~ ('%d' |\
+          \ format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not in bad and tgt_r not in bad\
+          \ and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0))) else '' %}\n{% set\
+          \ stats = [\n  {'label': 'Heater', 'value': nice(mode_r) if mode_r not in bad else none,\
+          \ 'detail': (target ~ desired) if target else none},\n  {'label': 'Tariff', 'value': tariff_names.get(tariff,\
+          \ nice(tariff)) if tariff not in bad else none, 'tone': 'warn' if tariff == 'peak' else\
+          \ ('ok' if tariff == 'off_peak' else 'idle')},\n  {'label': 'Solar boost', 'value': nice(boost)\
+          \ if boost not in bad else none},\n  {'label': 'Next', 'value': nice(nxt) if nxt not in\
+          \ bad else none, 'detail': ('Next poll ' ~ hhmm(poll)) if poll not in bad else none}\n\
+          ] %}\n{% if ctrl == 'guest' and ends not in bad %}{% set left = ((as_datetime(ends, none)\
+          \ - now()).total_seconds() // 60) | int(0) if as_datetime(ends, none) is not none else\
+          \ none %}{% set stats = stats + [{'label': '12 h override ends', 'value': hhmm(ends), 'tone':\
+          \ 'warn', 'detail': ((((left // 60) | string) ~ ' h ' ~ ((left % 60) | string) ~ ' min\
+          \ left') if left is not none and left > 0 else none)}] %}{% endif %}\n{{ {\n  'title':\
+          \ 'Hot water',\n  'icon': 'mdi:water-boiler',\n  'badge': {'text': 'Fault: needs acknowledgement',\
+          \ 'tone': 'bad'} if has_fault else {'text': ctrl_names.get(ctrl, nice(ctrl)) if ctrl not\
+          \ in bad else 'Status unknown', 'tone': 'warn' if ctrl == 'guest' else ('idle' if ctrl\
+          \ in bad else 'info')},\n  'hero': {'label': 'Water temperature', 'value': ('%.1f' | format(t\
+          \ | float(0))) if t not in bad else none, 'unit': '°C',\n           'caption': (('Updated\
+          \ ' ~ (age | int(0)) ~ ' min ago') if age not in bad else 'Age unknown') ~ ' · last poll\
+          \ ' ~ (hhmm(last) if last not in bad else '—')},\n  'stats': stats,\n  'groups': groups,\n\
+          \  'columns': 2\n} | tojson }}\n"
+        only_groups:
+        - Solar boost
+        - Controller
+        skip:
+        - heroes
+        - stats
+        title: Solar boost and controller
+        icon: mdi:solar-power-variant
+      chart:
+        type: custom:thermowatt-chart-card
+        title: Temperature and element power · 48 hours
+        icon: mdi:chart-line
+        lanes:
+        - kind: lines
+          label: Bottom temperature
+          unit: °C
+          height: 120
+          zero: false
+          series:
+          - entity: sensor.thermann_shadow_bottom_temperature
+            label: Bottom temperature
+            color: '#ff8a65'
+            type: line
+            maxHoldMs: 10800000
+        - kind: lines
+          label: Element power
+          unit: W
+          height: 90
+          min: 0
+          series:
+          - entity: sensor.hot_water_meter_power
+            label: Element
+            color: '#ffb300'
+            type: step
+        timezone: Australia/Hobart
+        hours: 48
+        note: Gaps are periods with no reading, not zero.
+      diag:
+        type: custom:thermowatt-panel-card
+        template: "{% set bad = ['unknown', 'unavailable', 'none', ''] %}\n{% macro nice(v) -%}{{\
+          \ v | replace('_', ' ') | capitalize }}{%- endmacro %}\n{% macro hhmm(v) -%}{% set d =\
+          \ as_datetime(v, none) %}{{ as_local(d).strftime('%H:%M') if d is not none else '—' }}{%-\
+          \ endmacro %}\n{% macro dur(v) -%}{% set n = v | int(0) %}{% if n >= 120 and n % 60 ==\
+          \ 0 %}{{ n // 60 }} min{% elif n >= 60 %}{{ n // 60 }} min {{ n % 60 }} s{% else %}{{ n\
+          \ }} s{% endif %}{%- endmacro %}\n{% set age = states('sensor.thermann_shadow_status_age')\
+          \ %}\n{% set last = states('sensor.home_last_successful_poll') %}\n{% set poll = states('sensor.thermann_shadow_next_cloud_poll')\
+          \ %}\n{% set interval = states('sensor.thermann_shadow_cloud_poll_interval') %}\n{% set\
+          \ reqs = states('sensor.thermann_shadow_cloud_requests_in_last_24_hours') %}\n{% set cmds\
+          \ = states('sensor.thermann_shadow_commands_in_last_24_hours') %}\n{% set result = states('sensor.thermann_shadow_last_command_result')\
+          \ %}\n{% set cloud = states('sensor.thermann_shadow_cloud_health') %}\n{% set fault = states('sensor.thermann_shadow_controller_fault')\
+          \ %}\n{% set ack_fault = state_attr('sensor.thermann_shadow_controller_fault', 'last_acknowledged_fault')\
+          \ %}\n{% set ack_at = state_attr('sensor.thermann_shadow_controller_fault', 'last_acknowledged_at')\
+          \ %}\n{% set has_fault = fault not in ['none', 'None', '', 'unknown', 'unavailable'] %}\n\
+          {% set cloud_names = {'ok': 'Connected', 'disabled': 'Disabled', 'auth_locked': 'Sign-in\
+          \ locked', 'quota_limited': 'Request limit reached', 'backoff': 'Backing off after an error',\
+          \ 'unavailable': 'Unavailable'} %}\n{% set age_min = (age | int(0)) if is_number(age) else\
+          \ none %}\n{% set old = ack_fault and ack_fault not in ['none', 'None', '', 'unknown',\
+          \ 'unavailable'] and not has_fault %}\n{{ {\n  'title': 'Polling and cloud',\n  'icon':\
+          \ 'mdi:cloud-sync-outline',\n  'rows': [\n    {'label': 'Heater status age', 'value': (age_min\
+          \ ~ ' min') if age_min is not none else none, 'tone': ('warn' if age_min > 45 else 'ok')\
+          \ if age_min is not none else 'idle'},\n    {'label': 'Last successful poll', 'value':\
+          \ hhmm(last) if last not in bad else none},\n    {'label': 'Next poll', 'value': hhmm(poll)\
+          \ if poll not in bad else none},\n    {'label': 'Poll interval', 'value': dur(interval)\
+          \ if interval not in bad else none},\n    {'label': 'Cloud requests in 24 h', 'value':\
+          \ reqs if reqs not in bad else none},\n    {'label': 'Commands in 24 h', 'value': cmds\
+          \ if cmds not in bad else none},\n    {'label': 'Last command', 'value': nice(result) if\
+          \ result not in bad else none},\n    {'label': 'Cloud connection', 'value': cloud_names.get(cloud,\
+          \ nice(cloud)) if cloud not in bad else none, 'tone': 'ok' if cloud == 'ok' else ('idle'\
+          \ if cloud in bad else 'warn')},\n    {'label': 'Heating control problem', 'value': 'None'\
+          \ if fault in ['none', 'None', ''] else ('Unknown' if fault in ['unknown', 'unavailable']\
+          \ else nice(fault)), 'tone': 'ok' if fault in ['none', 'None', ''] else ('idle' if fault\
+          \ in ['unknown', 'unavailable'] else 'bad')}\n  ],\n  'groups': [{'title': 'Previous acknowledged\
+          \ fault', 'collapsed': true, 'rows': [{'label': nice(ack_fault), 'value': as_local(as_datetime(ack_at,\
+          \ none)).strftime('%d %b %H:%M') if as_datetime(ack_at, none) is not none else none, 'tone':\
+          \ 'idle'}]}] if old else []\n} | tojson }}\n"
+      advanced:
+        type: custom:thermowatt-controls-card
+        controls:
+        - rules:
+          - when:
+            - entity: sensor.thermann_shadow_automatic_control_state
+              state: owner_override
+            label: 'Automatic heating: on hold'
+            icon: mdi:pause-circle
+            tone: warn
+            tap:
+              domain: button
+              service: press
+              entity_id: button.thermann_shadow_resume_automatic_control
+              confirm: Resume automatic heating? The controller re-inspects the heater first.
+              confirm_label: Confirm
+          - when:
+            - or:
+              - entity: sensor.thermann_shadow_automatic_control_state
+                state: observing
+              - entity: sensor.thermann_shadow_automatic_control_state
+                state: parked
+              - entity: sensor.thermann_shadow_automatic_control_state
+                state: baseline_45
+              - entity: sensor.thermann_shadow_automatic_control_state
+                state: normal_storage_62
+              - entity: sensor.thermann_shadow_automatic_control_state
+                state: storage_70
+              - entity: sensor.thermann_shadow_automatic_control_state
+                state: change_requested
+              - entity: sensor.thermann_shadow_automatic_control_state
+                state: confirming
+            label: 'Automatic heating: active'
+            icon: mdi:play-circle
+            tone: info
+            tap:
+              domain: button
+              service: press
+              entity_id: button.thermann_shadow_hold_heater_owner_override
+              confirm: Hold automatic heating? Nothing is sent to the heater until you resume.
+              confirm_label: Confirm
+          - when:
+            - entity: sensor.thermann_shadow_automatic_control_state
+              state_not: observing
+            - entity: sensor.thermann_shadow_automatic_control_state
+              state_not: parked
+            - entity: sensor.thermann_shadow_automatic_control_state
+              state_not: baseline_45
+            - entity: sensor.thermann_shadow_automatic_control_state
+              state_not: normal_storage_62
+            - entity: sensor.thermann_shadow_automatic_control_state
+              state_not: storage_70
+            - entity: sensor.thermann_shadow_automatic_control_state
+              state_not: change_requested
+            - entity: sensor.thermann_shadow_automatic_control_state
+              state_not: confirming
+            - entity: sensor.thermann_shadow_automatic_control_state
+              state_not: owner_override
+            label: 'Automatic heating: not available'
+            icon: mdi:cancel
+            tone: idle
+            tap: null
+        - rules:
+          - when:
+            - entity: sensor.thermann_shadow_controller_fault
+              state_not: none
+            - entity: sensor.thermann_shadow_controller_fault
+              state_not: unknown
+            - entity: sensor.thermann_shadow_controller_fault
+              state_not: unavailable
+            label: Acknowledge controller fault
+            icon: mdi:alert-circle-check-outline
+            tone: bad
+            tap:
+              domain: button
+              service: press
+              entity_id: button.thermann_shadow_acknowledge_controller_fault
+              confirm: Acknowledge controller fault? Check the official Thermann app first. The controller
+                will wait for a fresh heater status read before acting and never retries an uncertain
+                command.
+              confirm_label: Confirm
+          optional: true
+        columns: 1
+        title: Advanced
+        icon: mdi:cog-outline
+        note: Hold pauses automatic heating until you resume it. It is separate from turning automatic
+          control off.
+      settings:
+        type: custom:thermowatt-panel-card
+        model:
+          title: Settings
+          icon: mdi:cog-outline
+          lines: []
+        actions:
+        - label: Thermowatt settings and diagnostic report
+          detail: Hot-water heating, tariff and cloud settings
+          icon: mdi:water-boiler
+          path: /config/integrations/integration/thermann_shadow
+      daily_energy:
+        type: custom:thermowatt-daily-meter-card
+        entity: sensor.hot_water_meter_energy
+        timezone: Australia/Hobart
+    layouts:
+      wide:
+        columns:
+        - - status
+          - controls
+          - advanced
+        - - plan
+          - boost
+          - settings
+        - - chart
+          - daily_energy
+          - diag
+      mid:
+        columns:
+        - - status
+          - controls
+          - boost
+          - advanced
+        - - plan
+          - chart
+          - daily_energy
+          - diag
+          - settings
+      narrow:
+        columns:
+        - - status
+          - controls
+          - plan
+          - boost
+          - chart
+          - daily_energy
+          - diag
+          - advanced
+          - settings
+- title: Bathrooms
+  path: bathrooms
+  type: panel
+  cards:
+  - type: custom:thermowatt-page
+    cards:
+      b0:
+        type: custom:thermowatt-bathroom-card
+        name: Main Bathroom
+        humidity: sensor.tapo_smart_controller_main_bathroom_humidity
+        temperature: sensor.tapo_smart_controller_main_bathroom_temperature
+        shower: binary_sensor.tapo_smart_controller_main_bathroom_shower_detected
+        fan_running: binary_sensor.tapo_smart_controller_main_bathroom_fan_running
+        towel_heating: binary_sensor.tapo_smart_controller_main_bathroom_towel_rail_heating
+        towel_remaining: sensor.tapo_smart_controller_main_bathroom_towel_rail_remaining_time
+        fan_switch: switch.tapo_smart_controller_main_bathroom_fan_manual_override
+        towel_switch: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
+        background: sensor.tapo_smart_controller_main_bathroom_background_humidity
+        fan_duration: number.tapo_smart_controller_main_bathroom_manual_fan_duration
+        towel_duration: number.tapo_smart_controller_main_bathroom_towel_drying_duration
+        timezone: Australia/Hobart
+        history:
+          hours: 24
+          lanes:
+          - kind: lines
+            label: Humidity
+            unit: '%'
+            height: 84
+            zero: false
+            series:
+            - entity: sensor.main_temp_humidity
+              label: Humidity
+              color: '#4f8ff7'
+              type: line
+          - kind: lines
+            label: Temperature
+            unit: °C
+            height: 64
+            zero: false
+            series:
+            - entity: sensor.main_temp_temperature
+              label: Temperature
+              color: '#ff8a65'
+              type: line
+          - kind: timeline
+            label: Relay state
+            series:
+            - entity: switch.main_fan
+              label: Fan
+              color: '#26c6da'
+              'on': 'on'
+              onLabel: running
+              offLabel: 'off'
+            - entity: switch.main_towel_rail
+              label: Towel
+              color: '#ffa726'
+              'on': 'on'
+              onLabel: heating
+              offLabel: 'off'
+      b1:
+        type: custom:thermowatt-bathroom-card
+        name: Ensuite
+        humidity: sensor.tapo_smart_controller_ensuite_humidity
+        temperature: sensor.tapo_smart_controller_ensuite_temperature
+        shower: binary_sensor.tapo_smart_controller_ensuite_shower_detected
+        fan_running: binary_sensor.tapo_smart_controller_ensuite_fan_running
+        towel_heating: binary_sensor.tapo_smart_controller_ensuite_towel_rail_heating
+        towel_remaining: sensor.tapo_smart_controller_ensuite_towel_rail_remaining_time
+        fan_switch: switch.tapo_smart_controller_ensuite_fan_manual_override
+        towel_switch: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
+        background: sensor.tapo_smart_controller_ensuite_background_humidity
+        fan_duration: number.tapo_smart_controller_ensuite_manual_fan_duration
+        towel_duration: number.tapo_smart_controller_ensuite_towel_drying_duration
+        timezone: Australia/Hobart
+        history:
+          hours: 24
+          lanes:
+          - kind: lines
+            label: Humidity
+            unit: '%'
+            height: 84
+            zero: false
+            series:
+            - entity: sensor.ensuite_temp_humidity
+              label: Humidity
+              color: '#4f8ff7'
+              type: line
+          - kind: lines
+            label: Temperature
+            unit: °C
+            height: 64
+            zero: false
+            series:
+            - entity: sensor.ensuite_temp_temperature
+              label: Temperature
+              color: '#ff8a65'
+              type: line
+          - kind: timeline
+            label: Relay state
+            series:
+            - entity: switch.ensuite_fan
+              label: Fan
+              color: '#26c6da'
+              'on': 'on'
+              onLabel: running
+              offLabel: 'off'
+            - entity: switch.ensuite_towel_rail
+              label: Towel
+              color: '#ffa726'
+              'on': 'on'
+              onLabel: heating
+              offLabel: 'off'
+      tapo:
+        type: custom:thermowatt-panel-card
+        model:
+          title: Bathroom tuning
+          icon: mdi:cog-outline
+          lines: []
+        actions:
+        - label: Tapo Controller settings
+          detail: Towel-rail schedules, humidity tuning, relays and diagnostics
+          icon: mdi:shower-head
+          path: /config/integrations/integration/tapo_smart_controller
+    layouts:
+      wide:
+        columns:
+        - - b0
+        - - b1
+        bottom:
+        - tapo
+      mid:
+        columns:
+        - - b0
+        - - b1
+        bottom:
+        - tapo
+      narrow:
+        columns:
+        - - b0
+          - b1
+          - tapo
+- title: Lights & Doors
+  path: lights-doors
+  type: panel
+  cards:
+  - type: custom:thermowatt-page
+    cards:
+      lights:
+        type: custom:thermowatt-lights-card
+        discover: true
+        exclude_label: hide_from_dashboard
+        names:
+          light.dining_room_light: Dining room
+          light.living_room_light: Living room
+        diagnostics: true
+        title: Lights
+        all_off: true
+      doors:
+        type: custom:thermowatt-doors-card
+        garage_position: sensor.tapo_smart_controller_garage_door_position
+        front_open: binary_sensor.tapo_smart_controller_front_door_open
+        timezone: Australia/Hobart
+        garage_contact: binary_sensor.garage_door
+        front_contact: binary_sensor.front_door_door
+      schedule:
+        type: custom:thermowatt-controls-card
+        controls:
+        - rules:
+          - when:
+            - or:
+              - entity: automation.evening_lights_on
+                state: 'on'
+              - entity: automation.evening_lights_on
+                state: 'off'
+            label: Evening lights on (2 h before sunset)
+            icon: mdi:weather-sunset-down
+            tone: warn
+            tap:
+              domain: automation
+              service: toggle
+              entity_id: automation.evening_lights_on
+              confirm: Switch the "Evening lights on (2 h before sunset)" schedule on or off?
+              confirm_label: Yes, do it
+            state_entity: automation.evening_lights_on
+          optional: true
+        - rules:
+          - when:
+            - or:
+              - entity: automation.evening_lights_off
+                state: 'on'
+              - entity: automation.evening_lights_off
+                state: 'off'
+            label: Evening lights off (01:00)
+            icon: mdi:weather-night
+            tone: warn
+            tap:
+              domain: automation
+              service: toggle
+              entity_id: automation.evening_lights_off
+              confirm: Switch the "Evening lights off (01:00)" schedule on or off?
+              confirm_label: Yes, do it
+            state_entity: automation.evening_lights_off
+          optional: true
+        columns: 1
+        title: Lighting schedules
+        icon: mdi:calendar-clock
+    layouts:
+      wide:
+        columns:
+        - - lights
+          - schedule
+        - - doors
+      mid:
+        columns:
+        - - lights
+          - schedule
+        - - doors
+      narrow:
+        columns:
+        - - lights
+          - doors
+          - schedule
+- title: System
+  path: system
+  type: panel
+  cards:
+  - type: custom:thermowatt-page
+    cards:
+      system:
+        type: custom:thermowatt-panel-card
+        template: "{% set bad = ['unknown', 'unavailable', 'none', ''] %}\n{% macro nice(v) -%}{{\
+          \ v | replace('_', ' ') | capitalize }}{%- endmacro %}\n{% macro hhmm(v) -%}{% set d =\
+          \ as_datetime(v, none) %}{{ as_local(d).strftime('%H:%M') if d is not none else '—' }}{%-\
+          \ endmacro %}\n{% macro dayhm(v) -%}{% set d = as_datetime(v, none) %}{{ as_local(d).strftime('%d\
+          \ %b %H:%M') if d is not none else '' }}{%- endmacro %}\n{% set cloud = {'ok': 'Connected',\
+          \ 'disabled': 'Disabled', 'auth_locked': 'Sign-in locked: check the Thermann app', 'quota_limited':\
+          \ 'Request limit reached', 'backoff': 'Backing off after an error', 'unavailable': 'Unavailable'}\
+          \ %}\n{% set sup = {'observing': 'Observing: checking the heater before acting', 'parked':\
+          \ 'Heater confirmed off', 'baseline_45': 'Holding the 45 °C baseline', 'normal_storage_62':\
+          \ 'Holding 62 °C storage', 'storage_70': 'Holding the 70 °C boost', 'change_requested':\
+          \ 'A change is needed but is waiting for conditions', 'confirming': 'Command sent: waiting\
+          \ for confirmation', 'owner_override': 'On hold: you pressed Hold', 'disabled': 'Automatic\
+          \ control is off', 'fault_locked': 'Fault: needs acknowledgement'} %}\n{% set tariff =\
+          \ {'off_peak': 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder', 'unknown': 'Unknown'}\
+          \ %}\n{% set fault = states('sensor.thermann_shadow_controller_fault') %}\n{% set ack_fault\
+          \ = state_attr('sensor.thermann_shadow_controller_fault', 'last_acknowledged_fault') %}\n\
+          {% set ack_at = state_attr('sensor.thermann_shadow_controller_fault', 'last_acknowledged_at')\
+          \ %}\n{% set has_fault = fault not in ['none', 'None', '', 'unknown', 'unavailable'] %}\n\
+          {% set c = states('sensor.thermann_shadow_cloud_health') %}\n{% set s = states('sensor.thermann_shadow_automatic_control_state')\
+          \ %}\n{% set t = states('sensor.tapo_smart_controller_electricity_tariff_status') %}\n\
+          {% set w = states('sensor.tapo_smart_controller_active_health_warnings') %}\n{% set good_sup\
+          \ = ['observing', 'parked', 'baseline_45', 'normal_storage_62', 'storage_70'] %}\n{% set\
+          \ wait_sup = ['change_requested', 'confirming', 'owner_override', 'disabled'] %}\n{% set\
+          \ tw_rows = [\n  {'label': 'Cloud connection', 'value': cloud.get(c, nice(c)) if c not\
+          \ in bad else 'Unknown',\n   'tone': 'ok' if c == 'ok' else ('warn' if c in ['disabled',\
+          \ 'quota_limited', 'backoff'] else ('bad' if c in ['auth_locked', 'unavailable'] else 'idle'))},\n\
+          \  {'label': 'Heating control problem', 'value': 'No problems detected' if fault in ['none',\
+          \ 'None', ''] else ('Unknown' if fault in ['unknown', 'unavailable'] else nice(fault)),\n\
+          \   'tone': 'ok' if fault in ['none', 'None', ''] else ('idle' if fault in ['unknown',\
+          \ 'unavailable'] else 'bad')},\n  {'label': 'Supervision',\n   'value': 'Automatic control\
+          \ is off (fault needs acknowledgement)' if (s == 'disabled' and has_fault) else (sup.get(s,\
+          \ nice(s)) if s not in bad else 'Unknown'),\n   'tone': 'bad' if (s == 'fault_locked' or\
+          \ (s == 'disabled' and has_fault)) else ('ok' if s in good_sup else ('warn' if s in wait_sup\
+          \ else 'idle'))}\n] %}\n{% set tw_groups = [{'title': 'Thermowatt', 'rows': tw_rows}] %}\n\
+          {% if not has_fault and ack_fault and ack_fault not in ['none', 'None', '', 'unknown',\
+          \ 'unavailable'] %}\n  {% set ack_time = dayhm(ack_at) %}\n  {% set tw_groups = tw_groups\
+          \ + [{'title': 'Previous acknowledged fault', 'collapsed': true, 'rows': [{'label': nice(ack_fault),\
+          \ 'value': ack_time or none, 'tone': 'idle'}]}] %}\n{% endif %}\n{% set attention = []\
+          \ %}\n{% set health_groups = [] %}\n{% if has_fault %}{% set attention = attention + [{'text':\
+          \ 'Heating control problem', 'tone': 'bad'}] %}{% endif %}\n{% if fault in ['unknown',\
+          \ 'unavailable'] %}{% set attention = attention + [{'text': 'Heating controller status\
+          \ unknown', 'tone': 'warn'}] %}{% endif %}\n{% if s == 'fault_locked' and not has_fault\
+          \ %}{% set attention = attention + [{'text': 'Heating supervision fault locked', 'tone':\
+          \ 'bad'}] %}{% endif %}\n{% if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
+          \ 'on') %}{% set attention = attention + [{'text': 'Tapo controller problem', 'tone': 'bad'}]\
+          \ %}{% endif %}\n{% if states('binary_sensor.tapo_smart_controller_controller_health_problem')\
+          \ in bad %}{% set attention = attention + [{'text': 'Tapo controller status unknown', 'tone':\
+          \ 'warn'}] %}{% endif %}\n{% if c in ['auth_locked', 'unavailable'] %}{% set attention\
+          \ = attention + [{'text': 'Hot water cloud connection', 'tone': 'bad'}] %}{% endif %}\n\
+          {% if c in ['unknown', 'none', ''] %}{% set attention = attention + [{'text': 'Hot water\
+          \ cloud status unknown', 'tone': 'warn'}] %}{% endif %}\n{% if s in bad %}{% set attention\
+          \ = attention + [{'text': 'Heating supervision status unknown', 'tone': 'warn'}] %}{% endif\
+          \ %}\n{% set src = states('sensor.home_energy_source') %}\n{% set src_reason = state_attr('sensor.home_energy_source',\
+          \ 'reason') %}\n{% set inv_ok = state_attr('sensor.home_energy_source', 'inverter_valid')\
+          \ %}\n{% set hk_ok = state_attr('sensor.home_energy_source', 'hk1000_valid') %}\n{% set\
+          \ hold_s = state_attr('sensor.home_energy_source', 'recovery_hold_remaining_s') | float(0)\
+          \ %}\n{% set night = is_state('sun.sun', 'below_horizon') %}\n{% set age = states('sensor.home_energy_data_age')\
+          \ | float(none) %}\n{% set health_groups = health_groups + [{'title': 'Energy measurement',\
+          \ 'rows': [\n  {'label': 'Whole-house measurement',\n   'value': 'GoodWe inverter (preferred\
+          \ source)' if src == 'inverter' else ('HK1000 in use: a healthy fallback, measurements\
+          \ are valid' if src == 'hk1000' else ('No valid measurement: both sources are unavailable'\
+          \ if src == 'no_data' else 'Unknown')),\n   'tone': 'ok' if src == 'inverter' else ('info'\
+          \ if src == 'hk1000' else ('bad' if src == 'no_data' else 'idle'))},\n  {'label': 'GoodWe\
+          \ inverter',\n   'value': ('Recovering: holding fallback (' ~ ((hold_s / 60) | round(0,\
+          \ 'ceil') | int) ~ ' min left)' if hold_s > 0 else 'Recovering: waiting for three good\
+          \ reports') if src_reason == 'primary_recovering' else ('Reporting' if inv_ok == true else\
+          \ ('Standby overnight (expected)' if night else 'Not reporting valid data')),\n   'tone':\
+          \ 'info' if src_reason == 'primary_recovering' else ('ok' if inv_ok == true else ('idle'\
+          \ if night else 'warn'))},\n  {'label': 'HK1000 meter',\n   'value': 'Reporting' if hk_ok\
+          \ == true else 'Not reporting valid data',\n   'tone': 'ok' if hk_ok == true else 'warn'},\n\
+          \  {'label': 'Measurement age',\n   'value': ((age | round(0) | int) ~ ' s') if age is\
+          \ not none else 'Unknown',\n   'tone': 'ok' if (age is not none and age <= 120) else ('warn'\
+          \ if age is not none else 'idle')}\n]}] %}\n{% if src == 'no_data' %}{% set attention =\
+          \ attention + [{'text': 'No whole-house energy measurement', 'tone': 'bad'}] %}{% elif\
+          \ src in bad %}{% set attention = attention + [{'text': 'Energy measurement status unknown',\
+          \ 'tone': 'warn'}] %}{% elif age is not none and age > 900 %}{% set attention = attention\
+          \ + [{'text': 'Energy measurement is stale', 'tone': 'warn'}] %}{% endif %}\n\n{% set shelly_rows\
+          \ = [] %}\n{% set sx = states['sensor.hot_water_meter_power'] %}\n{% set sage = ((as_timestamp(now())\
+          \ - as_timestamp(sx.last_reported)) if sx is not none else none) %}\n{% set sgone = sx\
+          \ is none or sx.state in bad %}\n{% set shelly_rows = shelly_rows + [{'label': 'Hot water\
+          \ meter',\n   'value': 'Unavailable' if sgone else ('Reporting' if sage <= 180 else 'No\
+          \ report for ' ~ ((sage / 60) | round(0) | int) ~ ' min'),\n   'tone': 'bad' if sgone else\
+          \ ('ok' if sage <= 180 else 'warn')}] %}\n{% if sgone %}{% set attention = attention +\
+          \ [{'text': 'Hot water meter unavailable', 'tone': 'warn'}] %}{% endif %}\n\n{% set sx\
+          \ = states['sensor.aircon_meter_power'] %}\n{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported))\
+          \ if sx is not none else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{%\
+          \ set shelly_rows = shelly_rows + [{'label': 'Aircon meter',\n   'value': 'Unavailable'\
+          \ if sgone else ('Reporting' if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0)\
+          \ | int) ~ ' min'),\n   'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}]\
+          \ %}\n{% if sgone %}{% set attention = attention + [{'text': 'Aircon meter unavailable',\
+          \ 'tone': 'warn'}] %}{% endif %}\n\n{% set sx = states['sensor.oven_meter_power'] %}\n\
+          {% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported)) if sx is not none\
+          \ else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set shelly_rows =\
+          \ shelly_rows + [{'label': 'Oven meter',\n   'value': 'Unavailable' if sgone else ('Reporting'\
+          \ if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int) ~ ' min'),\n  \
+          \ 'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if sgone %}{%\
+          \ set attention = attention + [{'text': 'Oven meter unavailable', 'tone': 'warn'}] %}{%\
+          \ endif %}\n\n{% set health_groups = health_groups + [{'title': 'Dedicated circuit meters\
+          \ (Shelly)', 'rows': shelly_rows}] %}\n{% set fgen = as_timestamp(states('input_datetime.emhass_forecast_generated'),\
+          \ none) %}\n{% set fmin = ((as_timestamp(now()) - fgen) / 60) if fgen is not none else\
+          \ none %}\n{% set emhass_rows = [\n  {'label': 'Forecast last updated',\n   'value': ((fmin\
+          \ | round(0) | int) ~ ' min ago') if fmin is not none else 'Unknown',\n   'tone': 'ok'\
+          \ if (fmin is not none and fmin <= 45) else ('warn' if fmin is not none else 'idle')}\n\
+          ] %}\n{% set emhass_rows = emhass_rows + [{'label': 'Solar forecast', 'value': 'Available'\
+          \ if is_number(states('sensor.p_pv_forecast')) else 'Unavailable (hot water still runs\
+          \ without it)', 'tone': 'ok' if is_number(states('sensor.p_pv_forecast')) else 'warn'}]\
+          \ %}\n{% set health_groups = health_groups + [{'title': 'Solar forecast (EMHASS)', 'rows':\
+          \ emhass_rows}] %}\n\n{% set attention_groups = [{'title': 'Needs attention', 'rows': [{'label':\
+          \ 'Right now', 'value': 'Nothing needs attention' if not attention else (attention | map(attribute='text')\
+          \ | join('; ')), 'tone': 'ok' if not attention else ('bad' if (attention | selectattr('tone',\
+          \ 'equalto', 'bad') | list) else 'warn')}]}] %}\n{{ {\n  'title': 'System status',\n  'icon':\
+          \ 'mdi:stethoscope',\n  'attention': attention,\n  'groups': attention_groups + tw_groups\
+          \ + [\n    {'title': 'Tapo Smart Controller', 'rows': [\n      {'label': 'Health', 'value':\
+          \ ('Problem reported' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
+          \ 'on') else ('No problems detected' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
+          \ 'off') else 'Unknown')) ~ ((' (' ~ w ~ ' active warnings)') if w not in bad else ''),\n\
+          \       'tone': 'bad' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
+          \ 'on') else ('ok' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
+          \ 'off') else 'idle')},\n      {'label': 'Mode', 'value': 'Simulation: no devices are switched'\
+          \ if is_state('binary_sensor.tapo_smart_controller_simulation_mode_active', 'on') else\
+          \ ('Live control' if is_state('binary_sensor.tapo_smart_controller_simulation_mode_active',\
+          \ 'off') else 'Unknown'),\n       'tone': 'warn' if is_state('binary_sensor.tapo_smart_controller_simulation_mode_active',\
+          \ 'on') else ('ok' if is_state('binary_sensor.tapo_smart_controller_simulation_mode_active',\
+          \ 'off') else 'idle')},\n      {'label': 'Tariff read by the controller', 'value': tariff.get(t,\
+          \ nice(t)) if t not in bad else 'Unknown'}\n    ]}\n  ] + health_groups\n} | tojson }}\n"
+        layout: grid
+      ack:
+        type: custom:thermowatt-controls-card
+        controls:
+        - rules:
+          - when:
+            - entity: sensor.thermann_shadow_controller_fault
+              state_not: none
+            - entity: sensor.thermann_shadow_controller_fault
+              state_not: unknown
+            - entity: sensor.thermann_shadow_controller_fault
+              state_not: unavailable
+            label: Acknowledge controller fault
+            icon: mdi:alert-circle-check-outline
+            tone: bad
+            tap:
+              domain: button
+              service: press
+              entity_id: button.thermann_shadow_acknowledge_controller_fault
+              confirm: Acknowledge controller fault? Check the official Thermann app first. The controller
+                will wait for a fresh heater status read before acting and never retries an uncertain
+                command.
+              confirm_label: Confirm
+          optional: true
+        columns: 1
+        title: Controller fault
+        icon: mdi:alert-circle-outline
+      settings:
+        type: custom:thermowatt-panel-card
+        model:
+          title: Settings
+          icon: mdi:cog-outline
+          lines:
+          - Tuning, schedules and diagnostic reports live in the two integrations' own settings pages.
+        actions:
+        - label: Thermowatt settings and diagnostic report
+          detail: Hot-water heating, tariff and cloud settings
+          icon: mdi:water-boiler
+          path: /config/integrations/integration/thermann_shadow
+        - label: Tapo Smart Controller settings
+          detail: Bathroom tuning, towel-rail schedules and relays
+          icon: mdi:shower-head
+          path: /config/integrations/integration/tapo_smart_controller
+    layouts:
+      wide:
+        top:
+        - system
+        - ack
+        - settings
+        columns: []
+      mid:
+        top:
+        - system
+        - ack
+        - settings
+        columns: []
+      narrow:
+        top:
+        - system
+        - ack
+        - settings
+        columns: []
+- title: Lights
+  path: lights
+  type: panel
+  visible: false
+  cards:
+  - type: custom:thermowatt-redirect-card
+    to: lights-doors
+    label: Lights & Doors
+- title: Doors
+  path: doors
+  type: panel
+  visible: false
+  cards:
+  - type: custom:thermowatt-redirect-card
+    to: lights-doors
+    label: Lights & Doors

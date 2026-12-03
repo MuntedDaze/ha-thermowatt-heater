@@ -1,0 +1,78 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Thermowatt dashboard: visual harness</title>
+<!-- Development harness (not part of the install). Serve the repository root with the data directory mounted at
+     /__data/ (see shoot.mjs), then open  /tests/js/preview/dashboard_harness.html?page=home&scenario=night&sidebar=open
+     It draws a Home Assistant-like frame (sidebar, app bar, view tabs) around the REAL Thermowatt cards, with a fake
+     `hass` (synthetic states, history and statistics). Icons are placeholders: Home Assistant supplies the real ones. -->
+<style>
+  :root { --primary-color:#03a9f4; --text-primary-color:#fff; --primary-text-color:#e1e1e1; --secondary-text-color:#9b9b9b; --disabled-text-color:#6f6f6f;
+    --divider-color:rgba(225,225,225,.12); --card-background-color:#1c1c1c; --secondary-background-color:#282828; --primary-background-color:#111;
+    --success-color:#43a047; --warning-color:#ffa600; --error-color:#db4437; --ha-card-border-radius:12px; --state-light-active-color:#ffc107; color-scheme:dark; }
+  html, body { margin:0; height:100%; background:var(--primary-background-color); color:var(--primary-text-color); font-family:Roboto,"Segoe UI",system-ui,sans-serif; overflow:hidden; }
+  #app { display:flex; height:100%; }
+  #side { flex:none; background:#1c1c1c; border-right:1px solid var(--divider-color); box-sizing:border-box; padding:8px; overflow:hidden; }
+  #side .item { height:44px; display:flex; align-items:center; gap:14px; padding:0 12px; border-radius:8px; font-size:14px; font-weight:500; white-space:nowrap; color:#ddd; }
+  #side .item.on { background:rgba(3,169,244,.16); color:var(--primary-color); }
+  #side .dot { width:22px; height:22px; border-radius:6px; background:currentColor; opacity:.5; flex:none; }
+  #main { flex:1; min-width:0; display:flex; flex-direction:column; }
+  #bar { flex:none; background:#1c1c1c; border-bottom:1px solid var(--divider-color); box-sizing:border-box; }
+  #bar .row { height:56px; display:flex; align-items:center; gap:12px; padding:0 8px; }
+  #bar .title { font-size:20px; font-weight:400; white-space:nowrap; margin-right:12px; }
+  #tabs { display:flex; align-items:stretch; height:100%; overflow-x:auto; scrollbar-width:none; }
+  #tabs a { display:flex; align-items:center; padding:0 16px; font-size:14px; font-weight:500; white-space:nowrap; color:#ddd; text-decoration:none; border-bottom:2px solid transparent; }
+  #tabs a.on { color:var(--primary-color); border-bottom-color:var(--primary-color); }
+  #bar.two #tabrow { height:48px; border-top:1px solid var(--divider-color); display:flex; }
+  #view { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; position:relative; }
+  ha-card { display:block; background:var(--card-background-color); border-radius:var(--ha-card-border-radius); border:1px solid var(--divider-color); color:var(--primary-text-color); box-sizing:border-box; }
+  ha-icon { display:inline-block; width:var(--mdc-icon-size,24px); height:var(--mdc-icon-size,24px); border-radius:6px; background:currentColor; opacity:.4; flex:none; vertical-align:middle; }
+</style>
+<div id="app">
+  <div id="side"></div>
+  <div id="main"><div id="bar"></div><div id="view"></div></div>
+</div>
+<script type="module">
+  const q = new URLSearchParams(location.search);
+  const scenario = q.get("scenario") || "night";
+  const page = q.get("page") || "home";
+  const data = await (await fetch(`/__data/${scenario}.json`)).json();
+  const dashboard = await (await fetch("/__data/dashboard.json")).json();
+  const { fixClock, buildHass } = await import("./dashboard_harness.mjs");
+  fixClock(data.now);
+  customElements.define("ha-card", class extends HTMLElement {});
+  customElements.define("ha-icon", class extends HTMLElement {});
+  window.loadCardHelpers = async () => ({ createCardElement: async (config) => { const el = document.createElement("div"); el.textContent = `native card ${config.type}`; return el; } });
+  await import("/homeowner/www/thermowatt-power-flow-card.js");
+
+  // ---- frame: sidebar open (256), closed (56) or hidden (a drawer under 870 px, as Home Assistant does)
+  const narrow = innerWidth < 870;
+  const mode = narrow ? "none" : q.get("sidebar") || "open";
+  const side = document.getElementById("side");
+  side.style.display = mode === "none" ? "none" : "block";
+  side.style.width = mode === "open" ? "256px" : "56px";
+  const items = ["Overview", "Map", "Home Control", "Energy", "Activity", "History", "EMHASS"];
+  side.innerHTML = items.map((n, i) => `<div class="item${n === "Home Control" ? " on" : ""}"><span class="dot"></span>${mode === "open" ? n : ""}</div>`).join("");
+  const views = dashboard.views.filter((v) => !v.subview && v.visible !== false);
+  const bar = document.getElementById("bar");
+  const tabs = `<div id="tabs">${views.map((v) => `<a href="?page=${v.path}&scenario=${scenario}&sidebar=${mode}" class="${v.path === page ? "on" : ""}">${v.title}</a>`).join("")}</div>`;
+  if (narrow) { bar.classList.add("two"); bar.innerHTML = `<div class="row"><span class="dot" style="width:24px;height:24px;border-radius:6px;background:#bbb;display:inline-block"></span><span class="title">Home Control</span></div><div id="tabrow">${tabs}</div>`; }
+  else bar.innerHTML = `<div class="row"><span class="title">Home Assistant</span>${tabs}</div>`;
+
+  // ---- the view's card
+  const view = dashboard.views.find((v) => v.path === page);
+  const hass = buildHass(data);
+  window.__hass = hass;
+  const cfg = view.cards[0];
+  const tag = cfg.type.replace(/^custom:/, "");
+  const el = document.createElement(tag);
+  el.setConfig(cfg);
+  document.getElementById("view").appendChild(el);
+  el.hass = hass;
+  window.__card = el;
+  document.querySelector("#tabs a.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  // Home Assistant pushes a fresh hass object about once a second; do the same so live code paths run
+  setInterval(() => { el.hass = { ...hass, states: { ...hass.states } }; }, 1000);
+  window.__idle = () => hass.__idle();
+  window.__ready = true;
+</script>

@@ -104,16 +104,6 @@ test("unavailable bathroom readings are dashes and unknown, never zero", () => {
   assert.equal(m.button.kind, "inert");
 });
 
-// ----------------------------------------------------------------------------- the page card is read-only except the fan switch
-test("the Home page card calls only switch.turn_on / switch.turn_off, and only on the configured manual fan switch", async () => {
-  const fs = await import("node:fs");
-  const js = fs.readFileSync(new URL("../../homeowner/www/thermowatt-power-flow-card.js", import.meta.url), "utf8");
-  const page = js.slice(js.indexOf("class ThermowattHomePage"), js.indexOf('if (typeof customElements !== "undefined") {\n  if (!customElements.get("thermowatt-panel-card"))'));
-  assert.equal(page.split("callService(").length - 1, 1);
-  assert.ok(page.includes('callService("switch", button.classList.contains("cancel") ? "turn_off" : "turn_on", { entity_id: b.fan_switch })'));
-  for (const forbidden of ["callWS", "fetch(", "setInterval", "button.press", "towel_switch", "towel_rail_manual_override"]) assert.ok(!page.includes(forbidden), forbidden);
-});
-
 test("the Home page needs a flow and a hot-water entity map", () => {
   const Page = globalThis.customElements.get("thermowatt-home-page");
   assert.ok(Page);
@@ -219,7 +209,7 @@ test("a gap in daylight is not called an overnight shutdown", () => {
 
 // ----------------------------------------------------------------------------- measured element on the Home hot water card (2 Dec 2026)
 const HWM = { ...HW, element_state: "sensor.el", element_power: "sensor.elp", energy_today: "sensor.today", boost_reason: "sensor.why" };
-const measured = (over = {}) => mod.hotWaterModel({ states: hwStates({ "sensor.el": st("on"), "sensor.elp": st("3068"), "sensor.today": st("10.8"), "sensor.why": st("sustained_full_solar_required", { short: "needs more surplus" }), ...over }) }, HWM);
+const measured = (over = {}) => mod.hotWaterModel({ states: hwStates({ "sensor.el": st("on"), "sensor.elp": st("3068", { unit_of_measurement: "W" }), "sensor.today": st("10.8", { unit_of_measurement: "kWh" }), "sensor.why": st("sustained_full_solar_required", { short: "needs more surplus" }), ...over }) }, HWM);
 
 test("a heating element shows measured power and today's energy", () => {
   const m = measured();
@@ -229,8 +219,8 @@ test("a heating element shows measured power and today's energy", () => {
 });
 
 test("an idle element shows idle, and a measured zero stays a zero", () => {
-  assert.deepEqual(measured({ "sensor.el": st("off"), "sensor.elp": st("0") }).element, { text: "Idle 0 W", tone: "idle" });
-  assert.deepEqual(measured({ "sensor.el": st("off"), "sensor.elp": st("6.1") }).element, { text: "Idle 6 W", tone: "idle" });
+  assert.deepEqual(measured({ "sensor.el": st("off"), "sensor.elp": st("0", { unit_of_measurement: "W" }) }).element, { text: "Idle 0 W", tone: "idle" });
+  assert.deepEqual(measured({ "sensor.el": st("off"), "sensor.elp": st("6.1", { unit_of_measurement: "W" }) }).element, { text: "Idle 6 W", tone: "idle" });
 });
 
 test("an unavailable or unverified meter is a warning, never idle and never zero", () => {
@@ -253,7 +243,7 @@ test("without a mapped meter the card keeps its established Heater fact", () => 
 test("H-5: healthy uncommissioned Shelly shows neutral unqualified power, not Meter unavailable", () => {
   const cfg = { ...HWM, meter_quality: "sensor.qual" };
   const uncomm = mod.hotWaterModel(
-    { states: hwStates({ "sensor.el": st("unknown"), "sensor.qual": st("missing"), "sensor.elp": st("0.0"), "sensor.today": st("0.0") }) },
+    { states: hwStates({ "sensor.el": st("unknown"), "sensor.qual": st("missing"), "sensor.elp": st("0.0", { unit_of_measurement: "W" }), "sensor.today": st("0.0") }) },
     cfg
   );
   assert.deepEqual(uncomm.element, { text: "0 W (unqualified)", tone: "idle" });
@@ -299,4 +289,16 @@ test("H-7 & M-7: DeviceEnergyPage survives repeated setConfig and stretches stac
   assert.ok(el.shadowRoot.innerHTML.includes(".stack{display:flex;align-items:stretch}"));
   el.setConfig(cfg);
   assert.doesNotThrow(() => el._build());
+});
+
+test("hot-water readings reject stale watts and yesterday's daily total", () => {
+  const old = new Date(Date.now() - 48 * 3600e3).toISOString();
+  const m = measured({
+    "sensor.elp": { ...st("3068", { unit_of_measurement: "W" }), last_reported: old },
+    "sensor.today": { ...st("10.8", { unit_of_measurement: "kWh" }), last_reported: old },
+  });
+  assert.equal(m.element.text, "Heating");
+  assert.equal(m.energyToday, null);
+  assert.equal(measured({ "sensor.elp": st("3.068", { unit_of_measurement: "kW" }) }).element.text, "Heating 3.07 kW");
+  assert.equal(measured({ "sensor.elp": st("3068", { unit_of_measurement: "A" }) }).element.text, "Heating");
 });

@@ -26,48 +26,43 @@ GoodWe power and energy entities, `weather.home`, the original bathroom entities
 `binary_sensor.garage_door` / `binary_sensor.front_door_door`. `status` marks each as `verified` (checked against
 this installation's recorder history/registry) or `owner-confirmed` (supplied by the owner).
 
-## Views
+## Views (December 2026 refinement)
+
+Seven visible tabs, in this order: **Home, Energy, Device energy, Hot water, Bathrooms, Lights & Doors, System.**
+The old `/lights` and `/doors` addresses still work: they are hidden views that forward to `/lights-doors`.
 
 | View | Contents |
 | --- | --- |
-| Home | **One screen, no scrolling, on a tablet in landscape** (and a desktop): live animated energy with today's figures, hot water (status only), weather, both bathrooms with a manual fan button, every light, and the doors as a small status |
-| Energy | Power flow with today's figures, the "Today's energy" panel, 24 h power history |
-| Hot water | Operating information, **everyday controls** (Automatic heater control, optional solar boost, 12-hour 62 C override), plan and diagnostics, then Advanced (hold/resume, the **Thermowatt Settings** button) and the water temperature history |
-| Bathrooms | Per bathroom: humidity and temperature, learned background humidity, why the fan is in its state, actual fan and towel state, drying time left, the fan and towel controls, the two **settings** (run-fan length, towel drying hours), the **Tapo Controller Settings** button, and charts of humidity and temperature **and the physical fan and towel relays** (original sensors, so history is not limited to the v0.3.x install date) |
-| Lights | Every light with brightness, **why any light is not shown**, the optional evening schedule and shortcuts to edit it |
-| Doors | Garage and front door **monitoring only**, plain-English status, 7-day contact history and a recent-activity list |
-| System | Plain-English status of Thermowatt and the Tapo controller with a coloured dot per line, buttons to both integrations' settings |
-| Device energy | Whole-house energy balance (Sankey and ten figures), per-device energy and estimated tariff-valued costs for Tapo devices, daily and monthly tables, history (see [DEVICE_ENERGY.md](DEVICE_ENERGY.md)) |
+| Home | One screen on a tablet in landscape (and a desktop): live energy flow with today's figures, hot water (bottom-tank temperature with its age, heater mode and target, element idle/heating with the **measured watts** and today's kWh, tariff, solar boost and the controller's reason, next action and next poll, and the **12-hour 62 °C override with its confirmation**), a compact local-date weather forecast, door status, both bathrooms (readings, **actual** fan and towel-rail status with the countdown shown once, **Run fan** and **Dry towels** buttons with the towel confirmation), every discovered light, and a one-line **system strip** that lists real problems (it never says "all normal" before the status has been read) |
+| Energy | Period chips (Last 24 h, Today, Yesterday, 7 days, month, Last month). The **household energy distribution** (Sankey: solar to household and export, grid to household, household to measured devices and unmeasured), solar used directly, independence, self-consumption and device coverage over **the same completed hours**, the live power flow, a 24 h power chart (import above zero amber, export below zero cyan), daily history of generation, household, import and export, **energy cost** (import cost, export credit only when a feed-in rate is configured, net) the three largest reporting loads, and solar **actual against the EMHASS forecast** |
+| Device energy | Period chips (Today, Yesterday, 7 days, this month, last month, **custom range** within the loaded history), totals with coverage, a ranking of devices, whole-house reconciliation, a sortable compact list (Now, selected period, Today, This month, Since monitoring began) whose rows expand to voltage, current, 24 h, 7 day and monthly history, and the monthly comparison. See [DEVICE_ENERGY.md](DEVICE_ENERGY.md) |
+| Hot water | Status (temperature, heater, tariff, element and meter, meter commissioning), **Everyday controls** (Automatic heater control, optional solar boost lock, 12-hour override), heating plan, solar boost and controller reasons, a 48 h temperature and measured element-power chart on one aligned time axis, polling and cloud diagnostics (status age, last/next poll, interval, requests, commands, last command), **Advanced** (hold/resume, fault acknowledgement) and the settings link. Previous acknowledged faults are collapsed; a current fault is always visible |
+| Bathrooms | Two matching columns (one on a phone): humidity, temperature, background humidity, shower detection, actual fan and towel status, compact fan and towel controls, the configured fan length and drying hours (tap to change), and humidity, temperature and relay history on **one aligned time axis** with gaps shown as gaps. One shared **Tapo Controller settings** link |
+| Lights & Doors | Every discovered light with brightness and an **All displayed lights off** button (only the displayed lights that are on), the optional evening schedules (only when they exist, confirmed), troubleshooting collapsed; doors **monitoring only**: current state and how long, a seven-day contact timeline and a named event log. A closed garage contact is not a fully-open or moving door; a closed front door is not locked |
+| System | One attention banner (actionable faults in red, unknown or stale required data in amber, nothing otherwise), then Thermowatt, Tapo, whole-house measurement (GoodWe preferred, HK1000 fallback, freshness, recovery hold), the three Shelly circuits, EMHASS forecast, and links to both integrations' settings and diagnostic reports. A previous acknowledged fault is collapsed |
 
-Grey = off or inactive, blue = on or active. The colour of a control always follows the **observed** state;
-a manual request, a queued request waiting for off-peak and an unknown status each have their own label
-(`Fan: manual / automatic / off / status unknown`) and an unknown status is inert.
+Grey = off or inactive, blue = on or active. The colour of a control follows the **observed** state; a manual
+request, a queued request waiting for off-peak and an unknown status each have their own label and an unknown
+status is inert.
 
 ## Design
 
-The dashboard is designed for 1920x1080 at 100 % zoom and stays responsive down to a phone. No HACS, no theme
-changes: everything follows your theme's own colours (dark and light).
-
-* **Text tabs.** Each view shows its name, not an icon (Home Assistant shows only the icon when one is set).
-* **Large type, clear hierarchy.** Display cards use a 15 px small-caps title, 40-68 px hero numbers, 20 px
-  figures and 15-17 px body text. Statuses use colour tones (green = verified good, amber = waiting or
-  attention, red = fault, grey = unknown); a fault or an unknown reading is never shown as healthy.
-* **Display versus control.** Read-only information is shown by the Thermowatt cards (`thermowatt-panel-card`,
-  the power-flow, lights and Device energy cards). **Every control is still a native tile with its original
-  state-aware logic** (override, hold/resume, fan and towel rail: confirmations kept, inert when the status is
-  unknown). The plain-English wording still comes from Home Assistant templates that return JSON for the card
-  to lay out, so it is the same wording that was tested before.
-* **Layout.** Home is one card in a panel view (`thermowatt-home-page`): three columns,
-  `[energy now | hot water | weather and doors]` over `[Main Bathroom | Ensuite | lights]`. It measures the space the
-  **browser actually gives it** (window height below the card, which already excludes Home Assistant's header and the
-  browser's own bars; never the 2560x1600 of the tablet's screen) and scales its type with that height inside a
-  readable range (at least 13 px for meaningful text on the tablet), so it fits **without scrolling**. This is measured
-  in a real Home Assistant frontend on every CI run at 1920x1080, 1366x768, 1280x800 and 1280x704 (no scrolling, no
-  clipped card, no clipped weather forecast day, no overlap, meaningful text at least 13 px).
-  Energy, Hot water and Device energy are three columns, Bathrooms, Lights, Doors and System two. Device energy is one full-width page card (a panel view) that arranges the balance hero, the
-  summary column, the Today table and the monthly history itself. On a phone every view is a single column.
-* **No custom-card fallback.** `homeowner/home_no_custom_card.yaml` keeps the previous native composition for
-  anyone who cannot load a card resource.
+* **One colour language.** Green = solar and direct use (and healthy status), amber = grid import and attention,
+  cyan = grid export, blue = household use, purple = measured devices, grey = unmeasured. Every colour has a label
+  or sign next to it. Lights keep their yellow on-state.
+* **Compact and consistent.** Display cards use a 13 px small-caps title, 28-44 px numbers, 14.5-16 px body text and
+  48 px high buttons. Unknown, unavailable, zero and partial values stay distinct: a dash is never zero.
+* **Pages lay themselves out from the width they are given** (`thermowatt-page`): wide (1000 px and over), medium
+  (640 to 999 px) and narrow columns, chosen from the available CSS width, so the sidebar, browser zoom and
+  portrait/landscape all work. Each card keeps its own height. Home fits a tablet in landscape without scrolling.
+* **Controls.** The control buttons are generated from the **native tiles' own definitions** (the same states, the
+  same single action, the same confirmation text), so nothing can be operated that could not be before.
+  Tapping a control that needs confirmation opens a dialog with **Cancel focused**. Nothing is called on load.
+* **Charts.** One small dependency-free renderer draws every chart at the card's real pixel width. A reading that
+  is unavailable or unknown is a grey gap, never zero and never interpolated; `maxHoldMs` stops a sensor that
+  stopped reporting from drawing a flat line.
+* **No custom-card fallback.** `homeowner/home_no_custom_card.yaml` keeps the previous native composition (with the
+  same seven tabs and a combined Lights & Doors view).
 
 ## The tablet (Galaxy Tab S7 FE) and the viewport that is really available
 
@@ -123,9 +118,12 @@ either value. The **Tapo Controller Settings** button opens the integration's ow
 ## Lights (automatic)
 
 The Lights card **discovers every eligible light at run time**: a light you add to Home Assistant appears on the
-next update, with nothing to regenerate or paste. Each light shows its friendly name and state, a tap switches
-it, and a brightness slider appears **only for lights that can dim** (any colour mode other than plain on/off)
-and are on. The layout steps down in density from 2 to 10 or more lights.
+next update, with nothing to regenerate or paste. Each light is displayed as a compact, full-width horizontal row
+of fixed height with an aligned icon, single-line name, brightness/status readout, and dedicated power switch.
+Dimmable lights (any colour mode other than plain on/off) keep a brightness slider in a consistent slot underneath
+that stays **disabled when the light is off** (so touching the slider area cannot accidentally turn a light on).
+Non-dimmable lights show an `On / off only` slot of matching height with no slider. Additional discovered lights
+scroll smoothly inside the Home Lights card without causing the Home page to scroll.
 
 Not shown, automatically: lights that are **hidden** or **configuration/diagnostic** entities in the registry,
 **unavailable** lights (the card says how many are not shown), **light groups** (their members are shown
@@ -191,8 +189,14 @@ Existing configuration entries, entity IDs, learned baselines, towel schedules a
    `docs/HUMIDITY_DETECTION_REVIEW.md`).
 2. **Cards (one file):** replace `/config/www/thermowatt/thermowatt-power-flow-card.js` with
    `homeowner/www/thermowatt-power-flow-card.js`. It now contains the power-flow, panel, lights and Device energy
-   cards. To bypass the browser cache, edit the dashboard resource URL (Settings -> Dashboards -> ⋮ -> Resources)
-   to `/local/thermowatt/thermowatt-power-flow-card.js?v=5` (any new number), then hard-refresh. No restart.
+   cards. To bypass browser caches, edit the dashboard resource URL (Settings -> Dashboards -> ⋮ -> Resources)
+   to `/local/thermowatt/thermowatt-power-flow-card.js?v=8` (increment the `?v=N` suffix on every card update),
+   then hard-refresh desktop browsers. No Home Assistant restart is required.
+   - **Android Companion app cache requirement (important):** The Home Assistant Android Companion app WebView
+     can retain a stale custom-card bundle even after bumping `?v=N`, which may appear as an old layout or visual
+     alignment regression on tablets/phones. After every card update, clear the Companion app frontend cache:
+     open **Settings -> Companion app -> Troubleshooting -> Reset frontend cache** (or in Android App Info, tap
+     **Force stop** and **Storage -> Clear cache** — leave **Clear storage** alone), then reopen the app.
 3. **Energy package:** replace `/config/packages/thermowatt_home_energy.yaml` with
    `homeowner/home_energy_package.yaml`. Run **Developer Tools -> YAML -> Check configuration**, then
    **Reload template entities**. The daily utility meters and the integration sensor are defined exactly as
@@ -270,3 +274,14 @@ Findings on the readings you reported:
   figures appear after the first midnight following installation.
 * The tablet fit was measured at the tablet's accurate CSS viewport in a real Home Assistant frontend, not on the
   tablet itself.
+
+### Dashboard recorder coverage
+
+Household generation, import and export retain the existing GoodWe statistics mapping. The live power display
+reads the validated selector and can report HK1000 while that source is active. Historical balances use the shared
+eligible hours of the mapped statistics. An hourly counter change following a gap is held out when the change may
+span multiple hours. Complete five-minute coverage can recover an hour. Device statistics for the reconciliation
+use those same hours and display partial coverage when an individual meter is missing data.
+
+The Hot water page shows the dedicated circuit meter's last seven local days where that meter is mapped. Pale
+bars indicate incomplete days and a dash indicates no usable statistics. The chart uses the existing Recorder data.
