@@ -117,6 +117,31 @@ VISIBLE_PATHS = [
 ]
 
 
+def test_clock_times_are_quoted_in_every_generated_dashboard():
+    """A plain 07:00:00 pasted into Home Assistant's raw editor becomes the number 25200."""
+
+    def scalars(node):
+        if isinstance(node, yaml.ScalarNode):
+            yield node
+        elif isinstance(node, yaml.SequenceNode):
+            for child in node.value:
+                yield from scalars(child)
+        elif isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                yield from scalars(key)
+                yield from scalars(value)
+
+    seen = 0
+    for path in sorted((ROOT / "homeowner").rglob("*.yaml")):
+        for node in scalars(yaml.compose(path.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)):
+            if re.fullmatch(r"\d{1,2}(:\d{2}){1,2}", node.value):
+                seen += 1
+                assert node.style, (
+                    f"{path.name}:{node.start_mark.line + 1} {node.value} is unquoted"
+                )
+    assert seen
+
+
 def test_outputs_are_valid_yaml_with_the_required_views(home, native):
     for relative in build.render_all():
         assert yaml.safe_load((ROOT / relative).read_text(encoding="utf-8")), relative

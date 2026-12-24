@@ -3148,8 +3148,11 @@ class _PlainDumper(yaml.SafeDumper):
 
 
 def _quote_clock_times(dumper, data):
-    """Always quote HH:MM so no YAML parser can read a time as a number (sexagesimal)."""
-    style = "'" if re.fullmatch(r"\d{1,2}:\d{2}", data) else None
+    """Always quote HH:MM[:SS] so no YAML parser can read a time as a number (sexagesimal).
+
+    Home Assistant's dashboard editor reads a plain 07:00:00 as 25200; PyYAML does not (leading zero).
+    """
+    style = "'" if re.fullmatch(r"\d{1,2}(:\d{2}){1,2}", data) else None
     return dumper.represent_scalar("tag:yaml.org,2002:str", data, style=style)
 
 
