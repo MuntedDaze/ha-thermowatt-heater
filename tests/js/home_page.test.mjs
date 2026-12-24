@@ -289,6 +289,55 @@ test("faults are red, unavailable controllers are neutral, and neither is a zero
   assert.deepEqual([gone["Main Bathroom:towel"].look, gone["Main Bathroom:towel"].action], ["na", null]);
 });
 
+test("relay lights keep their place, and fan, towel, garage and controller relays are never lights", () => {
+  const on = { state: "on", attributes: {} };
+  const hass = {
+    states: { "switch.toilet": { state: "unavailable", attributes: {} }, "switch.front": on, "switch.garage": on, "switch.main_fan": on, "switch.ctl": on, "switch.plug": on },
+    entities: {
+      "switch.toilet": { labels: ["show_as_light"] }, "switch.front": { labels: ["show_as_light"] }, "switch.garage": { labels: ["show_as_light"] },
+      "switch.main_fan": { labels: ["show_as_light"] }, "switch.ctl": { platform: "tapo_smart_controller", labels: ["show_as_light"] },
+    },
+  };
+  const config = { discover: false, never: ["switch.garage", "switch.main_fan"], lights: [{ entity: "switch.main_fan" }] };
+  const found = mod.discoverLights(hass, config);
+  assert.deepEqual(found.lights.map((l) => [l.entityId, l.state.state]), [["switch.front", "on"], ["switch.toilet", "unavailable"]]);
+  assert.doesNotMatch(JSON.stringify([found.excluded, found.candidates]), /garage|main_fan|switch\.ctl/);
+});
+
+test("a fault tile commands nothing, even while a manual request is on", () => {
+  for (const manual of ["off", "on"]) {
+    const t = tiles({ "sensor.fs": st("fault_relay"), "switch.fm": st(manual), "binary_sensor.w": st("on", { relay_mismatch: true }), "switch.wm": st(manual) });
+    for (const tile of [t["Main Bathroom:fan"], t["Main Bathroom:towel"]]) assert.deepEqual([tile.look, tile.action, tile.nav], ["bad", null, "bathrooms"]);
+  }
+  assert.equal(tiles({ "sensor.ws": st("fault_relay") })["Main Bathroom:towel"].action, null);
+});
+
+test("adding a run to a fan that is already running asks first, and an automatic rail says so", () => {
+  const auto = tiles({ "binary_sensor.f": st("on"), "binary_sensor.w": st("on"), "sensor.wr": st("1h 13m", { remaining_seconds: 4380 }) });
+  assert.match(auto["Main Bathroom:fan"].action.confirm, /already running/);
+  assert.equal(auto["Main Bathroom:towel"].sub, "Auto · 1h 13m");
+  assert.equal(auto["Main Bathroom:towel"].action.confirm, mod.TOWEL_CONFIRM);
+  const offline = tiles({ "sensor.ws": st("waiting_device_unavailable"), "switch.wm": st("on") })["Main Bathroom:towel"];
+  assert.doesNotMatch(offline.hint, /off-peak\. /);
+});
+
+test("old, failed or previous-day money is never shown as current", () => {
+  const now = Date.UTC(2026, 11, 2, 3, 0);
+  const dayStart = mod.startOfLocalDay(now, "Australia/Hobart");
+  const result = { dayStart, today: { importCost: 2, exportCredit: 1, net: -1, importKwh: 5, exportKwh: 2, missingHours: 10, importMissing: 10, exportMissing: 0 }, yesterday: { net: 0.5, missingHours: 24 } };
+  const view = (extra) => mod.moneyView(result, { now, loadedAt: now - 60e3, timeZone: "Australia/Hobart", ...extra });
+  const fresh = view();
+  assert.equal(fresh.items[0].text, "−$2.00");
+  assert.match(fresh.items[0].sub, /10 h missing/);
+  assert.doesNotMatch(fresh.items[1].sub, /missing/);
+  assert.equal(fresh.items[3].sub, "24 h missing");
+  assert.match(view({ failed: true }).note, /refresh failed; figures from \d\d:\d\d/);
+  for (const stale of [view({ loadedAt: now - 16 * 60e3 }), view({ now: dayStart + 25 * 3600e3, loadedAt: dayStart + 25 * 3600e3 })]) {
+    assert.ok(stale.items.every((i) => i.text === "—"));
+    assert.match(stale.note, /not updated since/);
+  }
+});
+
 test("door tiles are monitoring only and never claim a lock", () => {
   const x = tiles();
   assert.deepEqual([x["door:garage"].look, x["door:garage"].sub, x["door:front"].sub], ["ok", "Closed", "Closed"]);

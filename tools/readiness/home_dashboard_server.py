@@ -321,6 +321,17 @@ async def seed_device_energy(hass):
         "kWh",
         "88.0",
     )
+    # a light switched by a relay (labelled by the owner) and a garage relay labelled by mistake
+    from homeassistant.helpers import label_registry as lr
+
+    label = lr.async_get(hass).async_create("show_as_light")
+    for object_id, name in (("toilet_light", "Toilet light"), ("garage", "Garage door relay")):
+        relay = entities.async_get_or_create(
+            "switch", "tplink", object_id, config_entry=entry, suggested_object_id=object_id
+        )
+        entities.async_update_entity(relay.entity_id, labels={label.label_id})
+        hass.states.async_set(relay.entity_id, "off", {"friendly_name": name})
+
     bulb = device("hall", "Hall light")
     entities.async_get_or_create(
         "light",

@@ -131,6 +131,7 @@ export function buildHass(data, { onCall, missingImport = true } = {}) {
   // camera lights carry the camera integration's platform: the dashboard must never show them
   for (const id of Object.keys(states)) if (id.startsWith("light.")) lights[id] = /_(infrared|illuminator)$/.test(id) ? { platform: "dahua" } : {};
   Object.assign(entities, lights);
+  for (const [id, s] of Object.entries(states)) if (s.attributes.harness_labels) entities[id] = { platform: "tplink", labels: s.attributes.harness_labels };
 
   // ---- recorder history: state changes for charts
   const series = (entityId, from, to) => {

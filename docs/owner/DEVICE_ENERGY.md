@@ -282,8 +282,9 @@ only ever summed over whole hours.
   household use beyond the measurement error withholds the unmeasured figure with the reason.
 * **The hour in progress is provisional** and kept out of the diagram; it is shown on its own line.
 * **Costs** are variable energy only. Import cost uses the peak/off-peak rates (≈ marks an assumed start date).
-  Export credit appears **only** when a feed-in rate is configured (`device_energy.export_rates` in the mapping, same
-  shape as `rates`); otherwise it says so. Net = import cost minus export credit, only when both exist. None of it is a bill.
+  Export credit appears **only** when a feed-in price exists (`device_energy.export_rates` in the mapping, same shape as
+  `rates`, or the controller's verified feed-in setting); otherwise it says so. Net = export credit minus import cost
+  (negative = money spent), only when both exist. None of it is a bill.
 
 Custom date ranges use the hourly history configured by `device_energy.history_months`. The device detail still
 shows Recorder lifetime energy when available. A disagreement where the Recorder lifetime result falls below known

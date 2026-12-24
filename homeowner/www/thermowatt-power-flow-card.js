@@ -762,6 +762,16 @@ const CAMERA_TEXT = /infra[\s_-]?red|illuminator|camera|night[\s_-]?vision|(^|[\
 const cameraDeviceCache = new WeakMap();
 
 /** Whether an entity is part of the camera / security system: such lights are never shown or switched by the dashboard. */
+// switches of these integrations are controls (fan and towel requests, heater settings), never a household light
+const CONTROL_PLATFORMS = new Set(["tapo_smart_controller", "thermann_shadow"]);
+
+/** A relay that must never be treated as a light: named in `never` (fans, towel rails, garage) or a controller switch. */
+export function isNeverLight(hass, entityId, never = []) {
+  if (never.includes(entityId)) return true;
+  const entry = (hass.entities || {})[entityId] || {};
+  return entityId.startsWith("switch.") && CONTROL_PLATFORMS.has(entry.platform || entry.pl);
+}
+
 export function isCameraEntity(hass, entityId) {
   const registry = hass.entities || {};
   const entry = registry[entityId] || {};
@@ -802,10 +812,13 @@ export function discoverLights(hass, config) {
     seen.add(entityId);
     excluded.push({ entityId, name, reason });
   };
+  const never = (config.never || []).map(String);
+  const relayLabelled = (id) => ["switch", "input_boolean"].includes(id.split(".")[0]) && Boolean(showLabel) && labelsOf(registry[id] || {}).includes(showLabel);
   const consider = (entityId, pinnedName, pinned = false) => {
     if (seen.has(entityId)) return;
-    if (isCameraEntity(hass, entityId)) return void seen.add(entityId); // not household lighting: not even listed
-    const listed = listedOnly && pinned;
+    if (isCameraEntity(hass, entityId) || isNeverLight(hass, entityId, never)) return void seen.add(entityId); // not household lighting: not even listed
+    // listed in the mapping or labelled by the owner: an explicit light keeps its place when unavailable
+    const listed = listedOnly && (pinned || relayLabelled(entityId));
     const state = states[entityId] || (listed ? { state: "unavailable", attributes: {} } : undefined);
     const entry = registry[entityId] || {};
     const attrs = (state && state.attributes) || {};
@@ -833,9 +846,7 @@ export function discoverLights(hass, config) {
   for (const l of config.lights || []) consider(l.entity, l.name, true); // pinned first, in the configured order
   // A switch (a smart plug or relay that powers a lamp) is shown as a light only when the owner gives it the
   // `show_as_light` label: Home Assistant cannot tell a lamp plug from a heater plug, so it is never guessed.
-  const labelled = showLabel
-    ? Object.keys(states).filter((id) => !id.startsWith("light.") && ["switch", "input_boolean"].includes(id.split(".")[0]) && labelsOf(registry[id] || {}).includes(showLabel))
-    : [];
+  const labelled = Object.keys(states).filter((id) => relayLabelled(id) && !isNeverLight(hass, id, never));
   const rest = [...Object.keys(states).filter((id) => id.startsWith("light.")), ...labelled].filter((id) => !seen.has(id));
   const shownName = (id) => String(names[id] || (states[id].attributes || {}).friendly_name || prettyEntityName(id));
   rest.sort((a, b) => shownName(a).localeCompare(shownName(b), undefined, { numeric: true }));
@@ -850,7 +861,7 @@ export function discoverLights(hass, config) {
   const settingLike = /auto[-_ ]?(update|off)|power[-_ ]protection|led[-_ ]|night[-_ ]mode|enabled$/i;
   const candidates = [];
   for (const id of Object.keys(states)) {
-    if (!id.startsWith("switch.") || seen.has(id) || isCameraEntity(hass, id)) continue;
+    if (!id.startsWith("switch.") || seen.has(id) || isCameraEntity(hass, id) || isNeverLight(hass, id, never)) continue;
     // A plug's own settings (TP-Link "Auto-update enabled", "Auto-off"...) are not lamps, whatever the plug is called.
     const entry = registry[id] || {};
     if (entry.entity_category || entry.ec || entry.hidden || entry.hb) continue;
@@ -1111,6 +1122,10 @@ function lightTile(hass, light) {
   };
 }
 
+const FAN_ADD_CONFIRM = "The fan is already running by itself. Add a timed run as well? This does not switch the automatic fan off.";
+/** A fault is shown, never commanded: a tap only opens the Bathrooms page. */
+const faultTile = (tile, sub, icon) => ({ ...tile, action: null, nav: "bathrooms", hint: "Tap for the Bathrooms page", look: "bad", sub, icon });
+
 /** The bathroom fan: the observed relay, and the controller's own timed manual override as the only action. */
 function fanTile(hass, b, name) {
   const running = stateOf(hass, b.fan_running);
@@ -1118,11 +1133,15 @@ function fanTile(hass, b, name) {
   const status = isGood(stateOf(hass, b.fan_status)) ? String(stateOf(hass, b.fan_status).state) : "";
   const tile = { id: `${b.name}:fan`, name: `${name} fan`, action: null, hint: "" };
   const requested = isGood(manual) && manual.state === "on";
+  if (status === "fault_relay" || status === "fault_sensor") return faultTile(tile, status === "fault_relay" ? "Relay fault" : "Sensor fault", "mdi:fan-alert");
   if (isGood(running) && isGood(manual)) {
     tile.action = { domain: "switch", service: requested ? "turn_off" : "turn_on", entity_id: b.fan_switch };
     tile.hint = requested ? "Tap to cancel the timed run" : "Tap for a timed run";
+    if (!requested && running.state === "on") {
+      tile.action = { ...tile.action, confirm: FAN_ADD_CONFIRM, confirm_label: "Start timed run" };
+      tile.hint = "Already running by itself. Tap to add a timed run";
+    }
   }
-  if (status === "fault_relay" || status === "fault_sensor") return { ...tile, look: "bad", sub: status === "fault_relay" ? "Relay fault" : "Sensor fault", icon: "mdi:fan-alert" };
   if (!isGood(running)) return { ...tile, look: "na", sub: "Unavailable", icon: "mdi:fan-remove" };
   if (running.state === "on") {
     const left = requested ? secondsLeft(attrsOf(manual).remaining_seconds) : null;
@@ -1141,22 +1160,27 @@ function towelTile(hass, b, name) {
   const status = isGood(stateOf(hass, b.towel_status)) ? String(stateOf(hass, b.towel_status).state) : "";
   const tile = { id: `${b.name}:towel`, name: `${name} towel rail`, action: null, hint: "" };
   const requested = isGood(manual) && manual.state === "on";
+  if (status === "fault_relay" || (isGood(heating) && attrsOf(heating).relay_mismatch)) return faultTile(tile, status === "fault_relay" ? "Relay fault" : "Check the relay", "mdi:alert");
   if (isGood(heating) && isGood(manual)) {
     tile.action = requested
       ? { domain: "switch", service: "turn_off", entity_id: b.towel_switch }
       : { domain: "switch", service: "turn_on", entity_id: b.towel_switch, confirm: TOWEL_CONFIRM, confirm_label: "Request drying" };
     tile.hint = requested ? "Tap to cancel drying" : "Tap to request drying (off-peak only)";
   }
-  if (status === "fault_relay" || (isGood(heating) && attrsOf(heating).relay_mismatch)) return { ...tile, look: "bad", sub: status === "fault_relay" ? "Relay fault" : "Check the relay", icon: "mdi:alert" };
   if (!isGood(heating)) return { ...tile, look: "na", sub: "Unavailable", icon: "mdi:radiator-disabled" };
   const seconds = Number(isGood(remaining) ? attrsOf(remaining).remaining_seconds : attrsOf(heating).remaining_seconds);
-  if (heating.state === "on") return { ...tile, look: "on", sub: secondsLeft(seconds) || "Heating", icon: "mdi:radiator" };
+  if (heating.state === "on") {
+    // "Auto" tells a tap apart: it requests a drying cycle, while a requested rail's tap cancels it
+    const time = Number.isFinite(seconds) && seconds > 0 ? fmtDurationShort(Math.max(60, seconds)) : null;
+    const sub = requested ? (time ? `${time} left` : "Heating") : time ? `Auto · ${time}` : "Auto · heating";
+    return { ...tile, look: "on", sub, icon: "mdi:radiator" };
+  }
   const waiting = status.startsWith("waiting") || Boolean(attrsOf(heating).waiting_for_off_peak || (isGood(remaining) && attrsOf(remaining).waiting_for_off_peak));
   if (waiting || requested) {
-    const time = Number.isFinite(seconds) && seconds > 0 ? fmtDurationShort(seconds) : null;
-    const why =
-      status === "waiting_device_unavailable" ? "rail offline" : status === "waiting_tariff_unknown" ? "tariff unknown" : time || (waiting ? "off-peak" : null);
-    return { ...tile, look: "wait", sub: why ? `Queued · ${why}` : "Requested", icon: "mdi:clock-outline", hint: `${waiting ? "Waits for off-peak. " : ""}${tile.hint}` };
+    const time = Number.isFinite(seconds) && seconds > 0 ? fmtDurationShort(Math.max(60, seconds)) : null;
+    const blocked = status === "waiting_device_unavailable" ? "rail offline" : status === "waiting_tariff_unknown" ? "tariff unknown" : null;
+    const why = blocked || time || (waiting ? "off-peak" : null);
+    return { ...tile, look: "wait", sub: why ? `Queued · ${why}` : "Requested", icon: "mdi:clock-outline", hint: `${waiting && !blocked ? "Waits for off-peak. " : ""}${tile.hint}` };
   }
   return { ...tile, look: "off", sub: "Off", icon: "mdi:radiator-off" };
 }
@@ -1201,31 +1225,53 @@ export function homeTiles(hass, config) {
 export function homeMoney(result) {
   const today = result?.today;
   const yesterday = result?.yesterday;
-  const part = (p) => (p && p.missingHours > 0 ? ` · ${p.missingHours} h missing` : "");
+  const part = (hours) => (hours > 0 ? ` · ${hours} h missing` : "");
   const kwh = (value) => (value === null || value === undefined ? "no data" : `${value.toFixed(value < 10 ? 2 : 1)} kWh`);
   const item = (id, label, value, assumed, sub) => ({ id, label, text: fmtSigned(value, assumed), cls: moneyClass(value), sub });
   return {
     items: [
-      item("import", "Import cost", today && today.importCost !== null ? -today.importCost : null, today?.importAssumed, today ? `${kwh(today.importKwh)}${part(today)}` : "loading"),
-      item("export", "Export credit", today ? today.exportCredit : null, today?.exportAssumed, today ? `${kwh(today.exportKwh)}${part(today)}` : "loading"),
-      item("net", "Net today", today ? today.net : null, today?.assumed, today ? `so far${part(today)}` : "loading"),
-      item("yesterday", "Net yesterday", yesterday ? yesterday.net : null, yesterday?.assumed, yesterday ? `full day${part(yesterday)}` : "loading"),
+      item("import", "Import cost", today && today.importCost !== null ? -today.importCost : null, today?.importAssumed, today ? `${kwh(today.importKwh)}${part(today.importMissing)}` : "loading"),
+      item("export", "Export credit", today ? today.exportCredit : null, today?.exportAssumed, today ? `${kwh(today.exportKwh)}${part(today.exportMissing)}` : "loading"),
+      item("net", "Net today", today ? today.net : null, today?.assumed, today ? `so far${part(today.missingHours)}` : "loading"),
+      item("yesterday", "Net yesterday", yesterday ? yesterday.net : null, yesterday?.assumed, yesterday ? (yesterday.missingHours > 0 ? `${yesterday.missingHours} h missing` : "full day") : "loading"),
     ],
     note: result?.rates?.reason
       ? `Costs withheld: ${result.rates.reason}.`
-      : result?.rates?.exportReason
-        ? `Export credit withheld: ${result.rates.exportReason.replace(/ \([^)]*\)$/, "")}.`
-        : result?.rates?.notes?.length
-          ? "Import price not confirmed: your list and the controller's tariff differ."
-          : "",
+      : [
+          result?.rates?.exportReason ? `Export credit withheld: ${result.rates.exportReason.replace(/ \([^)]*\)$/, "")}.` : "",
+          result?.rates?.notes?.length ? "Import price not confirmed: your list and the controller's tariff differ." : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
   };
+}
+
+export const MONEY_STALE_MS = 15 * 60e3;
+
+/** What the money card shows now: a failed refresh is said, and old or previous-day figures are withdrawn. */
+export function moneyView(result, { failed = false, loadedAt = 0, now = Date.now(), timeZone = DEFAULT_TIMEZONE } = {}) {
+  if (!result) {
+    const model = homeMoney(null);
+    if (failed) model.note = "The energy statistics could not be read.";
+    return model;
+  }
+  const at = new Date(loadedAt).toLocaleTimeString("en-AU", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  if (now - loadedAt > MONEY_STALE_MS || (result.dayStart !== undefined && startOfLocalDay(now, timeZone) !== result.dayStart)) {
+    const model = homeMoney(null);
+    for (const item of model.items) item.sub = "not updated";
+    model.note = `Figures not updated since ${at}.`;
+    return model;
+  }
+  const model = homeMoney(result);
+  if (failed) model.note = `Latest refresh failed; figures from ${at}.`;
+  return model;
 }
 
 const HOME_CSS = `
   :host{display:block;--u:11px}
   *{box-sizing:border-box}
   .grid{display:grid;gap:calc(var(--u)*.7);padding:calc(var(--u)*.55) calc(var(--u)*.7);max-width:1480px;margin:0 auto;
-    grid-template-columns:minmax(0,1.04fr) minmax(0,1fr);grid-template-rows:1fr auto;grid-template-areas:"left right" "strip strip"}
+    grid-template-columns:minmax(0,1.04fr) minmax(0,1fr);grid-template-rows:1fr auto;grid-template-areas:"left right" "strip right"}
   .col{display:flex;flex-direction:column;gap:calc(var(--u)*.7);min-width:0;min-height:0}
   #left{grid-area:left}#right{grid-area:right}#c-strip{grid-area:strip}
   .cell{min-width:0;min-height:0;display:flex;flex-direction:column}
@@ -1246,7 +1292,7 @@ const HOME_CSS = `
   .fig .k{font-size:max(12px,calc(var(--u)*1));color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .fig .v{font-size:max(19px,calc(var(--u)*1.85));font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--primary-text-color);white-space:nowrap}
   .fig .v.neg{color:var(--error-color,#e53935)}.fig .v.pos{color:var(--success-color,#43a047)}
-  .fig .s{font-size:max(11.5px,calc(var(--u)*.95));color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .fig .s{font-size:max(11.5px,calc(var(--u)*.95));color:var(--secondary-text-color);line-height:1.25}
   .warn{font-size:max(12px,calc(var(--u)*1));color:var(--warning-color,#fb8c00);line-height:1.3}
   .tg{display:flex;flex-direction:column;gap:calc(var(--u)*.35);min-height:0;flex:1 1 auto}
   .tg[data-group=doors]{flex:0 0 auto}
@@ -1265,6 +1311,7 @@ const HOME_CSS = `
   .tile.na ha-icon,.tile.na .s{color:var(--secondary-text-color)}
   .tile.bad{background:#b3261e;border-color:#ff8a80;color:#fff}.tile.bad ha-icon,.tile.bad .s{color:#fff}
   .tile.static{cursor:default}
+  .tg.many .tile{min-height:max(50px,calc(var(--u)*4.1));padding-block:calc(var(--u)*.45);row-gap:0}
   .tg[data-group=doors] .tile{grid-template-columns:auto minmax(0,1fr) auto;align-content:center;min-height:max(48px,calc(var(--u)*3.6))}
   .tg[data-group=doors] .tile .s{grid-column:auto;font-weight:600}
   .tile:focus-visible{outline:3px solid var(--primary-color);outline-offset:1px}
@@ -1403,6 +1450,7 @@ class ThermowattHomePage extends BaseUi {
     const tile = this._tiles?.get(id);
     if (!tile) return;
     if (id.startsWith("door:")) return void (this._config.tiles.doors?.path && navigateTo(this._config.tiles.doors.path));
+    if (tile.nav) return void navigateTo(tile.nav);
     const action = tile.action;
     if (!action) return;
     // still the same control and direction after any confirmation: a state change in between cancels the tap
@@ -1425,13 +1473,14 @@ class ThermowattHomePage extends BaseUi {
       this._keys = { money: this._keys.money, layout };
       card.innerHTML = groups
         .map((g) => {
-          const cols = g.id === "doors" ? 2 : g.id === "lights" ? Math.min(4, Math.max(3, g.tiles.length)) : 4;
+          const n = g.tiles.length;
+          const cols = g.id === "doors" ? 2 : g.id !== "lights" ? 4 : n === 5 || n === 6 ? 3 : Math.min(4, Math.max(3, n));
           const body = g.tiles.length
             ? `<div class="tr" style="--cols:${cols}">${g.tiles.map((t) => `<button type="button" class="tile" data-tile="${escapeHtml(t.id)}"></button>`).join("")}</div>`
             : '<div class="empty">None configured.</div>';
           const path = g.id === "bathrooms" ? "bathrooms" : this._config.tiles.doors?.path || "lights-doors";
           const head = `<button type="button" class="th" data-nav="${escapeHtml(path)}"><span class="t">${escapeHtml(g.title)}</span><span class="hint">${g.id === "doors" ? "monitoring only ›" : "›"}</span></button>`;
-          return `<div class="tg" data-group="${g.id}">${head}${body}</div>`;
+          return `<div class="tg${g.id === "lights" && n > 4 ? " many" : ""}" data-group="${g.id}">${head}${body}</div>`;
         })
         .join("");
     }
@@ -1441,7 +1490,7 @@ class ThermowattHomePage extends BaseUi {
       const button = buttons.get(id);
       if (!button || this._keys[id] === key) continue;
       this._keys[id] = key;
-      const inert = !t.action && !id.startsWith("door:");
+      const inert = !t.action && !t.nav && !id.startsWith("door:");
       button.className = `tile ${t.look}${inert ? " static" : ""}`;
       button.setAttribute("aria-disabled", inert ? "true" : "false");
       button.setAttribute("aria-label", `${t.name}: ${t.sub}${t.hint ? `. ${t.hint}` : ""}`);
@@ -1452,8 +1501,7 @@ class ThermowattHomePage extends BaseUi {
   _paintMoney() {
     const card = this._root.getElementById("money");
     if (!card) return;
-    const model = homeMoney(this._money);
-    if (this._moneyError && !this._money) model.note = "The energy statistics could not be read.";
+    const model = moneyView(this._money, { failed: this._moneyError, loadedAt: this._moneyLoadedAt, timeZone: this._config.timezone });
     const key = JSON.stringify(model);
     if (this._keys.money === key) return;
     this._keys.money = key;
@@ -1476,6 +1524,7 @@ class ThermowattHomePage extends BaseUi {
     loadHouseCost(this._hass, { timezone: this._config.timezone, ...cost }, now)
       .then((result) => {
         this._money = result;
+        this._moneyLoadedAt = Date.now();
         this._moneyError = false;
       })
       .catch(() => {
@@ -2460,6 +2509,7 @@ const DE_CSS = `
   table.cost thead th{border-top:0;font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--secondary-text-color);white-space:normal}
   table.cost th[scope=row]{text-align:left;font-weight:500;font-size:14px;color:var(--primary-text-color)}
   table.cost small{display:block;font-size:12px;font-weight:400;color:var(--secondary-text-color)}
+  table.cost small.part{display:inline-block}
   table.cost tr.sel th[scope=row]{color:var(--primary-color)}
   table.cost td.none{text-align:left;color:var(--secondary-text-color);font-size:13px;white-space:normal}
   table.cost .money{font-size:15.5px;font-weight:600;color:var(--primary-text-color)}
@@ -2915,17 +2965,18 @@ export function resolveRates(states, config, now = Date.now(), timeZone = DEFAUL
   const offpeak = price(live.offpeak);
   const peak = price(live.peak);
   const feedIn = price(live.feed_in);
-  if (!problem && (offpeak === null || peak === null)) problem = "the controller's import prices are unavailable";
+  const importProblem = problem || (offpeak === null || peak === null ? "the controller's import prices are unavailable" : null);
+  const exportProblem = problem || (feedIn === null ? "the controller's feed-in price is unavailable" : null);
   const today = localDateKey(now, timeZone);
   const fromToday = (off, on) => [{ effective_from: today, offpeak: off, peak: on }];
-  const rates = dated || (problem ? null : fromToday(offpeak, peak));
-  const exportRates = datedExport || (problem || feedIn === null ? null : fromToday(feedIn, feedIn));
+  const rates = dated || (importProblem ? null : fromToday(offpeak, peak));
+  const exportRates = datedExport || (exportProblem ? null : fromToday(feedIn, feedIn));
   const notes = [];
   const differs = (entry, off, on) => entry && off !== null && on !== null && (Math.abs(entry.offpeak - off) > 1e-9 || Math.abs(entry.peak - on) > 1e-9);
-  if (!problem && ((dated && differs(ratesAt(now, dated, timeZone), offpeak, peak)) || (datedExport && differs(ratesAt(now, datedExport, timeZone), feedIn, feedIn)))) {
+  if (((dated && differs(ratesAt(now, dated, timeZone), offpeak, peak)) || (datedExport && differs(ratesAt(now, datedExport, timeZone), feedIn, feedIn)))) {
     notes.push("The controller's current price differs from the dated price list in the dashboard mapping; the dated list is used.");
   }
-  return { rates, exportRates, reason: rates ? null : problem, exportReason: exportRates ? null : problem || "the controller's feed-in price is unavailable", notes };
+  return { rates, exportRates, reason: rates ? null : importProblem, exportReason: exportRates ? null : exportProblem, notes };
 }
 
 /**
@@ -2956,22 +3007,28 @@ export function periodCost({ importBuckets, exportBuckets, from, to, now = Date.
     exportAssumed: exp.assumed,
     net: imp.value !== null && exp.value !== null ? exp.value - imp.value : null,
     assumed: imp.assumed || exp.assumed,
+    importMissing: imp.missing,
+    exportMissing: exp.missing,
     missingHours: Math.max(imp.missing, exp.missing),
   };
 }
 
 /**
- * Daily supply charges for every local day of [from, to) that has started. `schedule` = [{effective_from, per_day}].
+ * Daily supply charges for every local day of [from, to) that has started (a window starting mid-day, such as the
+ * last 24 hours, is charged pro rata). `schedule` = [{effective_from, per_day}].
  * null when none is configured (no bill estimate is shown; nothing is assumed).
  */
 export function supplyCharge(schedule, from, to, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
   if (!Array.isArray(schedule) || !schedule.length) return null;
   const prices = schedule.map((entry) => ({ effective_from: entry.effective_from, offpeak: entry.per_day, peak: entry.per_day }));
   const out = { total: 0, days: 0, assumed: false };
+  const rolling = from !== startOfLocalDay(from, timeZone);
   for (let day = startOfLocalDay(from, timeZone); day < Math.min(to, now); day = shiftDay(day, 1, timeZone)) {
     const price = ratesAt(day, prices, timeZone);
-    out.total += Number(price.peak);
-    out.days += 1;
+    const next = shiftDay(day, 1, timeZone);
+    const share = rolling ? Math.max(0, Math.min(to, now, next) - Math.max(from, day)) / (next - day) : 1;
+    out.total += Number(price.peak) * share;
+    out.days += share;
     if (price.assumed) out.assumed = true;
   }
   return out;

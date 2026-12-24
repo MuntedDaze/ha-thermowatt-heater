@@ -30,11 +30,15 @@ weather:
 # automatically. A relay-wired light can be listed by its switch entity. Camera infrared lights and
 # illuminators are never shown, even if listed. To add a light, add a line and regenerate. A switch given the
 # Home Assistant label `show_as_light` is also shown; a light with `exclude_label` is hidden.
+# A Tapo relay that switches a light is a `switch`: list it here, or give it that label. Do not also make a
+# "light" helper from it (the same lamp would exist twice). `never` = relays that are not lights and can never
+# be shown or switched by "all off", even if labelled (the bathroom fan and towel relays are added to it).
 lights:
   household:
     - {entity: light.dining_room_light, name: Dining room}
     - {entity: light.living_room_light, name: Living room}
     - {entity: light.bubble_lamp, name: Bubble lamp}
+  never: [switch.garage]            # the garage door pulse relay
   exclude: []
   exclude_label: hide_from_dashboard
 # Bathrooms: `name` is the display name used by the Tapo Smart Controller (its entity IDs derive from it).

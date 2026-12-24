@@ -79,7 +79,7 @@ The Home card measures the space it has and sizes itself to it: two columns from
 * **Grid money:** today's import cost, export credit and net, and yesterday's net. Net is **export credit minus import
   cost**: red negative is money spent, green positive is money earned. These are variable energy costs from recorder
   statistics, **not a bill** (no daily supply charge). `≈` marks a price not confirmed for that date, and missing
-  hours are stated. See *Energy costs* below.
+  hours are stated. Prices: see [DEVICE_ENERGY.md](DEVICE_ENERGY.md).
 * **Weather:** current conditions and seven days.
 * **Lights:** one tile per light in `lights.household`; tap to toggle.
 * **Bathrooms:** fan and towel-rail tiles. A fan tap starts or cancels the Tapo controller's **own timed manual run**;
@@ -115,16 +115,36 @@ either value. The **Tapo Controller Settings** button opens the integration's ow
 
 ## Lights (an explicit household list)
 
-The dashboard shows **only the lights listed in `lights.household`** in `homeowner/home_mapping.yaml`, on Home, on
-Lights & Doors, in the counts and in *All displayed lights off*. To add or remove a light, edit that list,
-regenerate with `tools/build_home_dashboard.py` and paste the dashboard again. A lamp on a smart plug or relay is a
-`switch`; list it the same way, or give it the label `show_as_light`.
+The dashboard shows **only explicit household lights**, on Home, on Lights & Doors, in the counts and in *All
+displayed lights off*. A light is explicit when it is listed in `lights.household` in `homeowner/home_mapping.yaml`
+or is a switch you have given the label `show_as_light`.
+
+**Lights switched by a Tapo relay** appear in Home Assistant as `switch` entities. Add the label and they show at
+once, with the same tiles, with nothing to regenerate: **Settings → Areas, labels & zones → Labels** (create
+`show_as_light` once), then **Settings → Devices & services → Entities**, open the relay's switch and add the label.
+(Or list its entity ID under `lights.household` to fix its order.) Do not use *Show as light* on the switch: that
+creates a second entity for the same lamp. A tile shows the relay's reported state, so a wall switch is reflected
+once the TP-Link integration reports it. Nothing about the relay, its physical switch or its Tapo Smart Actions changes.
+
+The bathroom fan and towel-rail relays, the garage door relay (`lights.never`) and the controllers' own switches are
+never lights, even if labelled.
 
 **Camera lights** (infrared, illuminator, night vision, or any light belonging to a camera or camera integration) are
 never shown, counted or switched here, including in troubleshooting lists. This only filters the dashboard: no
 camera entity, camera dashboard or recording setting is changed.
 
 (The generic profile has no household list and still discovers lights automatically.)
+
+### Room for a lighting controller (not built)
+
+Automation (motion delays, garage-aware outdoor lights, sunset and sunrise, manual overrides, diagnostics) is planned
+for the Tapo Smart Controller and is **not** part of this dashboard. The dashboard is ready for it in this way:
+
+* The household list and label stay the one definition of "a household light". Tiles keep switching the light entity
+  itself, so manual control does not depend on the controller.
+* Controller settings and diagnostics belong on **Lights & Doors**, as the controller's own entities, the way the
+  Bathrooms page shows the fan and towel settings. Home stays on/off only.
+* The controller should refer to the existing light and switch entities, not create duplicates of them.
 
 **A light that is missing.** The **Lights** page lists every light Home Assistant has loaded that is not shown,
 with the reason (hidden, diagnostic entity, label, group, duplicate, unavailable, excluded). A **lamp on a smart

@@ -32,6 +32,12 @@ views:
           name: Living room
         - entity: light.bubble_lamp
           name: Bubble lamp
+        never:
+        - switch.garage
+        - switch.main_fan
+        - switch.main_towel_rail
+        - switch.ensuite_fan
+        - switch.ensuite_towel_rail
       bathrooms:
       - name: Main Bathroom
         fan_running: binary_sensor.tapo_smart_controller_main_bathroom_fan_running
@@ -1614,6 +1620,12 @@ views:
           name: Living room
         - entity: light.bubble_lamp
           name: Bubble lamp
+        never:
+        - switch.garage
+        - switch.main_fan
+        - switch.main_towel_rail
+        - switch.ensuite_fan
+        - switch.ensuite_towel_rail
         diagnostics: true
         title: Lights
         all_off: true

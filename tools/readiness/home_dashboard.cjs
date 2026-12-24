@@ -132,7 +132,12 @@ async function main() {
       if (name === "desktop" || name === "phone") {
         await go("home");
         const tile = (id) => page.locator(`thermowatt-home-page button[data-tile="${id}"]`);
-        await expect(page.locator("thermowatt-home-page button[data-tile]")).toHaveCount(9);
+        await expect(page.locator("thermowatt-home-page button[data-tile]")).toHaveCount(10);
+        // a labelled relay is a light like any other; a garage relay never is, even if labelled
+        await expect(tile("switch.garage")).toHaveCount(0);
+        await clear();
+        await tile("switch.toilet_light").click();
+        await assertCall("homeassistant.toggle", "switch.toilet_light");
         await expect(page.locator('[data-money="import"] .v')).toContainText("$");
         await expect(page.locator('[data-money="yesterday"] .v')).toContainText("$");
         await expect(page.getByText(/infrared|illuminator/i)).toHaveCount(0);
@@ -165,6 +170,15 @@ async function main() {
         await setState(fanRunning, "unavailable");
         await expect(tile("Main Bathroom:fan")).toHaveClass(/\bna\b/);
         await setState(fanRunning, "off");
+        // adding a run to a fan that is already running asks first
+        await accept(tile("Ensuite:fan"), "switch.turn_on", "switch.tapo_smart_controller_ensuite_fan_manual_override", "Start timed run");
+        // a fault is shown, never commanded
+        await setState(`sensor.${BATH}_fan_status`, "fault_relay");
+        await clear();
+        await tile("Main Bathroom:fan").click();
+        await expect(page).toHaveURL(`${base}/bathrooms`);
+        expect(await calls()).toEqual([]);
+        await setState(`sensor.${BATH}_fan_status`, "idle");
 
         await go("hot-water");
         await setState(automatic, "on");

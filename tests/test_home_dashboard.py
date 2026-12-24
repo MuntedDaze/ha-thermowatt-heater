@@ -1224,6 +1224,37 @@ def test_import_prices_stay_as_listed_and_the_controller_supplies_the_rest(home)
         assert price not in generated, price
 
 
+def test_fan_towel_and_garage_relays_can_never_be_lights(monkeypatch):
+    mapping = build.load_mapping()
+    never = build.never_lights(mapping)
+    assert {"switch.garage", "switch.main_fan", "switch.ensuite_towel_rail"} <= set(never)
+    card = next(c for c in _find(build.build_dashboard(mapping=mapping)[0], build.LIGHTS_CARD))
+    assert card["never"] == never
+    mapping["lights"]["household"].append({"entity": "switch.main_fan"})
+    with pytest.raises(ValueError, match="not lights"):
+        build.build_dashboard(mapping=mapping)
+
+
+def _find(node, kind):
+    if isinstance(node, dict):
+        if node.get("type") == kind:
+            yield node
+        for value in node.values():
+            yield from _find(value, kind)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _find(value, kind)
+
+
+def test_a_relay_light_in_the_native_fallback_uses_its_own_domain(monkeypatch):
+    mapping = build.load_mapping()
+    mapping["lights"]["household"] = [{"entity": "switch.hall_relay", "name": "Hall"}]
+    monkeypatch.setattr(build, "load_mapping", lambda *args, **kwargs: mapping)
+    data, _ = build.build_dashboard(custom=False)
+    text = json.dumps(data)
+    assert "switch.toggle" in text and "light-brightness" not in text
+
+
 def test_dated_prices_and_supply_charges_are_validated(tmp_path):
     assert build._supply_charges([{"effective_from": "2026-07-01", "per_day": 1.2}]) == [
         {"effective_from": "2026-07-01", "per_day": 1.2}

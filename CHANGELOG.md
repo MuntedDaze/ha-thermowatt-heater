@@ -7,7 +7,8 @@
   status. Hot water details, humidity and temperature, sliders and graphs stay on their own pages.
 - Energy page: cost table for today, yesterday, this week, last week, this month and last month, with historical
   dated prices, missing hours, the current hour, and an optional supply charge (never assumed).
-- Lights come from an explicit household list; camera infrared and illuminator lights never appear.
+- Lights come from an explicit household list, plus relay switches labelled `show_as_light`; camera infrared and
+  illuminator lights, fan, towel-rail and garage relays never appear.
 - Export credit reads the controller's verified feed-in price. Import prices are unchanged pending owner
   confirmation (see `docs/owner/DEVICE_ENERGY.md`).
 - No controller, automation, integration, camera or heater-cloud change. Cost figures read recorder statistics only.

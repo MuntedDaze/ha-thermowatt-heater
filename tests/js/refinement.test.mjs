@@ -430,6 +430,11 @@ test("resolveRates uses the controller's prices only while its tariff checks hol
   assert.match(unverified.reason, /sensor\.verified is unverified/);
   const offline = mod.resolveRates({ ...states, "number.peak": { state: "unavailable" } }, { live_rates: live }, now, TZ);
   assert.equal(offline.rates, null);
+  // with a dated import list, an unreadable controller import price withholds nothing and hides no disagreement
+  const listed = mod.resolveRates({ ...states, "number.peak": { state: "unavailable" } }, { rates: RATES, live_rates: live }, now, TZ);
+  assert.deepEqual([listed.rates, listed.exportRates[0].offpeak, listed.exportReason], [RATES, 0.09, null]);
+  const otherClock = mod.resolveRates({ ...states, "sensor.verified": { state: "unverified" } }, { rates: RATES, live_rates: live }, now, TZ);
+  assert.equal(otherClock.notes.length, 1);
   const dated = mod.resolveRates(states, { rates: RATES, live_rates: live }, now, TZ);
   assert.equal(dated.rates, RATES); // the dated history wins; a difference is reported, not hidden
   assert.equal(dated.notes.length, 1);
@@ -443,6 +448,8 @@ test("supply charges count every started local day, and are absent unless config
   assert.equal(s.days, 3); // Monday, Tuesday and today
   near(s.total, 3.75);
   assert.equal(s.assumed, false);
+  const day = mod.supplyCharge([{ effective_from: "2026-01-01", per_day: 1.2 }], now - 24 * HOUR, now, now, TZ);
+  near(day.total, 1.2); // the last 24 hours are one day's charge, not one for each date they touch
 });
 
 test("signed money: spent is negative, earned positive, unknown is a dash", () => {

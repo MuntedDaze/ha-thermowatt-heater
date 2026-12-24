@@ -1502,6 +1502,18 @@ def household_lights(mapping):
     return out
 
 
+def never_lights(mapping):
+    """Relays that are never lights: `lights.never` plus the bathrooms' own fan and towel-rail relays."""
+    out = [str(x) for x in (mapping.get("lights") or {}).get("never") or []]
+    for bathroom in mapping.get("bathrooms") or []:
+        original = bathroom.get("original") or {}
+        for key in ("fan", "towel"):
+            entity = (original.get(key) or {}).get("entity")
+            if entity:
+                out.append(str(entity))
+    return list(dict.fromkeys(out))
+
+
 def lights_card(ent, columns=12):
     """The household list when the mapping gives one (nothing else is shown), else discovery at run time.
 
@@ -1509,6 +1521,10 @@ def lights_card(ent, columns=12):
     """
     cfg = ent.mapping.get("lights") or {}
     listed = household_lights(ent.mapping)
+    never = never_lights(ent.mapping)
+    wrong = [entity for entity, _ in listed if entity in never]
+    if wrong:
+        raise ValueError(f"lights.household lists relays that are not lights: {wrong}")
     card = {
         "type": LIGHTS_CARD,
         "discover": not listed and cfg.get("discover", True) is not False,
@@ -1524,6 +1540,8 @@ def lights_card(ent, columns=12):
     exclude = [str(x) for x in cfg.get("exclude") or []]
     if exclude:
         card["exclude"] = exclude
+    if never:
+        card["never"] = never
     names = {str(k): str(v) for k, v in (cfg.get("names") or {}).items()}
     if names:
         card["names"] = names
@@ -1857,15 +1875,16 @@ def build_views_native(ent):
     )
     for light, label in light_names.items():
         ent.used[str(light)] = "home_mapping"
+        domain = str(light).split(".")[0]
         lights.append(
             tile(
                 str(light),
                 str(label),
                 "mdi:lightbulb",
                 "blue",
-                tap=call("light.toggle", str(light)),
+                tap=call(f"{domain}.toggle", str(light)),
                 columns=6,
-                features=[{"type": "light-brightness"}],
+                features=[{"type": "light-brightness"}] if domain == "light" else None,
             )
         )
     if not lights:

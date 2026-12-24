@@ -210,6 +210,21 @@ def build_states(ids, scenario):
             supported_color_modes=["brightness"],
             brightness=255,
         )
+    # lights switched by relays: switches the owner has labelled as lights
+    if scenario in ("midday", "faults", "deferred"):
+        for key, name, on in (
+            ("toilet_light", "Toilet", False),
+            ("garage_outside_lights", "Garage outside", True),
+            ("front_door_light", "Front door outside", scenario != "faults"),
+        ):
+            state = (
+                "unavailable"
+                if scenario == "faults" and key == "toilet_light"
+                else "on"
+                if on
+                else "off"
+            )
+            s[f"switch.{key}"] = A(state, friendly_name=name, harness_labels=["show_as_light"])
     # camera lights (never on the dashboard) and the controller's verified tariff settings
     for camera in ("camera_a", "camera_b"):
         for kind in ("infrared", "illuminator"):
