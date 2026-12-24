@@ -27,7 +27,6 @@ const mode = `sensor.${HW}_hot_water_operating_mode`;
 const supervision = `sensor.${HW}_automatic_control_state`;
 const automatic = `switch.${HW}_automatic_heater_control`;
 const boost = `switch.${HW}_enable_optional_solar_boost`;
-const start = `button.${HW}_start_guest_mode_12_h`;
 const cancel = `button.${HW}_cancel_guest_mode`;
 const hold = `button.${HW}_hold_heater_owner_override`;
 const resume = `button.${HW}_resume_automatic_control`;
@@ -132,20 +131,40 @@ async function main() {
 
       if (name === "desktop" || name === "phone") {
         await go("home");
-        await setState(mode, "automatic");
-        await setState(start, "unknown"); // HA button has no last-pressed time yet
-        const homeStart = action("12 h 62 °C override");
-        await homeStart.click();
-        await expect(confirm().getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
-        await confirm().getByRole("button", { name: "Cancel", exact: true }).click();
+        const tile = (id) => page.locator(`thermowatt-home-page button[data-tile="${id}"]`);
+        await expect(page.locator("thermowatt-home-page button[data-tile]")).toHaveCount(9);
+        await expect(page.locator('[data-money="import"] .v')).toContainText("$");
+        await expect(page.locator('[data-money="yesterday"] .v')).toContainText("$");
+        await expect(page.getByText(/infrared|illuminator/i)).toHaveCount(0);
+        // a light tile toggles that light only
+        await clear();
+        await tile("light.living_room_light").click();
+        await assertCall("light.toggle", "light.living_room_light");
+        // doors are monitoring only: a tap opens their page and commands nothing
+        await clear();
+        await tile("door:garage").click();
+        await expect(page).toHaveURL(`${base}/lights-doors`);
         expect(await calls()).toEqual([]);
-        await homeStart.click();
-        await setState(mode, "holiday");
-        await expect(homeStart).toHaveCount(0);
-        await confirm().getByRole("button", { name: "Confirm" }).click();
-        expect(await calls()).toEqual([]);
-        await setState(mode, "automatic");
-        await accept(homeStart, "button.press", start);
+        await go("home");
+        // the fan tile uses the controller's timed override
+        await setState(fanRunning, "off");
+        await setState(fan, "off");
+        await clear();
+        await tile("Main Bathroom:fan").click();
+        await assertCall("switch.turn_on", fan);
+        // the towel tile asks first, and a queued rail is never shown as heating
+        await setState(towel, "off");
+        await setState(towelHeating, "off");
+        await accept(tile("Main Bathroom:towel"), "switch.turn_on", towel, "Request drying");
+        await setState(towel, "on");
+        await setState(`sensor.${BATH}_towel_rail_remaining_time`, "3h 10m", { waiting_for_off_peak: true, remaining_seconds: 11400 });
+        await expect(tile("Main Bathroom:towel")).toHaveClass(/\bwait\b/);
+        await expect(tile("Main Bathroom:towel")).toContainText("Queued");
+        await setState(towel, "off");
+        // an unavailable control cannot be tapped into a command
+        await setState(fanRunning, "unavailable");
+        await expect(tile("Main Bathroom:fan")).toHaveClass(/\bna\b/);
+        await setState(fanRunning, "off");
 
         await go("hot-water");
         await setState(automatic, "on");

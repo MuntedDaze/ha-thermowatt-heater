@@ -133,10 +133,10 @@ section shows both totals. (A device whose own day does not start at Hobart midn
   assigned to the tariff in force at the start of that bucket, not the current tariff. Windows are hour-aligned,
   so allocation is exact at these resolutions.
 * **Rates in one place:** `device_energy.rates` in `homeowner/home_mapping.yaml` (currently off-peak **$0.1419** and
-  peak **$0.1907** per kWh). The list is **append-only**: when prices change, add an entry with its `effective_from`
-  date; earlier periods keep the rate that applied then, so history is never silently recalculated. Every entry
-  is validated (finite, non-negative prices; a real `YYYY-MM-DD` date; no duplicate dates), by the generator and again by
-  the card.
+  peak **$0.1907** per kWh), shared with the Home and Energy money figures. The list is **append-only**: when prices
+  change, add an entry with its `effective_from` date; earlier periods keep the rate that applied then. Every entry is
+  validated (finite, non-negative prices; a real `YYYY-MM-DD` date; no duplicate dates), by the generator and again by
+  the card. With `rates: []` and `controller_tariff: true` the controller's verified off-peak and peak prices are used.
 * **Assumed historical rates:** only the *current* prices are confirmed, not the date they started, so the owner
   entry has `effective_from: null`. Costs for any period before a dated entry (here: all of them) are valued at the
   earliest listed price and marked **≈** with an explanatory note; they are **not verified historical costs**. kWh
@@ -246,12 +246,22 @@ was used). They are **not Aurora charges**: no supply charge, no feed-in credit,
 bought from the grid. They are labelled "estimated" and, because the date the current prices started has not been
 confirmed (`effective_from: null`), every historical figure is shown with `≈` as an **assumed** rate.
 
-**Please check the prices:** `homeowner/home_mapping.yaml` lists off-peak $0.1419 and peak $0.1907 per kWh for this
-card, while the Thermowatt controller's own tariff settings (`custom_components/thermann_shadow/config.py`, used for
-heater economics) are off-peak $0.1702 and peak $0.361878. The two sets of prices disagree and I cannot verify either
-against your Aurora account. They are left as they are, and the costs stay labelled as assumptions until you confirm
-the correct rates and the date they started (then add an entry with that `effective_from`).
+### Two price sources disagree (owner confirmation needed)
 
+| Consumer | Off-peak | Peak | Feed-in | Read from |
+| --- | --- | --- | --- | --- |
+| Dashboard import costs (`rates` in the mapping) | 0.1419 | 0.1907 | none | `homeowner/home_mapping.yaml` |
+| Thermowatt controller (heater economics) | 0.1702 | 0.361878 (shoulder 0.1702) | 0.09276 | its saved settings, verified |
+| EMHASS (optimisation and load cost forecast) | 0.1702 | 0.361878 | 0.09276 | its options and the forecast payload in `configuration.yaml` |
+
+(AUD per kWh, from the 2 December 2026 configuration snapshot.) Nothing was changed: the dashboard keeps pricing
+imports from its own list, marked `≈`, and says on screen that the two differ. **Export credit** uses the
+controller's configured feed-in price, the only feed-in figure that exists. Confirm which import prices are on the
+Aurora account and the date they started:
+
+* **The controller's are right:** set `rates: []` in the mapping (or add them as a dated entry) and regenerate.
+* **The mapping's are right:** correct the prices in the Thermowatt and EMHASS settings yourself; the dashboard
+  never writes them.
 
 ## Periods, coverage and the subset balance (December 2026)
 

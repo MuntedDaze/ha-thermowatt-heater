@@ -1,5 +1,17 @@
 # Changelog
 
+## Dashboard: everyday Home page and energy costs (not released)
+
+- Home keeps the power flow, today's energy, seven-day weather and system strip, and adds grid money (today's import
+  cost, export credit and net; yesterday's net), household light tiles, bathroom fan and towel-rail tiles and door
+  status. Hot water details, humidity and temperature, sliders and graphs stay on their own pages.
+- Energy page: cost table for today, yesterday, this week, last week, this month and last month, with historical
+  dated prices, missing hours, the current hour, and an optional supply charge (never assumed).
+- Lights come from an explicit household list; camera infrared and illuminator lights never appear.
+- Export credit reads the controller's verified feed-in price. Import prices are unchanged pending owner
+  confirmation (see `docs/owner/DEVICE_ENERGY.md`).
+- No controller, automation, integration, camera or heater-cloud change. Cost figures read recorder statistics only.
+
 ## Controller 0.18.5 (app 1.5.1 unchanged)
 
 - **Shared energy selector & dashboard parity:** Preserve the shared

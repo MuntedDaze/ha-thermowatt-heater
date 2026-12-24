@@ -231,12 +231,15 @@ function liveKwh(state, dayStart) {
   return Number.isFinite(value) && value >= 0 && Object.hasOwn(ENERGY_UNITS, unit) ? value * ENERGY_UNITS[unit] : null;
 }
 
-export async function loadTodayEnergy(hass, today, timeZone = DEFAULT_TIMEZONE, now = Date.now()) {
-  const dayStart = startOfLocalDay(now, timeZone);
-  const result = { solar: liveKwh((hass.states || {})[today.solar], dayStart), import: null, export: null };
+/**
+ * Kilowatt-hour buckets of the house's cumulative import / export statistics from local time `from` to now: whole hours
+ * from the hourly statistics, the last few hours from the 5-minute statistics. null = no usable statistic.
+ */
+export async function loadHouseBuckets(hass, sources, from, now = Date.now()) {
+  const out = { import: null, export: null };
   const hourEnd = Math.floor(now / HOUR_MS) * HOUR_MS;
-  const ids = ["import", "export"].map((k) => today[k]).filter(Boolean);
-  if (!ids.length) return result;
+  const ids = ["import", "export"].map((k) => sources[k]).filter(Boolean);
+  if (!ids.length) return out;
   const metadata = await withTimeout(hass.callWS({ type: "recorder/get_statistics_metadata", statistic_ids: ids }));
   const factors = {};
   for (const m of Array.isArray(metadata) ? metadata : []) {
@@ -244,26 +247,38 @@ export async function loadTodayEnergy(hass, today, timeZone = DEFAULT_TIMEZONE, 
     if (Object.hasOwn(ENERGY_UNITS, unit) && m.has_sum !== false) factors[m.statistic_id] = ENERGY_UNITS[unit];
   }
   const usable = ids.filter((id) => factors[id] !== undefined);
-  if (!usable.length) return result;
-  const ask = (from, to, period) =>
+  if (!usable.length) return out;
+  const ask = (start, end, period) =>
     withTimeout(
       hass.callWS({
         type: "recorder/statistics_during_period",
-        start_time: new Date(from).toISOString(),
-        end_time: new Date(to).toISOString(),
+        start_time: new Date(start).toISOString(),
+        end_time: new Date(end).toISOString(),
         statistic_ids: usable,
         period,
         types: ["change"],
         units: { energy: "kWh" },
       })
     );
-  const hourly = hourEnd > dayStart ? await ask(dayStart - HOUR_MS, hourEnd, "hour") : {};
-  const fine = await ask(Math.max(dayStart - HOUR_MS, hourEnd - 3 * HOUR_MS), now, "5minute");
+  const hourly = hourEnd > from ? await ask(from - HOUR_MS, hourEnd, "hour") : {};
+  const fine = await ask(Math.max(from - HOUR_MS, hourEnd - 3 * HOUR_MS), now, "5minute");
   for (const key of ["import", "export"]) {
-    const id = today[key];
+    const id = sources[key];
     if (!id || factors[id] === undefined) continue;
     const source = { kind: "energy", factor: 1 };
-    const buckets = mergeBuckets(toBuckets((hourly || {})[id], source, true), toBuckets((fine || {})[id], source, true));
+    out[key] = Object.freeze(mergeBuckets(toBuckets((hourly || {})[id], source, true), toBuckets((fine || {})[id], source, true)));
+  }
+  return out;
+}
+
+export async function loadTodayEnergy(hass, today, timeZone = DEFAULT_TIMEZONE, now = Date.now()) {
+  const dayStart = startOfLocalDay(now, timeZone);
+  const result = { solar: liveKwh((hass.states || {})[today.solar], dayStart), import: null, export: null };
+  const hourEnd = Math.floor(now / HOUR_MS) * HOUR_MS;
+  const house = await loadHouseBuckets(hass, today, dayStart, now);
+  for (const key of ["import", "export"]) {
+    const buckets = house[key];
+    if (!buckets) continue;
     const total = sumKwh(buckets, dayStart, now);
     const cov = coverage(buckets, dayStart, now, now);
     const fineThrough = Math.floor(now / 300e3) * 300e3;
@@ -272,6 +287,21 @@ export async function loadTodayEnergy(hass, today, timeZone = DEFAULT_TIMEZONE, 
     result[key] = total ? { kwh: total.kwh, incomplete: cov.present !== cov.expected || !runningComplete } : null;
   }
   return result;
+}
+
+/**
+ * Today's and yesterday's import cost, export credit and net for the Home page, from the same statistics, buckets,
+ * rates and `periodCost` as the Energy page.
+ */
+export async function loadHouseCost(hass, config, now = Date.now()) {
+  const timeZone = config.timezone || DEFAULT_TIMEZONE;
+  const dayStart = startOfLocalDay(now, timeZone);
+  const yesterday = shiftDay(now, -1, timeZone);
+  const rates = resolveRates(hass.states || {}, config, now, timeZone);
+  const house = await loadHouseBuckets(hass, config, yesterday, now);
+  const period = (from, to) =>
+    periodCost({ importBuckets: house.import, exportBuckets: house.export, from, to, now, tariff: config.tariff, rates: rates.rates, exportRates: rates.exportRates, timeZone });
+  return { today: period(dayStart, shiftDay(now, 1, timeZone)), yesterday: period(yesterday, dayStart), rates, generatedAt: now, dayStart };
 }
 
 /** Solar used directly today: the package figure, only while the package says its daily meters are complete. */
@@ -345,7 +375,7 @@ class ThermowattPowerFlowCard extends Base {
       ? `ha-card{padding:calc(var(--u,11px)*1.15) calc(var(--u,11px)*1.3);gap:calc(var(--u,11px)*.6)}
         .head{min-height:0;gap:calc(var(--u,11px)*.65)}.head ha-icon{--mdc-icon-size:calc(var(--u,11px)*1.9)}
         .title{font-size:max(13.5px,calc(var(--u,11px)*1.12))}.chip{font-size:max(13.5px,calc(var(--u,11px)*1.14));padding:calc(var(--u,11px)*.2) calc(var(--u,11px)*.75)}
-        .flow{flex:none;min-height:0;max-width:none;margin:0;display:flex;align-items:center;justify-content:center}
+        .flow{flex:1 0 auto;min-height:0;max-width:none;margin:0;display:flex;align-items:center;justify-content:center}
         .flow svg{width:auto;max-width:100%;height:calc(var(--u,11px)*17.5)}
         .flow svg text{font-size:17px}.flow svg text:nth-of-type(n+1):not([font-weight]){font-size:16px}
         .kpis{margin-top:0;gap:calc(var(--u,11px)*.45)}
@@ -726,7 +756,36 @@ export function prettyEntityName(entityId) {
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : String(entityId);
 }
 
+/** Integrations whose "light" entities belong to a camera (infrared, illuminator, floodlight), not to the household. */
+const CAMERA_PLATFORMS = new Set(["dahua", "onvif", "reolink", "amcrest", "hikvision", "frigate", "unifiprotect", "generic", "ffmpeg", "mjpeg", "tapo_control", "ezviz", "imou", "foscam"]);
+const CAMERA_TEXT = /infra[\s_-]?red|illuminator|camera|night[\s_-]?vision|(^|[\s_.])ir[\s_-]?(light|led|lamp)\b/i;
+const cameraDeviceCache = new WeakMap();
+
+/** Whether an entity is part of the camera / security system: such lights are never shown or switched by the dashboard. */
+export function isCameraEntity(hass, entityId) {
+  const registry = hass.entities || {};
+  const entry = registry[entityId] || {};
+  if (CAMERA_PLATFORMS.has(entry.platform || entry.pl)) return true;
+  const device = entry.device_id || entry.di;
+  if (device) {
+    let cameras = cameraDeviceCache.get(registry);
+    if (!cameras) {
+      cameras = new Set();
+      for (const [id, other] of Object.entries(registry)) if (id.startsWith("camera.")) cameras.add(other.device_id || other.di);
+      cameraDeviceCache.set(registry, cameras);
+    }
+    if (cameras.has(device)) return true;
+  }
+  const state = (hass.states || {})[entityId];
+  return CAMERA_TEXT.test(`${entityId.split(".")[1]} ${(state && state.attributes && state.attributes.friendly_name) || ""}`);
+}
+
+/**
+ * The lights to show. `discover: false` = exactly the household list in `config.lights` (a light or a relay switch),
+ * plus switches the owner labelled `show_as_light`; anything else is listed as not shown.
+ */
 export function discoverLights(hass, config) {
+  const listedOnly = config.discover === false;
   const exclude = new Set((config.exclude || []).map(String));
   const label = config.exclude_label ? String(config.exclude_label) : "";
   const names = config.names || {};
@@ -743,9 +802,11 @@ export function discoverLights(hass, config) {
     seen.add(entityId);
     excluded.push({ entityId, name, reason });
   };
-  const consider = (entityId, pinnedName) => {
+  const consider = (entityId, pinnedName, pinned = false) => {
     if (seen.has(entityId)) return;
-    const state = states[entityId];
+    if (isCameraEntity(hass, entityId)) return void seen.add(entityId); // not household lighting: not even listed
+    const listed = listedOnly && pinned;
+    const state = states[entityId] || (listed ? { state: "unavailable", attributes: {} } : undefined);
     const entry = registry[entityId] || {};
     const attrs = (state && state.attributes) || {};
     const name = names[entityId] || pinnedName || attrs.friendly_name || prettyEntityName(entityId);
@@ -759,7 +820,7 @@ export function discoverLights(hass, config) {
     const duplicate = deviceId ? `${deviceId}|${String(name).toLowerCase()}` : null;
     if (duplicate && seenDevice.has(duplicate)) return skip(entityId, name, "A duplicate of a light already shown (same device and name)");
     if (state.state === "unavailable" || state.state === "unknown") {
-      if (!config.show_unavailable) {
+      if (!config.show_unavailable && !listed) { // a listed light keeps its place and says it is unavailable
         unavailable += 1;
         skip(entityId, name, `Currently ${state.state}`);
         return;
@@ -769,7 +830,7 @@ export function discoverLights(hass, config) {
     if (duplicate) seenDevice.add(duplicate);
     out.push({ entityId, name, state, domain: entityId.split(".")[0] });
   };
-  for (const l of config.lights || []) consider(l.entity, l.name); // pinned first, in the configured order
+  for (const l of config.lights || []) consider(l.entity, l.name, true); // pinned first, in the configured order
   // A switch (a smart plug or relay that powers a lamp) is shown as a light only when the owner gives it the
   // `show_as_light` label: Home Assistant cannot tell a lamp plug from a heater plug, so it is never guessed.
   const labelled = showLabel
@@ -778,13 +839,18 @@ export function discoverLights(hass, config) {
   const rest = [...Object.keys(states).filter((id) => id.startsWith("light.")), ...labelled].filter((id) => !seen.has(id));
   const shownName = (id) => String(names[id] || (states[id].attributes || {}).friendly_name || prettyEntityName(id));
   rest.sort((a, b) => shownName(a).localeCompare(shownName(b), undefined, { numeric: true }));
-  for (const id of rest) consider(id, null);
+  for (const id of rest) {
+    if (listedOnly && !labelled.includes(id)) {
+      if (!isCameraEntity(hass, id)) skip(id, shownName(id), "Not in the household light list (add it to the dashboard mapping to show it)");
+      seen.add(id);
+    } else consider(id, null);
+  }
   // Switches that LOOK like lamps but carry no label: never shown automatically, listed as a hint.
   const lampLike = /light|lamp|lantern|downlight|porch|garden|deck|patio|spot/i;
   const settingLike = /auto[-_ ]?(update|off)|power[-_ ]protection|led[-_ ]|night[-_ ]mode|enabled$/i;
   const candidates = [];
   for (const id of Object.keys(states)) {
-    if (!id.startsWith("switch.") || seen.has(id)) continue;
+    if (!id.startsWith("switch.") || seen.has(id) || isCameraEntity(hass, id)) continue;
     // A plug's own settings (TP-Link "Auto-update enabled", "Auto-off"...) are not lamps, whatever the plug is called.
     const entry = registry[id] || {};
     if (entry.entity_category || entry.ec || entry.hidden || entry.hb) continue;
@@ -813,7 +879,7 @@ export function isDimmable(state) {
 class ThermowattLightsCard extends BaseUi {
   setConfig(config) {
     this._config = { title: "Lights", discover: true, exclude_label: "hide_from_dashboard", show_as_light_label: "show_as_light", ...config };
-    for (const l of this._config.lights || []) if (!l || typeof l.entity !== "string" || !l.entity.startsWith("light.")) throw new Error("every pinned light needs a light entity");
+    for (const l of this._config.lights || []) if (!l || typeof l.entity !== "string" || !/^(light|switch|input_boolean)\./.test(l.entity)) throw new Error("every listed light needs a light or switch entity");
     this._key = null;
   }
 
@@ -961,12 +1027,11 @@ class ThermowattLightsCard extends BaseUi {
 /* ------------------------------------------------------------------------------------------------
  * <thermowatt-home-page>: the everyday Home page for a tablet in landscape (the primary display), as ONE card in a
  * Home Assistant "panel" view. It measures the space the browser really gives it (window height below its own top
- * edge, never the tablet's physical resolution) and lays six cards out to fit WITHOUT scrolling: energy | hot water |
- * weather and doors over bathroom 1 | bathroom 2 | lights. Type scales with the measured height inside a readable
- * range. Below 760 px wide (a phone) it is a single natural-height column. States are read only; the one control it
- * adds is the existing timed manual fan override of each bathroom (switch.turn_on / switch.turn_off on the Tapo
- * Smart Controller's own manual-override switch): it only adds demand, never interrupts automatic extraction, and
- * never touches the towel rail (status only here). Hot-water overrides are NOT offered here.
+ * edge, never the tablet's physical resolution) and fits WITHOUT scrolling: energy flow and grid money on the left,
+ * weather and household tiles on the right, system health underneath. Below 640 px (a phone) it is one column.
+ * Controls: a light tile toggles that light; a bathroom tile uses the Tapo Smart Controller's own timed manual
+ * override (fan run, towel drying) and never a relay or an original device. Doors are monitoring only. Everything
+ * goes through `runAction`.
  * ---------------------------------------------------------------------------------------------- */
 const BAD_STATES = ["unknown", "unavailable", "none", ""];
 const stateOf = (hass, entityId) => hass?.states?.[entityId];
@@ -978,105 +1043,6 @@ const niceText = (value) => {
   const text = String(value).replace(/_/g, " ").trim();
   return text ? text.charAt(0).toUpperCase() + text.slice(1).toLowerCase() : "";
 };
-const clockText = (value, timeZone) => {
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? new Date(ms).toLocaleTimeString("en-AU", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : null;
-};
-
-/** Solar boost for the Home page: Off when the setting is off, else Active / Waiting from the controller's status. */
-export function solarBoostLabel(status, enabledState) {
-  if (String(enabledState || "").toLowerCase() === "off") return { text: "Off", tone: "idle" };
-  switch (String(status || "").trim().toLowerCase()) {
-    case "active":
-      return { text: "Active", tone: "ok" };
-    case "waiting":
-    case "waiting to restart":
-    case "cooldown":
-      return { text: "Waiting", tone: "info" };
-    case "off unconfirmed":
-    case "stopping":
-      return { text: "Stopping", tone: "warn" };
-    default:
-      return { text: "—", tone: "idle" };
-  }
-}
-
-const TARIFF_TEXT = { off_peak: "Off-peak", peak: "Peak", shoulder: "Shoulder" };
-const NEXT_ACTION_TEXT = {
-  parked: "Heater off",
-  baseline_45: "Hold 45 °C",
-  normal_storage_62: "Heat to 62 °C",
-  storage_70: "Solar boost 70 °C",
-};
-
-/** Everything the hot-water card shows, in plain English. A missing value is a dash, never a guess. */
-export function hotWaterModel(hass, c, timeZone = "Australia/Hobart") {
-  const read = (key) => validState(hass, c[key]);
-  const temp = read("temperature");
-  const tempValue = temp && Number.isFinite(Number(temp.state)) ? Number(temp.state) : null;
-  const target = read("target");
-  const targetValue = target && Number.isFinite(Number(target.state)) ? Math.round(Number(target.state)) : null;
-  const mode = read("mode");
-  const auto = stateOf(hass, c.automatic);
-  const operating = read("operating");
-  const tariff = read("tariff");
-  const enabled = stateOf(hass, c.boost_enabled);
-  const boost = solarBoostLabel(read("boost") && read("boost").state, enabled && enabled.state);
-  const nextAction = read("next_action");
-  const autoState = auto ? auto.state : null;
-  // Measured element (dedicated circuit meter), shown only when the meter is mapped.
-  // Distinguishes a healthy but uncommissioned Shelly from an unavailable commissioned meter; unavailable is never idle or zero.
-  const elementSensor = c.element_state ? stateOf(hass, c.element_state) : null;
-  const qualitySensor = c.meter_quality ? stateOf(hass, c.meter_quality) : null;
-  const powerSensor = c.element_power ? stateOf(hass, c.element_power) : null;
-  const watts = readWatts(powerSensor);
-  const todayKwh = c.energy_today ? liveKwh(stateOf(hass, c.energy_today), startOfLocalDay(Date.now(), timeZone)) : null;
-  const elementValue = elementSensor ? String(elementSensor.state).toLowerCase() : null;
-  const qualityValue = qualitySensor ? String(qualitySensor.state).toLowerCase() : null;
-  const uncommissioned = qualityValue === "missing" || qualityValue === "unverified";
-  const element = !c.element_state
-    ? null
-    : elementValue === "on"
-      ? { text: watts === null ? "Heating" : `Heating ${fmtPowerKw(watts / 1000)}`, tone: "ok" }
-      : elementValue === "off"
-        ? { text: watts === null ? "Idle" : `Idle ${fmtPowerKw(watts / 1000)}`, tone: "idle" }
-        : uncommissioned && watts !== null
-          ? { text: `${fmtPowerKw(watts / 1000)} (unqualified)`, tone: "idle" }
-          : { text: "Meter unavailable", tone: "warn" };
-  const boostShort = c.boost_reason ? ((stateOf(hass, c.boost_reason) || {}).attributes || {}).short || null : null;
-  const ageState = c.age ? validState(hass, c.age) : null;
-  const ageMin = ageState && Number.isFinite(Number(ageState.state)) ? Math.round(Number(ageState.state)) : null;
-  const holdState = c.control_state ? String((stateOf(hass, c.control_state) || {}).state || "").toLowerCase() : "";
-  const control =
-    holdState === "fault_locked"
-      ? { text: "Fault: acknowledge", tone: "bad" }
-      : holdState === "owner_override"
-        ? { text: "On hold", tone: "warn" }
-        : operating && operating.state === "guest"
-      ? { text: "12 h override", tone: "warn" }
-      : autoState === "on"
-        ? { text: "Automatic on", tone: "ok" }
-        : autoState === "off"
-          ? { text: "Automatic off", tone: "warn" }
-          : { text: "Status unknown", tone: "idle" };
-  return {
-    temperature: tempValue === null ? null : tempValue.toFixed(1),
-    element,
-    energyToday: todayKwh === null ? null : fmtKwh(todayKwh),
-    ageText: ageMin === null ? null : `updated ${ageMin} min ago${ageMin > 45 ? " (stale)" : ""}`,
-    stale: ageMin !== null && ageMin > 45,
-    boostShort,
-    mode: mode ? niceText(mode.state) : null,
-    target: targetValue,
-    control,
-    tariff: tariff ? { text: TARIFF_TEXT[tariff.state] || niceText(tariff.state), tone: tariff.state === "peak" ? "warn" : tariff.state === "off_peak" ? "ok" : "idle" } : { text: "—", tone: "idle" },
-    boost,
-    lastPoll: read("last_poll") ? clockText(read("last_poll").state, timeZone) : null,
-    nextPoll: read("next_poll") ? clockText(read("next_poll").state, timeZone) : null,
-    nextAction: nextAction ? NEXT_ACTION_TEXT[nextAction.state] || niceText(nextAction.state) : null,
-  };
-}
-
 /** The manual-fan button for one bathroom: run, cancel (with the minutes left) or inert. */
 export function fanButton(manualState, remainingSeconds, configuredMinutes, fanState) {
   const manual = String(manualState || "").toLowerCase();
@@ -1122,71 +1088,210 @@ export function bathroomModel(hass, b) {
   };
 }
 
+/* ------------------------------------------------------------------------------------------------
+ * Household control tiles. A tile shows the CONFIRMED state (the light itself, or the controller's observed relay),
+ * never the tap that was just made. Looks: on | off | ok (closed) | wait | na (unavailable or unknown) | bad (fault).
+ * ---------------------------------------------------------------------------------------------- */
+const isGood = (s) => Boolean(s) && !BAD_STATES.includes(String(s.state).toLowerCase());
+const attrsOf = (s) => (s && s.attributes) || {};
+const secondsLeft = (value) => (Number.isFinite(Number(value)) && Number(value) > 0 ? `${fmtDurationShort(Math.max(60, Number(value)))} left` : null);
+
+function lightTile(hass, light) {
+  const on = light.state.state === "on";
+  const off = light.state.state === "off";
+  const pct = on && light.domain === "light" && isDimmable(light.state) ? brightnessPct(light.state) : null;
+  return {
+    id: light.entityId,
+    name: light.name,
+    look: on ? "on" : off ? "off" : "na",
+    sub: on ? (pct === null ? "On" : `On · ${pct}%`) : off ? "Off" : "Unavailable",
+    icon: on ? "mdi:lightbulb" : off ? "mdi:lightbulb-outline" : "mdi:lightbulb-question-outline",
+    action: on || off ? { domain: light.domain === "light" ? "light" : "homeassistant", service: "toggle", entity_id: light.entityId } : null,
+    hint: on ? "Tap to turn off" : off ? "Tap to turn on" : "",
+  };
+}
+
+/** The bathroom fan: the observed relay, and the controller's own timed manual override as the only action. */
+function fanTile(hass, b, name) {
+  const running = stateOf(hass, b.fan_running);
+  const manual = stateOf(hass, b.fan_switch);
+  const status = isGood(stateOf(hass, b.fan_status)) ? String(stateOf(hass, b.fan_status).state) : "";
+  const tile = { id: `${b.name}:fan`, name: `${name} fan`, action: null, hint: "" };
+  const requested = isGood(manual) && manual.state === "on";
+  if (isGood(running) && isGood(manual)) {
+    tile.action = { domain: "switch", service: requested ? "turn_off" : "turn_on", entity_id: b.fan_switch };
+    tile.hint = requested ? "Tap to cancel the timed run" : "Tap for a timed run";
+  }
+  if (status === "fault_relay" || status === "fault_sensor") return { ...tile, look: "bad", sub: status === "fault_relay" ? "Relay fault" : "Sensor fault", icon: "mdi:fan-alert" };
+  if (!isGood(running)) return { ...tile, look: "na", sub: "Unavailable", icon: "mdi:fan-remove" };
+  if (running.state === "on") {
+    const left = requested ? secondsLeft(attrsOf(manual).remaining_seconds) : null;
+    const origin = attrsOf(running).control_origin;
+    const why = status === "shower_active" ? "Auto · shower" : status === "stabilizing" || status === "cooldown" ? "Auto · drying" : origin === "wall_switch" ? "Wall switch" : origin === "automatic" ? "Auto" : "On";
+    return { ...tile, look: "on", sub: left || why, icon: "mdi:fan" };
+  }
+  return { ...tile, look: "off", sub: requested ? "Requested" : status === "max_runtime_stopped" ? "Stopped: max run" : "Off", icon: "mdi:fan-off" };
+}
+
+/** The towel rail: observed heating, the controller's waiting reason, and its own drying cycle as the only action. */
+function towelTile(hass, b, name) {
+  const heating = stateOf(hass, b.towel_heating);
+  const manual = stateOf(hass, b.towel_switch);
+  const remaining = stateOf(hass, b.towel_remaining);
+  const status = isGood(stateOf(hass, b.towel_status)) ? String(stateOf(hass, b.towel_status).state) : "";
+  const tile = { id: `${b.name}:towel`, name: `${name} towel rail`, action: null, hint: "" };
+  const requested = isGood(manual) && manual.state === "on";
+  if (isGood(heating) && isGood(manual)) {
+    tile.action = requested
+      ? { domain: "switch", service: "turn_off", entity_id: b.towel_switch }
+      : { domain: "switch", service: "turn_on", entity_id: b.towel_switch, confirm: TOWEL_CONFIRM, confirm_label: "Request drying" };
+    tile.hint = requested ? "Tap to cancel drying" : "Tap to request drying (off-peak only)";
+  }
+  if (status === "fault_relay" || (isGood(heating) && attrsOf(heating).relay_mismatch)) return { ...tile, look: "bad", sub: status === "fault_relay" ? "Relay fault" : "Check the relay", icon: "mdi:alert" };
+  if (!isGood(heating)) return { ...tile, look: "na", sub: "Unavailable", icon: "mdi:radiator-disabled" };
+  const seconds = Number(isGood(remaining) ? attrsOf(remaining).remaining_seconds : attrsOf(heating).remaining_seconds);
+  if (heating.state === "on") return { ...tile, look: "on", sub: secondsLeft(seconds) || "Heating", icon: "mdi:radiator" };
+  const waiting = status.startsWith("waiting") || Boolean(attrsOf(heating).waiting_for_off_peak || (isGood(remaining) && attrsOf(remaining).waiting_for_off_peak));
+  if (waiting || requested) {
+    const time = Number.isFinite(seconds) && seconds > 0 ? fmtDurationShort(seconds) : null;
+    const why =
+      status === "waiting_device_unavailable" ? "rail offline" : status === "waiting_tariff_unknown" ? "tariff unknown" : time || (waiting ? "off-peak" : null);
+    return { ...tile, look: "wait", sub: why ? `Queued · ${why}` : "Requested", icon: "mdi:clock-outline", hint: `${waiting ? "Waits for off-peak. " : ""}${tile.hint}` };
+  }
+  return { ...tile, look: "off", sub: "Off", icon: "mdi:radiator-off" };
+}
+
+/** Doors are monitoring only: "Closed" is never presented as "Locked", and there is no action of any kind. */
+function doorTiles(hass, doors) {
+  const garage = stateOf(hass, doors.garage_position);
+  const garageStatus = isGood(stateOf(hass, doors.garage_status)) ? String(stateOf(hass, doors.garage_status).state) : "";
+  const front = stateOf(hass, doors.front_open);
+  const position = isGood(garage) ? garage.state : "";
+  const garageTile = garageStatus.startsWith("fault")
+    ? { look: "bad", sub: "Fault", icon: "mdi:garage-alert" }
+    : position === "Closed"
+      ? { look: "ok", sub: "Closed", icon: "mdi:garage" }
+      : position === "Not closed"
+        ? { look: "on", sub: "Not closed", icon: "mdi:garage-open" }
+        : { look: "na", sub: "Unknown", icon: "mdi:garage-alert" };
+  const state = isGood(front) ? front.state : "";
+  const frontTile =
+    state === "off" ? { look: "ok", sub: "Closed", icon: "mdi:door-closed" } : state === "on" ? { look: "on", sub: "Open", icon: "mdi:door-open" } : { look: "na", sub: "Unknown", icon: "mdi:door" };
+  return [
+    { id: "door:garage", name: "Garage door", action: null, hint: "Monitoring only", ...garageTile },
+    { id: "door:front", name: "Front door", action: null, hint: "Monitoring only", ...frontTile },
+  ];
+}
+
+/** The fixed groups of Home tiles. Positions depend only on the configuration, never on states. */
+export function homeTiles(hass, config) {
+  const lights = discoverLights(hass, { exclude_label: "hide_from_dashboard", show_as_light_label: "show_as_light", ...(config.lights || {}) }).lights;
+  const bathrooms = (config.bathrooms || []).flatMap((b) => {
+    const name = String(b.name).replace(/\s*bathroom$/i, "") || String(b.name);
+    return [fanTile(hass, b, name), towelTile(hass, b, name)];
+  });
+  return [
+    { id: "lights", title: "Lights", tiles: lights.map((light) => lightTile(hass, light)) },
+    { id: "bathrooms", title: "Bathrooms", tiles: bathrooms },
+    { id: "doors", title: "Doors", tiles: config.doors ? doorTiles(hass, config.doors) : [] },
+  ];
+}
+
+/** The four money figures of the Home page. Money spent is negative; a value that cannot be known is a dash. */
+export function homeMoney(result) {
+  const today = result?.today;
+  const yesterday = result?.yesterday;
+  const part = (p) => (p && p.missingHours > 0 ? ` · ${p.missingHours} h missing` : "");
+  const kwh = (value) => (value === null || value === undefined ? "no data" : `${value.toFixed(value < 10 ? 2 : 1)} kWh`);
+  const item = (id, label, value, assumed, sub) => ({ id, label, text: fmtSigned(value, assumed), cls: moneyClass(value), sub });
+  return {
+    items: [
+      item("import", "Import cost", today && today.importCost !== null ? -today.importCost : null, today?.importAssumed, today ? `${kwh(today.importKwh)}${part(today)}` : "loading"),
+      item("export", "Export credit", today ? today.exportCredit : null, today?.exportAssumed, today ? `${kwh(today.exportKwh)}${part(today)}` : "loading"),
+      item("net", "Net today", today ? today.net : null, today?.assumed, today ? `so far${part(today)}` : "loading"),
+      item("yesterday", "Net yesterday", yesterday ? yesterday.net : null, yesterday?.assumed, yesterday ? `full day${part(yesterday)}` : "loading"),
+    ],
+    note: result?.rates?.reason
+      ? `Costs withheld: ${result.rates.reason}.`
+      : result?.rates?.exportReason
+        ? `Export credit withheld: ${result.rates.exportReason.replace(/ \([^)]*\)$/, "")}.`
+        : result?.rates?.notes?.length
+          ? "Import price not confirmed: your list and the controller's tariff differ."
+          : "",
+  };
+}
+
 const HOME_CSS = `
   :host{display:block;--u:11px}
   *{box-sizing:border-box}
-  .grid{display:grid;gap:calc(var(--u)*.8);padding:calc(var(--u)*.6) calc(var(--u)*.7);align-content:start;
-    grid-template-columns:minmax(0,1.06fr) minmax(0,1fr) minmax(0,.94fr);grid-template-rows:auto auto auto;
-    grid-template-areas:"energy hot wx" "b0 b1 wx" "strip strip strip"}
-  .grid[data-mode=two]{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"energy hot" "b0 b1" "wx wx" "strip strip"}
-  .grid[data-mode=one]{grid-template-columns:minmax(0,1fr);grid-template-areas:"strip" "energy" "hot" "b0" "b1" "wx"}
-  #c-energy{grid-area:energy}#hotcell{grid-area:hot}#c-wx{grid-area:wx}#c-b0{grid-area:b0}#c-b1{grid-area:b1}#c-strip{grid-area:strip}
-  #c-wx{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:calc(var(--u)*.7)}
-  .grid[data-mode=fit] #c-wx{height:0;min-height:100%}
-  .grid[data-mode=two] #c-wx{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto}
-  .wxa{display:flex;flex-direction:column;gap:calc(var(--u)*.7);min-width:0}
-  #c-wx>thermowatt-lights-card{min-height:calc(var(--u)*9)}
-  .cell{min-width:0;min-height:0;display:flex;flex-direction:column;gap:calc(var(--u)*.7);overflow:hidden}
-  .cell>*{min-height:0}
-  .cell>thermowatt-power-flow-card,.cell>thermowatt-bathroom-card{flex:1}
-  ha-card.pg{flex:1;display:flex;flex-direction:column;gap:calc(var(--u)*.6);padding:calc(var(--u)*1.1) calc(var(--u)*1.3);overflow:hidden;container-type:inline-size;${PALETTE_CSS}
-    --tw-ok:var(--success-color,#43a047);--tw-warn:var(--warning-color,#fb8c00);--tw-bad:var(--error-color,#e53935);--tw-info:var(--primary-color,#03a9f4);--tw-idle:var(--secondary-text-color,#9e9e9e)}
-  ha-card.strip{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:calc(var(--u)*.4) calc(var(--u)*.6);min-width:0;overflow:hidden;padding:calc(var(--u)*.55) calc(var(--u)*1.05);cursor:pointer;
-    --tw-ok:var(--success-color,#43a047);--tw-warn:var(--warning-color,#fb8c00);--tw-bad:var(--error-color,#e53935);--tw-info:var(--primary-color,#03a9f4);--tw-idle:var(--secondary-text-color,#9e9e9e)}
-  .strip ha-icon{--mdc-icon-size:calc(var(--u)*1.8);color:var(--primary-color)}
-  .strip .k{flex:1 1 auto;min-width:0;font-size:max(13px,calc(var(--u)*1.1));font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--secondary-text-color)}
-  .h{display:flex;align-items:center;gap:calc(var(--u)*.6)}
-  .h ha-icon{--mdc-icon-size:calc(var(--u)*1.8);color:var(--primary-color);flex:none}
-  .t{flex:1;min-width:0;font-size:max(13px,calc(var(--u)*1.1));font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  button.nav{all:unset;cursor:pointer;flex:1;min-width:0;display:flex;align-items:center;gap:calc(var(--u)*.4);font-size:max(13px,calc(var(--u)*1.1));font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:max(30px,calc(var(--u)*2.4))}
-  button.nav:hover{color:var(--primary-text-color)}button.nav:focus-visible{outline:2px solid var(--primary-color);border-radius:6px}
-  .chip{display:inline-flex;align-items:center;padding:calc(var(--u)*.2) calc(var(--u)*.7);border-radius:999px;font-size:max(13px,calc(var(--u)*1.1));font-weight:500;white-space:nowrap;color:var(--tw-tone,var(--tw-idle));background:color-mix(in srgb,var(--tw-tone,var(--tw-idle)) 16%,transparent)}
-  .t-ok{--tw-tone:var(--tw-ok)}.t-warn{--tw-tone:var(--tw-warn)}.t-bad{--tw-tone:var(--tw-bad)}.t-info{--tw-tone:var(--tw-info)}.t-idle{--tw-tone:var(--tw-idle)}
-  .big{font-size:calc(var(--u)*3.7);font-weight:500;line-height:1;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--primary-text-color);white-space:nowrap}
-  .big .unit{font-size:.42em;font-weight:400;color:var(--secondary-text-color);margin-left:.15em;letter-spacing:0}
-  .lab{font-size:max(13px,calc(var(--u)*1.08));line-height:1.25;margin-top:calc(var(--u)*.22);color:var(--secondary-text-color)}
-  .lab.warn{color:var(--tw-warn)}
-  .top{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:calc(var(--u)*.8);align-items:start}
-  .top>div{min-width:0}
-  .facts{display:grid;gap:calc(var(--u)*.55) calc(var(--u)*.8);grid-template-columns:repeat(var(--n,2),minmax(0,1fr))}
-  .fact{min-width:0}
-  .fact .k{font-size:max(12.5px,calc(var(--u)*1.02));font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--secondary-text-color)}
-  .fact .v{font-size:max(16px,calc(var(--u)*1.42));font-weight:600;font-variant-numeric:tabular-nums;color:var(--primary-text-color);line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .fact .s{font-size:max(13px,calc(var(--u)*1.06));line-height:1.25;color:var(--secondary-text-color);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .fact.t-ok .v,.fact.t-warn .v,.fact.t-info .v,.fact.t-bad .v{color:var(--tw-tone)}
-  .foot{margin-top:auto;font-size:max(13px,calc(var(--u)*1.04));color:var(--secondary-text-color)}
-  button.ovr{all:unset;box-sizing:border-box;cursor:pointer;margin-top:auto;display:flex;align-items:center;justify-content:center;gap:calc(var(--u)*.55);min-height:max(44px,calc(var(--u)*3.6));padding:0 calc(var(--u)*1.1);border-radius:calc(var(--u)*1.1);font-size:max(15px,calc(var(--u)*1.32));font-weight:600;
-    background:color-mix(in srgb,var(--tw-tone,var(--primary-color)) 16%,transparent);color:var(--tw-tone,var(--primary-color))}
-  button.ovr ha-icon{--mdc-icon-size:calc(var(--u)*1.8)}
-  button.ovr[disabled]{cursor:default;background:color-mix(in srgb,var(--primary-text-color) 8%,transparent);color:var(--secondary-text-color)}
-  button.ovr:focus-visible{outline:2px solid var(--primary-color)}
-  .doorrow{display:flex;align-items:center;gap:calc(var(--u)*.5);flex-wrap:wrap}
-  @container (max-width:250px){.top{grid-template-columns:1fr;row-gap:calc(var(--u)*.5)}.big{font-size:calc(var(--u)*3.3)}}
-  .grid[data-mode=one]{padding-bottom:max(24px,env(safe-area-inset-bottom))}
-  .grid[data-mode=one] .big{font-size:40px}
-  .grid[data-mode=one] ha-card.pg,.grid[data-mode=two] ha-card.pg{flex:none}
+  .grid{display:grid;gap:calc(var(--u)*.7);padding:calc(var(--u)*.55) calc(var(--u)*.7);max-width:1480px;margin:0 auto;
+    grid-template-columns:minmax(0,1.04fr) minmax(0,1fr);grid-template-rows:1fr auto;grid-template-areas:"left right" "strip strip"}
+  .col{display:flex;flex-direction:column;gap:calc(var(--u)*.7);min-width:0;min-height:0}
+  #left{grid-area:left}#right{grid-area:right}#c-strip{grid-area:strip}
+  .cell{min-width:0;min-height:0;display:flex;flex-direction:column}
+  #c-energy,#c-tiles{flex:1 1 auto}
+  .cell>thermowatt-power-flow-card{flex:1;min-height:0}
+  .grid:not([data-mode=fit]){grid-template-columns:minmax(0,1fr);grid-template-rows:none;grid-template-areas:none;padding-bottom:max(24px,env(safe-area-inset-bottom))}
+  .grid:not([data-mode=fit]) .col{display:contents}
+  .grid:not([data-mode=fit]) #c-strip{grid-area:auto;order:0}.grid:not([data-mode=fit]) #c-energy{order:1}.grid:not([data-mode=fit]) #c-cost{order:2}.grid:not([data-mode=fit]) #c-tiles{order:3}.grid:not([data-mode=fit]) #c-wx{order:4}
+  ha-card.pg{flex:1;display:flex;flex-direction:column;gap:calc(var(--u)*.55);padding:calc(var(--u)*.85) calc(var(--u)*1.1);overflow:hidden;container-type:inline-size;${PALETTE_CSS}}
+  ha-card.money{flex:none;cursor:pointer}
+  ha-card.money:focus-visible{outline:2px solid var(--primary-color)}
+  .h{display:flex;align-items:center;gap:calc(var(--u)*.6);min-width:0}
+  .h ha-icon{--mdc-icon-size:calc(var(--u)*1.7);color:var(--primary-color);flex:none}
+  .t{flex:1;min-width:0;font-size:max(12.5px,calc(var(--u)*1.05));font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .hint{font-size:max(12px,calc(var(--u)*.98));color:var(--secondary-text-color);white-space:nowrap}
+  .figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:calc(var(--u)*.6)}
+  .fig{min-width:0}
+  .fig .k{font-size:max(12px,calc(var(--u)*1));color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .fig .v{font-size:max(19px,calc(var(--u)*1.85));font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--primary-text-color);white-space:nowrap}
+  .fig .v.neg{color:var(--error-color,#e53935)}.fig .v.pos{color:var(--success-color,#43a047)}
+  .fig .s{font-size:max(11.5px,calc(var(--u)*.95));color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .warn{font-size:max(12px,calc(var(--u)*1));color:var(--warning-color,#fb8c00);line-height:1.3}
+  .tg{display:flex;flex-direction:column;gap:calc(var(--u)*.35);min-height:0;flex:1 1 auto}
+  .tg[data-group=doors]{flex:0 0 auto}
+  .tr{flex:1;display:grid;grid-template-columns:repeat(var(--cols,4),minmax(0,1fr));grid-auto-rows:1fr;gap:max(8px,calc(var(--u)*.65))}
+  .th{all:unset;cursor:pointer;display:flex;align-items:center;gap:calc(var(--u)*.6);min-height:max(22px,calc(var(--u)*1.7))}
+  .th:focus-visible{outline:2px solid var(--primary-color);border-radius:6px}
+  button.tile{all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-columns:auto minmax(0,1fr);align-content:space-between;align-items:center;column-gap:calc(var(--u)*.45);row-gap:calc(var(--u)*.25);
+    min-height:max(64px,calc(var(--u)*5));max-height:calc(var(--u)*10);padding:calc(var(--u)*.55) calc(var(--u)*.65);border-radius:calc(var(--u)*.95);border:2px solid #2c2f33;background:#0e0f11;color:#ececec;min-width:0;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+  .tile ha-icon{--mdc-icon-size:max(20px,calc(var(--u)*1.85));color:#8b9096}
+  .tile .n{font-size:max(13px,calc(var(--u)*1.08));font-weight:600;line-height:1.15;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+  .tile .s{grid-column:1/-1;font-size:max(12px,calc(var(--u)*1.02));font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#b4b8be}
+  .tile.on{background:#ffc107;border-color:#ffc107;color:#1d1500}.tile.on ha-icon,.tile.on .s{color:#1d1500}
+  .tile.ok{border-color:#2e7d32}.tile.ok ha-icon,.tile.ok .s{color:#6fcf73}
+  .tile.wait{border-color:#f2c024}.tile.wait ha-icon,.tile.wait .s{color:#f2c024}
+  .tile.na{background:color-mix(in srgb,var(--primary-text-color) 7%,transparent);border:2px dashed var(--secondary-text-color,#9e9e9e);color:var(--secondary-text-color)}
+  .tile.na ha-icon,.tile.na .s{color:var(--secondary-text-color)}
+  .tile.bad{background:#b3261e;border-color:#ff8a80;color:#fff}.tile.bad ha-icon,.tile.bad .s{color:#fff}
+  .tile.static{cursor:default}
+  .tg[data-group=doors] .tile{grid-template-columns:auto minmax(0,1fr) auto;align-content:center;min-height:max(48px,calc(var(--u)*3.6))}
+  .tg[data-group=doors] .tile .s{grid-column:auto;font-weight:600}
+  .tile:focus-visible{outline:3px solid var(--primary-color);outline-offset:1px}
+  button.tile:not(.static):active{filter:brightness(1.18)}
+  .empty{font-size:max(12.5px,calc(var(--u)*1.05));color:var(--secondary-text-color)}
+  .grid[data-mode=one] .tr{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid:not([data-mode=fit]) ha-card.pg{flex:none}
+  @container (max-width:440px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}.hint{display:none}
+    .tg[data-group=doors] .tile{grid-template-columns:auto minmax(0,1fr)}.tg[data-group=doors] .tile .s{grid-column:2}}
 `;
 
 export function homeMode(width) {
-  return width >= 1000 ? "fit" : width >= 640 ? "two" : "one";
+  return width >= 860 ? "fit" : width >= 640 ? "two" : "one";
 }
+
+const MONEY_REFRESH_MS = 5 * 60e3;
 
 class ThermowattHomePage extends BaseUi {
   setConfig(config) {
-    if (!config || !config.flow || !config.hot_water) throw new Error("flow and hot_water are required");
-    this._config = { timezone: "Australia/Hobart", bathrooms: [], ...config };
+    if (!config || !config.flow || !config.tiles) throw new Error("flow and tiles are required");
+    if (config.cost) checkPrices(config.cost);
+    this._config = { timezone: "Australia/Hobart", ...config };
     this._built = false;
     this._keys = {};
+    this._money = null;
+    this._moneyAt = 0;
+    this._moneyLoading = false;
   }
 
   getCardSize() {
@@ -1226,25 +1331,28 @@ class ThermowattHomePage extends BaseUi {
     const width = this.clientWidth || window.innerWidth;
     const mode = homeMode(width);
     const grid = this._root.querySelector(".grid");
-    if (grid && grid.dataset.mode !== mode) grid.dataset.mode = mode;
+    if (!grid) return;
+    if (grid.dataset.mode !== mode) grid.dataset.mode = mode;
+    grid.style.minHeight = "";
+    this.style.height = "auto";
     if (mode !== "fit") {
-      this.style.height = "auto";
       this.style.setProperty("--u", mode === "one" ? "13px" : "12px");
       return;
     }
     const rect = this.getBoundingClientRect();
     const available = Math.max(280, Math.floor(window.innerHeight - rect.top - 4));
-    this.style.height = "auto";
     // type scales with the measured width, then shrinks (never below a readable size) until the page fits the height
-    const byWidth = rect.width > 0 ? rect.width / 84 : 14;
+    const byWidth = rect.width > 0 ? Math.min(rect.width, 1480) / 84 : 14;
     let u = Math.min(15, Math.max(9.6, byWidth));
-    for (let pass = 0; pass < 4 && grid; pass += 1) {
+    let needed = 0;
+    for (let pass = 0; pass < 5; pass += 1) {
       this.style.setProperty("--u", `${u.toFixed(2)}px`);
-      const needed = grid.getBoundingClientRect().height;
+      needed = grid.getBoundingClientRect().height;
       if (needed <= available + 1 || u <= 9.6) break;
       u = Math.max(9.6, u * (available / needed) * 0.995);
     }
-    this.style.setProperty("--u", `${u.toFixed(2)}px`);
+    // a taller screen is used for bigger diagram and tiles, not left empty
+    if (needed < available) grid.style.minHeight = `${Math.min(available, Math.round(needed * 1.3))}px`;
   }
 
   _kid(tag, config, parent) {
@@ -1259,80 +1367,132 @@ class ThermowattHomePage extends BaseUi {
     const c = this._config;
     const root = this.shadowRoot || this.attachShadow({ mode: "open" }); // setConfig can run again on a live element
     this._root = root;
-    const baths = c.bathrooms || [];
     root.innerHTML = `<style>${HOME_CSS}</style><div class="grid" data-mode="fit">
-      <div class="cell" id="c-energy"></div>
-      <div class="cell" id="hotcell"><ha-card class="pg" id="hot"></ha-card></div>
-      <div class="cell" id="c-wx"><div class="wxa" id="wxa"></div></div>
-      ${baths.map((_, i) => `<div class="cell" id="c-b${Math.min(i, 1)}"></div>`).join("")}
+      <div class="col" id="left"><div class="cell" id="c-energy"></div><div class="cell" id="c-cost"></div></div>
+      <div class="col" id="right"><div class="cell" id="c-wx"></div><div class="cell" id="c-tiles"><ha-card class="pg" id="tiles"></ha-card></div></div>
       <div class="cell" id="c-strip"></div>
     </div>`;
+    this._keys = {};
     this._kids = [];
-    // the animated flow diagram, the lights, the weather and the bathrooms are the shared cards, embedded compact
-    this._flow = this._kid("thermowatt-power-flow-card", { ...c.flow, title: c.flow.title || "Energy now", compact: true }, root.getElementById("c-energy"));
-    this._kids.push(this._flow);
-    const wx = root.getElementById("wxa");
-    if (c.weather && c.weather.entity) this._kids.push(this._kid("thermowatt-weather-card", { timezone: c.timezone, ...c.weather }, wx));
-    else wx.insertAdjacentHTML("afterbegin", '<ha-card class="pg"><div class="lab">Weather is not configured.</div></ha-card>');
-    wx.insertAdjacentHTML("beforeend", '<ha-card class="strip" id="doors"></ha-card>');
-    this._lights = this._kid("thermowatt-lights-card", { ...(c.lights || { discover: true }), compact: true, title: "Lights" }, root.getElementById("c-wx"));
-    this._kids.push(this._lights);
-    baths.forEach((b, i) => this._kids.push(this._kid("thermowatt-bathroom-card", { ...b, compact: true, timezone: c.timezone }, root.getElementById(`c-b${Math.min(i, 1)}`))));
+    // the animated flow diagram, the weather and the system strip are the shared cards, embedded compact
+    this._kids.push(this._kid("thermowatt-power-flow-card", { ...c.flow, title: c.flow.title || "Energy now", compact: true }, root.getElementById("c-energy")));
+    const wx = root.getElementById("c-wx");
+    if (c.weather && c.weather.entity) this._kids.push(this._kid("thermowatt-weather-card", { timezone: c.timezone, days: 7, ...c.weather }, wx));
+    else wx.insertAdjacentHTML("afterbegin", '<ha-card class="pg"><div class="empty">Weather is not configured.</div></ha-card>');
+    if (c.cost) {
+      root.getElementById("c-cost").insertAdjacentHTML("beforeend", `<ha-card class="pg money" id="money" data-nav="${escapeHtml(c.cost.path || "energy")}" tabindex="0" role="link" aria-label="Grid money. Open the Energy page"></ha-card>`);
+    }
     if (c.health && c.health.template) this._kids.push(this._kid("thermowatt-attention-strip", { template: c.health.template, path: c.health.path }, root.getElementById("c-strip")));
     if (!this._wired) {
       this._wired = true;
       root.addEventListener("click", (event) => {
-        const nav = event.target.closest("button[data-nav]");
+        const nav = event.target.closest("[data-nav]");
         if (nav) return navigateTo(nav.dataset.nav);
-        const doors = event.target.closest("#doors");
-        if (doors && this._config.nav && this._config.nav.doors) return navigateTo(this._config.nav.doors);
-        const override = event.target.closest("button[data-override]");
-        if (override && !override.disabled) {
-          const view = this._override;
-          if (view?.action) runAction(this._hass, view.action, { card: this, stillAllowed: () => this._override?.action === view.action });
-        }
+        const tile = event.target.closest("button[data-tile]");
+        if (tile) this._tap(tile.dataset.tile);
+      });
+      root.addEventListener("keydown", (event) => {
+        const nav = event.key === "Enter" && event.target.closest("ha-card[data-nav]");
+        if (nav) navigateTo(nav.dataset.nav);
       });
     }
     requestAnimationFrame(() => this._fit());
   }
 
-  _set(id, key, html) {
-    if (this._keys[id] === key) return;
-    this._keys[id] = key;
-    this._root.getElementById(id).innerHTML = html;
+  _tap(id) {
+    const tile = this._tiles?.get(id);
+    if (!tile) return;
+    if (id.startsWith("door:")) return void (this._config.tiles.doors?.path && navigateTo(this._config.tiles.doors.path));
+    const action = tile.action;
+    if (!action) return;
+    // still the same control and direction after any confirmation: a state change in between cancels the tap
+    runAction(this._hass, action, {
+      card: this,
+      stillAllowed: () => {
+        const now = this._tiles.get(id)?.action;
+        return Boolean(now) && now.entity_id === action.entity_id && now.service === action.service;
+      },
+    });
+  }
+
+  _updateTiles() {
+    const groups = homeTiles(this._hass, this._config.tiles);
+    this._tiles = new Map(groups.flatMap((g) => g.tiles.map((t) => [t.id, t])));
+    const card = this._root.getElementById("tiles");
+    const layout = JSON.stringify(groups.map((g) => [g.id, g.tiles.map((t) => t.id)]));
+    if (this._keys.layout !== layout) {
+      // the buttons are created once per configuration, so a state change never moves a tile or drops a tap
+      this._keys = { money: this._keys.money, layout };
+      card.innerHTML = groups
+        .map((g) => {
+          const cols = g.id === "doors" ? 2 : g.id === "lights" ? Math.min(4, Math.max(3, g.tiles.length)) : 4;
+          const body = g.tiles.length
+            ? `<div class="tr" style="--cols:${cols}">${g.tiles.map((t) => `<button type="button" class="tile" data-tile="${escapeHtml(t.id)}"></button>`).join("")}</div>`
+            : '<div class="empty">None configured.</div>';
+          const path = g.id === "bathrooms" ? "bathrooms" : this._config.tiles.doors?.path || "lights-doors";
+          const head = `<button type="button" class="th" data-nav="${escapeHtml(path)}"><span class="t">${escapeHtml(g.title)}</span><span class="hint">${g.id === "doors" ? "monitoring only ›" : "›"}</span></button>`;
+          return `<div class="tg" data-group="${g.id}">${head}${body}</div>`;
+        })
+        .join("");
+    }
+    const buttons = new Map([...card.querySelectorAll("button[data-tile]")].map((b) => [b.dataset.tile, b]));
+    for (const [id, t] of this._tiles) {
+      const key = JSON.stringify([t.name, t.look, t.sub, t.icon, Boolean(t.action), t.hint]);
+      const button = buttons.get(id);
+      if (!button || this._keys[id] === key) continue;
+      this._keys[id] = key;
+      const inert = !t.action && !id.startsWith("door:");
+      button.className = `tile ${t.look}${inert ? " static" : ""}`;
+      button.setAttribute("aria-disabled", inert ? "true" : "false");
+      button.setAttribute("aria-label", `${t.name}: ${t.sub}${t.hint ? `. ${t.hint}` : ""}`);
+      button.innerHTML = `${iconHtml(t.icon)}<span class="n">${escapeHtml(t.name)}</span><span class="s">${escapeHtml(t.sub)}</span>`;
+    }
+  }
+
+  _paintMoney() {
+    const card = this._root.getElementById("money");
+    if (!card) return;
+    const model = homeMoney(this._money);
+    if (this._moneyError && !this._money) model.note = "The energy statistics could not be read.";
+    const key = JSON.stringify(model);
+    if (this._keys.money === key) return;
+    this._keys.money = key;
+    card.innerHTML =
+      `<div class="h">${iconHtml("mdi:cash-multiple")}<div class="t">Grid money</div><span class="hint">variable energy only ›</span></div>` +
+      `<div class="figs">${model.items.map((i) => `<div class="fig" data-money="${i.id}"><div class="k">${escapeHtml(i.label)}</div><div class="v ${i.cls}">${escapeHtml(i.text)}</div><div class="s">${escapeHtml(i.sub)}</div></div>`).join("")}</div>` +
+      (model.note ? `<div class="warn">${escapeHtml(model.note)}</div>` : "");
+    this._fit();
+  }
+
+  /** Recorder statistics only (never the heater's cloud): at most every five minutes, and again after midnight. */
+  _loadMoney() {
+    const cost = this._config.cost;
+    if (!cost || this._moneyLoading || typeof this._hass.callWS !== "function") return;
+    const now = Date.now();
+    const newDay = this._money && startOfLocalDay(now, this._config.timezone) !== this._money.dayStart;
+    if (!newDay && this._moneyAt && now - this._moneyAt < (this._moneyError ? 60e3 : MONEY_REFRESH_MS)) return;
+    if (newDay) this._money = null; // yesterday's figures are never shown as today's
+    this._moneyLoading = true;
+    loadHouseCost(this._hass, { timezone: this._config.timezone, ...cost }, now)
+      .then((result) => {
+        this._money = result;
+        this._moneyError = false;
+      })
+      .catch(() => {
+        this._moneyError = true;
+      })
+      .finally(() => {
+        this._moneyAt = Date.now();
+        this._moneyLoading = false;
+        this._paintMoney();
+      });
   }
 
   _update() {
-    const hass = this._hass;
-    const c = this._config;
-    for (const kid of this._kids) kid.hass = hass;
-    const hw = hotWaterModel(hass, c.hot_water, c.timezone);
-    const fact = (k, v, tone, sub) => `<div class="fact${toneClass(tone)}"><div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(v ?? "—")}</div>${sub ? `<div class="s">${escapeHtml(sub)}</div>` : ""}</div>`;
-    const heater = `${hw.mode ?? "—"}${hw.target === null ? "" : ` · ${hw.target} °C`}`;
-    const element = hw.element ? fact("Element", hw.element.text, hw.element.tone, hw.energyToday === null ? null : `Today ${hw.energyToday}`) : fact("Heater", heater, null, null);
-    // the 12-hour override: the same authorised controller action as the Hot water page, with its confirmation
-    const ovr = c.hot_water.override ? controlView(hass, c.hot_water.override) : null;
-    this._override = ovr;
-    const ovrLabel = !ovr ? null : ovr.value === "ON" ? "12 h override on · tap to cancel" : ovr.value === "OFF" ? "12 h 62 °C override" : `12 h override: ${ovr.value || "unavailable"}`;
-    const ovrButton = ovr ? `<button class="ovr${toneClass(ovr.value === "ON" ? "warn" : "info")}" data-override${ovr.action ? "" : " disabled"}>${iconHtml("mdi:water-boiler")}${escapeHtml(ovrLabel)}</button>` : "";
-    this._set(
-      "hot",
-      JSON.stringify([hw, ovr && [ovr.value, Boolean(ovr.action)], c.nav && c.nav.hot_water]),
-      `<div class="h">${iconHtml("mdi:water-boiler")}${c.nav && c.nav.hot_water ? `<button class="nav" data-nav="${escapeHtml(c.nav.hot_water)}" aria-label="Open Hot water">Hot water ›</button>` : '<div class="t">Hot water</div>'}<span class="chip${toneClass(hw.control.tone)}">${escapeHtml(hw.control.text)}</span></div>
-       <div class="top"><div><div class="big">${escapeHtml(hw.temperature ?? "—")}${hw.temperature === null ? "" : '<span class="unit">°C</span>'}</div><div class="lab${hw.stale ? " warn" : ""}">Bottom tank${hw.ageText ? ` · ${escapeHtml(hw.ageText)}` : ""}</div></div>
-       <div class="facts" style="--n:1">${element}</div></div>
-       <div class="facts" style="--n:2">${fact("Heater", heater, null, null)}${fact("Tariff", hw.tariff.text, hw.tariff.tone)}${fact("Solar boost", hw.boost.text, hw.boost.tone, hw.boostShort)}${fact("Next", hw.nextAction, null, hw.nextPoll ? `poll ${hw.nextPoll}` : null)}</div>${ovrButton}`
-    );
-    const doors = c.doors || {};
-    const garage = validState(hass, doors.garage_position);
-    const front = stateOf(hass, doors.front_open);
-    const garageText = garage && garage.state === "Closed" ? { v: "closed", t: "ok" } : garage && garage.state === "Not closed" ? { v: "not closed", t: "warn" } : { v: "unknown", t: "idle" };
-    const frontText = front && front.state === "off" ? { v: "closed", t: "ok" } : front && front.state === "on" ? { v: "open", t: "warn" } : { v: "unknown", t: "idle" };
-    this._set(
-      "doors",
-      JSON.stringify([garageText, frontText]),
-      `${iconHtml("mdi:shield-home")}<span class="k">Doors</span><span class="chip${toneClass(garageText.t)}">Garage ${garageText.v}</span><span class="chip${toneClass(frontText.t)}">Front ${frontText.v}</span>`
-    );
+    for (const kid of this._kids) kid.hass = this._hass;
+    this._updateTiles();
+    this._loadMoney();
+    this._paintMoney();
   }
 }
 
@@ -2295,6 +2455,16 @@ const escapeHtml = (text) =>
   String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 const DE_CSS = `
+  table.cost{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  table.cost th,table.cost td{padding:7px 4px;text-align:right;border-top:1px solid var(--divider-color,#3a3a3a);white-space:nowrap}
+  table.cost thead th{border-top:0;font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--secondary-text-color);white-space:normal}
+  table.cost th[scope=row]{text-align:left;font-weight:500;font-size:14px;color:var(--primary-text-color)}
+  table.cost small{display:block;font-size:12px;font-weight:400;color:var(--secondary-text-color)}
+  table.cost tr.sel th[scope=row]{color:var(--primary-color)}
+  table.cost td.none{text-align:left;color:var(--secondary-text-color);font-size:13px;white-space:normal}
+  table.cost .money{font-size:15.5px;font-weight:600;color:var(--primary-text-color)}
+  .money.neg{color:var(--error-color,#e53935)}.money.pos{color:var(--success-color,#43a047)}
+  table.cost .money.neg{color:var(--error-color,#e53935)}table.cost .money.pos{color:var(--success-color,#43a047)}
   .toggle{display:flex;gap:6px}
   .toggle button{all:unset;cursor:pointer;font-size:14px;padding:5px 14px;border:1px solid var(--divider-color,#555);border-radius:999px;color:var(--primary-text-color)}
   .toggle button.on{background:var(--primary-color);color:var(--text-primary-color,#fff);border-color:var(--primary-color)}
@@ -2676,6 +2846,12 @@ export function periodBounds(key, now, tz = DEFAULT_TIMEZONE, custom = null) {
       return { from: shiftDay(now, -1, tz), to: dayStart, label: "Yesterday", live: false };
     case "week":
       return { from: shiftDay(now, -6, tz), to: dayEnd, label: "7 days", live: true };
+    case "thisweek": // calendar weeks start on Monday
+      return { from: shiftDay(now, -zonedParts(now, tz).weekday, tz), to: dayEnd, label: "This week", live: true };
+    case "lastweek": {
+      const monday = -zonedParts(now, tz).weekday;
+      return { from: shiftDay(now, monday - 7, tz), to: shiftDay(now, monday, tz), label: "Last week", live: false };
+    }
     case "month":
       return { from: monthStart, to: shiftMonth(now, 1, tz), label: monthLabel(now, tz).split(" ")[0], live: true };
     case "lastmonth":
@@ -2703,32 +2879,117 @@ const hoursBetween = (from, to) => {
   return list;
 };
 
-/** Energy import cost, export credit and net variable cost for the hours a balance really covers. Never a bill. */
-export function houseCost({ balance, buckets, ctx, exportRates, tz }) {
-  if (!balance || balance.status !== "ok") return null;
-  const hours = balance.usedHours || hoursBetween(balance.from, balance.end);
-  const part = (id) => {
-    const rec = recordedHours(buckets.get(id));
-    return hours.filter((h) => rec.present.has(h)).map((h) => ({ start: h, end: h + HOUR_MS, kwh: rec.present.get(h) }));
+/**
+ * The prices to value energy with. `rates` / `export_rates` are the dated price lists from the dashboard mapping.
+ * `live_rates` names the controller's own tariff settings: they are used only while every `requires` state matches
+ * (tariff verified, expected mode, clock and peak times), and they count as confirmed from TODAY only, so earlier days
+ * are marked as assumed (≈) unless the mapping lists dated prices. A missing price is never replaced or zeroed.
+ */
+export function resolveRates(states, config, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  const list = (value) => (Array.isArray(value) && value.length ? value : null);
+  const dated = list(config.rates);
+  const datedExport = list(config.export_rates);
+  const live = config.live_rates;
+  if (!live) {
+    return {
+      rates: dated,
+      exportRates: datedExport,
+      reason: dated ? null : "no import price is configured",
+      exportReason: datedExport ? null : "no feed-in price is configured",
+      notes: [],
+    };
+  }
+  const price = (id) => {
+    const state = id ? states[id] : null;
+    const value = state && String(state.state).trim() !== "" ? Number(state.state) : NaN;
+    return Number.isFinite(value) && value >= 0 ? value : null;
   };
-  const imp = accumulate(part("house:import"), { from: -Infinity, to: Infinity, ...ctx });
-  const exp = exportRates ? accumulate(part("house:export"), { from: -Infinity, to: Infinity, tariff: ctx.tariff, rates: exportRates, timeZone: tz }) : null;
-  const net = imp && exp && imp.cost !== null && exp.cost !== null ? imp.cost - exp.cost : null;
+  let problem = null;
+  for (const [id, wanted] of Object.entries(live.requires || {})) {
+    const state = states[id];
+    if (!state || String(state.state) !== String(wanted)) {
+      problem = `the controller's tariff does not match what this dashboard expects (${id} is ${state ? state.state : "missing"}, expected ${wanted})`;
+      break;
+    }
+  }
+  const offpeak = price(live.offpeak);
+  const peak = price(live.peak);
+  const feedIn = price(live.feed_in);
+  if (!problem && (offpeak === null || peak === null)) problem = "the controller's import prices are unavailable";
+  const today = localDateKey(now, timeZone);
+  const fromToday = (off, on) => [{ effective_from: today, offpeak: off, peak: on }];
+  const rates = dated || (problem ? null : fromToday(offpeak, peak));
+  const exportRates = datedExport || (problem || feedIn === null ? null : fromToday(feedIn, feedIn));
+  const notes = [];
+  const differs = (entry, off, on) => entry && off !== null && on !== null && (Math.abs(entry.offpeak - off) > 1e-9 || Math.abs(entry.peak - on) > 1e-9);
+  if (!problem && ((dated && differs(ratesAt(now, dated, timeZone), offpeak, peak)) || (datedExport && differs(ratesAt(now, datedExport, timeZone), feedIn, feedIn)))) {
+    notes.push("The controller's current price differs from the dated price list in the dashboard mapping; the dated list is used.");
+  }
+  return { rates, exportRates, reason: rates ? null : problem, exportReason: exportRates ? null : problem || "the controller's feed-in price is unavailable", notes };
+}
+
+/**
+ * Variable energy money for [from, to) from the grid import and export statistics, including the hour in progress.
+ * `net` = export credit − import cost (negative = money spent). A side without statistics or without a price is null.
+ * `missingHours` counts completed hours without usable statistics; the figures then cover the recorded hours only.
+ */
+export function periodCost({ importBuckets, exportBuckets, from, to, now = Date.now(), tariff, rates, exportRates, timeZone = DEFAULT_TIMEZONE }) {
+  const side = (buckets, prices) => {
+    if (!buckets) return { kwh: null, value: null, assumed: false, missing: 0 };
+    const total = accumulate(buckets, { from, to: Math.min(to, now), tariff, rates: prices || [], timeZone });
+    const cover = coverage(buckets, from, to, now - COMPILE_LAG_MS);
+    return {
+      kwh: total ? total.kwh : null,
+      value: total && prices && prices.length ? total.cost : null,
+      assumed: Boolean(total && prices && total.assumed),
+      missing: cover.expected - cover.present,
+    };
+  };
+  const imp = side(importBuckets, rates);
+  const exp = side(exportBuckets, exportRates);
   return {
-    importKwh: imp ? imp.kwh : null,
-    importCost: imp ? imp.cost : null,
-    offKwh: imp ? imp.offKwh : null,
-    peakKwh: imp ? imp.peakKwh : null,
-    assumed: Boolean(imp && imp.assumed),
-    exportKwh: exp ? exp.kwh : null,
-    exportCredit: exp ? exp.cost : null,
-    exportAssumed: Boolean(exp && exp.assumed),
-    exportRateConfigured: Boolean(exportRates),
-    net,
+    importKwh: imp.kwh,
+    importCost: imp.value,
+    importAssumed: imp.assumed,
+    exportKwh: exp.kwh,
+    exportCredit: exp.value,
+    exportAssumed: exp.assumed,
+    net: imp.value !== null && exp.value !== null ? exp.value - imp.value : null,
+    assumed: imp.assumed || exp.assumed,
+    missingHours: Math.max(imp.missing, exp.missing),
   };
 }
 
-function makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuckets, buckets, unsupported, house, ctx, c }) {
+/**
+ * Daily supply charges for every local day of [from, to) that has started. `schedule` = [{effective_from, per_day}].
+ * null when none is configured (no bill estimate is shown; nothing is assumed).
+ */
+export function supplyCharge(schedule, from, to, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  if (!Array.isArray(schedule) || !schedule.length) return null;
+  const prices = schedule.map((entry) => ({ effective_from: entry.effective_from, offpeak: entry.per_day, peak: entry.per_day }));
+  const out = { total: 0, days: 0, assumed: false };
+  for (let day = startOfLocalDay(from, timeZone); day < Math.min(to, now); day = shiftDay(day, 1, timeZone)) {
+    const price = ratesAt(day, prices, timeZone);
+    out.total += Number(price.peak);
+    out.days += 1;
+    if (price.assumed) out.assumed = true;
+  }
+  return out;
+}
+
+/** Money with an explicit sign: "−$1.20" spent, "+$0.45" earned, "—" unknown. */
+export function fmtSigned(value, assumed = false) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const cents = Math.round(value * 100);
+  return `${assumed ? "≈" : ""}${cents < 0 ? "−" : cents > 0 ? "+" : ""}$${(Math.abs(cents) / 100).toFixed(2)}`;
+}
+
+/** Colour class for a signed amount: red spent, green earned, neutral for zero or unknown. */
+export const moneyClass = (value) => (!Number.isFinite(value) || value === null || Math.round(value * 100) === 0 ? "" : value < 0 ? "neg" : "pos");
+
+export const COST_PERIODS = [["today", "Today"], ["yesterday", "Yesterday"], ["thisweek", "This week"], ["lastweek", "Last week"], ["month", "This month"], ["lastmonth", "Last month"]];
+
+function makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuckets, unsupported, house }) {
   const memo = new Map();
   return (key, custom) => {
     const id = key === "custom" ? `custom|${custom && custom.from}|${custom && custom.to}` : key;
@@ -2739,7 +3000,7 @@ function makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuck
       const rows = rowsFor(bounds.from, bounds.to);
       const total = combine(rows);
       const balance = energyBalance({ sources, devices: deviceBuckets, from: bounds.from, to: bounds.to, now, battery: house ? house.battery_present : undefined, unusableDevices: unsupported, timeZone: tz, subset: true });
-      out = { key, ...bounds, rows, total, balance, cost: houseCost({ balance, buckets, ctx, exportRates: c.export_rates, tz }), partial: Boolean((total && total.incomplete) || rows.some((r) => r.partialFrom || r.missingHours)) };
+      out = { key, ...bounds, rows, total, balance, partial: Boolean((total && total.incomplete) || rows.some((r) => r.partialFrom || r.missingHours)) };
     }
     memo.set(id, out);
     return out;
@@ -2870,19 +3131,42 @@ function energyDailyPart(s, width) {
   return `<div class="head">${iconHtml("mdi:chart-bar")}<div class="title">Daily energy · last 7 days</div></div>${s.balanceReason ? `<p class="note">Not available: ${escapeHtml(s.balanceReason)}.</p>` : dailyBarsSvg(s.daily7, width - 32)}<div class="legend">${legend}</div>${partial ? '<p class="note">Faded bars cover only the completed hours that every source recorded (today, or a day with a gap).</p>' : ""}${missing ? `<p class="note">${missing} day${missing === 1 ? "" : "s"} could not be balanced and ${missing === 1 ? "is" : "are"} shown as a flat line, not zero.</p>` : ""}`;
 }
 
-function energyCostPart(s, p) {
-  const cost = p.cost;
-  const head = `<div class="head">${iconHtml("mdi:cash-multiple")}<div class="title">Energy cost · ${escapeHtml(p.label)}</div></div>`;
-  if (!cost) return `${head}<p class="note">Not available for this period: ${escapeHtml(p.balance.reason || "no balance")}.</p>`;
-  const money = (v, assumed) => fmtMoney(v, assumed);
-  const row = (k, v, sub) => `<div class="kv"><span class="k">${k}${sub ? `<br><small>${sub}</small>` : ""}</span><span class="v">${v}</span></div>`;
-  return (
-    head +
-    row("Energy import cost", money(cost.importCost, cost.assumed), `${kwhShort(cost.importKwh)} kWh at peak and off-peak rates`) +
-    row("Export credit", cost.exportRateConfigured ? money(cost.exportCredit, cost.exportAssumed) : "Rate not configured", cost.exportRateConfigured ? `${kwhShort(cost.exportKwh)} kWh exported` : "Add a feed-in rate in the dashboard mapping to show this") +
-    row("Net variable energy cost", cost.net === null ? "—" : money(cost.net, cost.assumed || cost.exportAssumed), cost.net === null ? "Needs both rates" : "import cost minus export credit") +
-    `<p class="note">Variable energy only, over the same hours as the diagram${p.balance.subset ? " (covered hours)" : ""}. Not a bill: no supply charge, no fees${cost.assumed || cost.exportAssumed ? "; ≈ marks an assumed rate with an unconfirmed start date" : ""}.</p>`
-  );
+function energyCostPart(s, selected) {
+  const head = `<div class="head">${iconHtml("mdi:cash-multiple")}<div class="title">Energy cost</div><span class="chip t-idle">Variable energy only</span></div>`;
+  const periods = [...COST_PERIODS];
+  if (selected === "last24") periods.push(["last24", "Last 24 h"]);
+  if (selected === "week") periods.push(["week", "Last 7 days"]);
+  const bill = s.prices.supplyConfigured;
+  const money = (value, assumed, kwh) => `<td><span class="money ${moneyClass(value)}">${fmtSigned(value, assumed)}</span>${kwh === undefined ? "" : `<small>${kwh === null ? "no data" : `${kwhShort(kwh)} kWh`}</small>`}</td>`;
+  let anyAssumed = false;
+  let anyPartial = false;
+  const rows = periods
+    .map(([key, label]) => {
+      const c = s.costFor(key);
+      if (!c) return `<tr><th scope="row">${label}</th><td colspan="${bill ? 4 : 3}" class="none">Outside the loaded history</td></tr>`;
+      const partial = c.missingHours > 0;
+      anyAssumed = anyAssumed || c.assumed;
+      anyPartial = anyPartial || partial;
+      const estimate = bill && c.net !== null && c.supply ? c.net - c.supply.total : null;
+      return (
+        `<tr data-cost="${key}" class="${key === selected ? "sel" : ""}"><th scope="row">${label}${partial ? `<small class="part" title="${c.missingHours} hours without statistics">partial</small>` : ""}</th>` +
+        money(c.importCost === null ? null : -c.importCost, c.importAssumed, c.importKwh) +
+        money(c.exportCredit, c.exportAssumed, c.exportKwh) +
+        money(c.net, c.assumed) +
+        (bill ? money(estimate, c.assumed || Boolean(c.supply && c.supply.assumed)) : "") +
+        "</tr>"
+      );
+    })
+    .join("");
+  const notes = [];
+  if (s.prices.reason) notes.push(`<b>Costs withheld:</b> ${escapeHtml(s.prices.reason)}.`);
+  else if (s.prices.exportReason) notes.push(`<b>Export credit and net withheld:</b> ${escapeHtml(s.prices.exportReason)}.`);
+  for (const note of s.prices.notes) notes.push(escapeHtml(note));
+  notes.push("Net is export credit minus import cost: <span class=\"money neg\">red</span> is money spent, <span class=\"money pos\">green</span> is net earnings. Today includes the hour in progress.");
+  if (anyPartial) notes.push("<b>partial</b>: some completed hours have no statistics, so the figures cover the recorded hours only.");
+  if (anyAssumed) notes.push("≈ uses a price that is not confirmed for that date.");
+  notes.push(bill ? "Est. bill = net minus daily supply charges. An estimate, not your retailer's bill." : "No daily supply charge is configured, so no bill total is estimated. These figures are not a bill.");
+  return `${head}<div class="scroll"><table class="cost"><thead><tr><th></th><th>Import cost</th><th>Export credit</th><th>Net</th>${bill ? "<th>Est. bill</th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>${notes.map((n) => `<p class="note">${n}</p>`).join("")}`;
 }
 
 function deviceKpisPart(s, p, asOf) {
@@ -3061,7 +3345,8 @@ export async function computeState(hass, c) {
     // a failing lifetime query leaves "since monitoring began" blank; it never breaks the rest of the page
   }
 
-  const ctx = { tariff: c.tariff, rates: c.rates, timeZone: tz };
+  const prices = resolveRates(hass.states || {}, c, now, tz);
+  const ctx = { tariff: c.tariff, rates: prices.rates || [], timeZone: tz };
   const dateLabel = (ms) => new Date(ms).toLocaleString("en-AU", { timeZone: tz, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
   const rowsFor = (from, to) =>
     devices.map((d) => {
@@ -3121,7 +3406,14 @@ export async function computeState(hass, c) {
     balance[name] = energyBalance({ sources, devices: deviceBuckets, from, to, now, battery: house ? house.battery_present : undefined, unusableDevices: unsupported, timeZone: tz });
   }
   // Any period (Today, Yesterday, 7 days, month, custom range...), computed on demand from the buckets already loaded.
-  const periods = makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuckets, buckets, unsupported, house, ctx, c });
+  const periods = makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuckets, unsupported, house });
+  // Import cost / export credit / net of any period, from the same buckets and prices as everything else on the page.
+  const costFor = (key) => {
+    const bounds = periodBounds(key, now, tz);
+    if (!bounds || bounds.from < historyStart) return null;
+    const cost = periodCost({ importBuckets: buckets.get("house:import"), exportBuckets: buckets.get("house:export"), from: bounds.from, to: bounds.to, now, tariff: c.tariff, rates: prices.rates, exportRates: prices.exportRates, timeZone: tz });
+    return { ...bounds, ...cost, supply: supplyCharge(c.daily_supply_charge, bounds.from, bounds.to, now, tz) };
+  };
   const running = runningHour({ buckets, houseDefs, now });
   const daily7 = [];
   for (let delta = -6; delta <= 0; delta += 1) {
@@ -3132,6 +3424,8 @@ export async function computeState(hass, c) {
   }
   return {
     period: periods,
+    costFor,
+    prices: { reason: prices.reason, exportReason: prices.exportReason, notes: prices.notes, supplyConfigured: Boolean(c.daily_supply_charge && c.daily_supply_charge.length) },
     running,
     daily7,
     devices,
@@ -3192,12 +3486,23 @@ export function normalizeHouse(house) {
   return { house: clean, problem: null };
 }
 
+/** Prices must come from somewhere: a dated list, the controller's verified settings, or both. */
+export function checkPrices(config) {
+  const live = config && config.live_rates;
+  if (live && !(live.offpeak && live.peak)) throw new Error("live_rates needs offpeak and peak entities");
+  const dated = config && Array.isArray(config.rates) && config.rates.length;
+  if (!dated && !live) throw new Error("rates are required");
+  if (dated) validateRates(config.rates);
+  if (config.export_rates && config.export_rates.length) validateRates(config.export_rates);
+  if (config.daily_supply_charge && config.daily_supply_charge.length) {
+    validateRates(config.daily_supply_charge.map((e) => ({ effective_from: e.effective_from, offpeak: e.per_day, peak: e.per_day })));
+  }
+}
+
 export class ThermowattDeviceEnergyCard extends BaseElement {
   setConfig(config) {
-    if (!config || !Array.isArray(config.rates) || !config.rates.length) throw new Error("rates are required");
+    checkPrices(config);
     if (!config.tariff) throw new Error("tariff is required");
-    validateRates(config.rates);
-    if (config.export_rates) validateRates(config.export_rates);
     if (this._config) sharedFor(this._config).listeners.delete(this);
     const { house, problem } = normalizeHouse(config.house);
     this._config = { timezone: DEFAULT_TIMEZONE, refresh_minutes: 5, part: "all", ...config, house, house_problem: problem };
@@ -3360,10 +3665,10 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
       const p = s.period ? s.period(sel, shared.custom) : null;
       const wide = Math.max(0, (this.clientWidth || 360));
       if (part === "periods") sections.push(periodChips(s, keys, sel, shared.custom, view === "energy" ? "Energy period" : "Device energy period") + (p ? "" : `<p class="note">${sel === "custom" ? "Pick a start and an end date (at most one year, not in the future)." : "This period is not available."}</p>`));
+      else if (part === "energycost") sections.push(energyCostPart(s, sel));
       else if (!p) sections.push(`<p class="note">${sel === "custom" ? "Choose a valid custom range above." : "No data for this period."}</p>`);
       else if (part === "energybalance") sections.push(energyBalancePart(s, p, wide));
       else if (part === "energydaily") sections.push(energyDailyPart(s, wide));
-      else if (part === "energycost") sections.push(energyCostPart(s, p));
       else if (part === "energyloads") sections.push(currentLoadsPart(s, asOf));
       else if (part === "devicekpis") sections.push(deviceKpisPart(s, p, asOf));
       else if (part === "ranking") sections.push(rankingPart(s, p));
@@ -3453,7 +3758,7 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
  * ---------------------------------------------------------------------------------------------- */
 class ThermowattDeviceEnergyPage extends BaseUi {
   setConfig(config) {
-    if (!config || !Array.isArray(config.rates) || !config.rates.length) throw new Error("rates are required");
+    checkPrices(config);
     const { part, ...rest } = config;
     this._config = rest;
     this._children = null;

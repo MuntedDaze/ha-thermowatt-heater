@@ -128,7 +128,8 @@ export function buildHass(data, { onCall, missingImport = true } = {}) {
   meters.set(exp, { kind: "energy", hour: (h) => houseFlows(h).E });
   // lights: discovered
   const lights = {};
-  for (const id of Object.keys(states)) if (id.startsWith("light.")) lights[id] = {};
+  // camera lights carry the camera integration's platform: the dashboard must never show them
+  for (const id of Object.keys(states)) if (id.startsWith("light.")) lights[id] = /_(infrared|illuminator)$/.test(id) ? { platform: "dahua" } : {};
   Object.assign(entities, lights);
 
   // ---- recorder history: state changes for charts
@@ -243,7 +244,7 @@ export function buildHass(data, { onCall, missingImport = true } = {}) {
             const day0 = new Date(now);
             const key = (d) => new Date(Date.UTC(day0.getUTCFullYear(), day0.getUTCMonth(), day0.getUTCDate() + d)).toISOString();
             // a UTC-stamped list whose first entry is the previous LOCAL date, as the live provider returned
-            const conds = ["cloudy", "rainy", "cloudy", "partlycloudy", "sunny", "rainy", "cloudy"];
+            const conds = ["cloudy", "rainy", "cloudy", "partlycloudy", "sunny", "rainy", "cloudy", "sunny"];
             callback({ forecast: conds.map((c, i) => ({ datetime: key(i - 1), condition: c, temperature: 22 + i, templow: 11 + i, precipitation: i % 2 ? 1.2 : 0 })) });
           }
           pending -= 1;

@@ -1,11 +1,10 @@
 # Unified Home dashboard
 
-A separate, optional dashboard that combines solar/grid/house power flow, weather, hot water, lights, doors
-and both bathrooms. It does **not** touch the existing Thermowatt or Tapo dashboards.
+A separate, optional dashboard for everyday household use (power flow, today's energy and money, weather, lights,
+bathroom fans and towel rails, doors) with detailed pages for everything else. It does **not** touch the existing
+Thermowatt or Tapo dashboards, or any camera dashboard.
 
-Screenshots of the real rendered dashboard (a real Home Assistant frontend, synthetic data) are in
-[`screenshots/`](screenshots/): Home at 1920, 1366, 1280, **1280x704 (Galaxy Tab S7 FE in landscape)** and 390 px
-(light and dark), every view at 1920 and 390 px, and the Lights card with 2, 3, 5 and 10 lights (`lights-N-*.png`).
+The pictures in [`screenshots/`](screenshots/) show an earlier layout of the Home page.
 
 ## Files and profiles
 
@@ -33,17 +32,18 @@ The old `/lights` and `/doors` addresses still work: they are hidden views that 
 
 | View | Contents |
 | --- | --- |
-| Home | One screen on a tablet in landscape (and a desktop): live energy flow with today's figures, hot water (bottom-tank temperature with its age, heater mode and target, element idle/heating with the **measured watts** and today's kWh, tariff, solar boost and the controller's reason, next action and next poll, and the **12-hour 62 °C override with its confirmation**), a compact local-date weather forecast, door status, both bathrooms (readings, **actual** fan and towel-rail status with the countdown shown once, **Run fan** and **Dry towels** buttons with the towel confirmation), every discovered light, and a one-line **system strip** that lists real problems (it never says "all normal" before the status has been read) |
+| Home | One screen on a tablet in landscape: live energy flow with today's figures, **grid money** (today's import cost, export credit and net, yesterday's net), a seven-day forecast, household light tiles, bathroom fan and towel-rail tiles, door status and a one-line **system strip** (it never says "all normal" before the status has been read) |
 | Energy | Period chips (Last 24 h, Today, Yesterday, 7 days, month, Last month). The **household energy distribution** (Sankey: solar to household and export, grid to household, household to measured devices and unmeasured), solar used directly, independence, self-consumption and device coverage over **the same completed hours**, the live power flow, a 24 h power chart (import above zero amber, export below zero cyan), daily history of generation, household, import and export, **energy cost** (import cost, export credit only when a feed-in rate is configured, net) the three largest reporting loads, and solar **actual against the EMHASS forecast** |
 | Device energy | Period chips (Today, Yesterday, 7 days, this month, last month, **custom range** within the loaded history), totals with coverage, a ranking of devices, whole-house reconciliation, a sortable compact list (Now, selected period, Today, This month, Since monitoring began) whose rows expand to voltage, current, 24 h, 7 day and monthly history, and the monthly comparison. See [DEVICE_ENERGY.md](DEVICE_ENERGY.md) |
 | Hot water | Status (temperature, heater, tariff, element and meter, meter commissioning), **Everyday controls** (Automatic heater control, optional solar boost lock, 12-hour override), heating plan, solar boost and controller reasons, a 48 h temperature and measured element-power chart on one aligned time axis, polling and cloud diagnostics (status age, last/next poll, interval, requests, commands, last command), **Advanced** (hold/resume, fault acknowledgement) and the settings link. Previous acknowledged faults are collapsed; a current fault is always visible |
 | Bathrooms | Two matching columns (one on a phone): humidity, temperature, background humidity, shower detection, actual fan and towel status, compact fan and towel controls, the configured fan length and drying hours (tap to change), and humidity, temperature and relay history on **one aligned time axis** with gaps shown as gaps. One shared **Tapo Controller settings** link |
-| Lights & Doors | Every discovered light with brightness and an **All displayed lights off** button (only the displayed lights that are on), the optional evening schedules (only when they exist, confirmed), troubleshooting collapsed; doors **monitoring only**: current state and how long, a seven-day contact timeline and a named event log. A closed garage contact is not a fully-open or moving door; a closed front door is not locked |
+| Lights & Doors | The household lights with brightness and an **All displayed lights off** button (only those lights), the optional evening schedules (only when they exist, confirmed), troubleshooting collapsed; doors **monitoring only**: current state and how long, a seven-day contact timeline and a named event log. A closed garage contact is not a fully-open or moving door; a closed front door is not locked |
 | System | One attention banner (actionable faults in red, unknown or stale required data in amber, nothing otherwise), then Thermowatt, Tapo, whole-house measurement (GoodWe preferred, HK1000 fallback, freshness, recovery hold), the three Shelly circuits, EMHASS forecast, and links to both integrations' settings and diagnostic reports. A previous acknowledged fault is collapsed |
 
-Grey = off or inactive, blue = on or active. The colour of a control follows the **observed** state; a manual
-request, a queued request waiting for off-peak and an unknown status each have their own label and an unknown
-status is inert.
+**Home tiles:** solid yellow = on or running; near-black = off; yellow outline = a towel rail **queued** (requested or
+waiting for off-peak, not heating); green outline = door closed; solid yellow = door open; dashed = unavailable or
+unknown; red = fault. A tile shows the **observed** state, never the request alone, and tiles do not move when a
+state changes. On the detailed pages, grey = off or inactive and blue = on or active.
 
 ## Design
 
@@ -64,32 +64,30 @@ status is inert.
 * **No custom-card fallback.** `homeowner/home_no_custom_card.yaml` keeps the previous native composition (with the
   same seven tabs and a combined Lights & Doors view).
 
-## The tablet (Galaxy Tab S7 FE) and the viewport that is really available
+## The tablet (Galaxy Tab S7 FE) and the other screens
 
-The tablet's screen is 2560x1600 physical pixels at a device pixel ratio of 2, so Chrome lays pages out in about
-**1280x800 CSS pixels**. Chrome's tab strip and address bar take roughly 96 of those 800 (about **1280x704**
-visible); fullscreen or an installed app gives the full 1280x800. Home Assistant docks its 256 px sidebar from 870 px
-wide (leaving about 1024 px) and its header is 56 px. The Home page card therefore sizes itself from
-`window.innerHeight` minus its own top edge, re-measured on every resize or rotation, and the CI checks both
-1280x704 and 1280x800. Controls are at least 44 px tall. If you hide the sidebar the columns simply get wider.
+The Companion app in landscape gives a 1204x633 window; with the 56 px header and 56 px icon rail about **1148x576**
+is left for the page, which is the layout target (immersive mode gives more height, an open sidebar less width).
+The Home card measures the space it has and sizes itself to it: two columns from 860 px wide, one column below that
+(portrait and phones, which scroll). Tiles are at least 48 px high. Width is capped at 1480 px on large desktops.
 
 ## Home page contents
 
-* **Energy** (most prominent): the animated flow (solar, house, grid import/export in kW) and four figures for
-  **today since local midnight**: Solar today (inverter counter), **Used directly** (solar minus export, withheld
-  until the Home energy package has a complete day of daily meters, so it is a dash, never a guess), Imported today
-  and Exported today (long-term statistics; a figure that does not cover the whole day is shown as a lower bound, `≥`).
-* **Hot water** (status only): water temperature (the tank sensor, labelled simply "Water temperature"), heater mode and
-  target, automatic control status, Peak/Off-peak, **Solar boost Active / Waiting / Off**, the next intended action,
-  last successful cloud poll and next scheduled poll. **There is no 12-hour override here**; it is on the Hot water page.
-* **Weather**: the native weather card (current conditions, temperature, daily forecast).
-* **Bathrooms** (each separate): humidity, temperature, shower detected, the **actual** fan state, the **actual**
-  towel-rail state, drying time left (and whether it is waiting for off-peak), and **Run fan - N min** (N is the
-  bathroom's saved setting, 20 by default). While a manual run is active the button becomes **Cancel fan - M min left**.
-  Running the fan only adds a timed request on the Tapo controller's own manual-override switch: automatic extraction is
-  never interrupted and towels are status only here (a manual fan run never schedules towel heating).
-* **Lights**: every eligible light with brightness where supported (see below); the **doors** are a one-line status
-  (garage and front door, monitoring only).
+* **Energy now:** the animated flow (solar, house, grid in kW) and four figures for **today since local midnight**:
+  Solar today, **Used directly** (a dash until the Home energy package has a complete day, never a guess), Imported
+  today and Exported today (a figure that does not cover the whole day is shown as a lower bound, `≥`).
+* **Grid money:** today's import cost, export credit and net, and yesterday's net. Net is **export credit minus import
+  cost**: red negative is money spent, green positive is money earned. These are variable energy costs from recorder
+  statistics, **not a bill** (no daily supply charge). `≈` marks a price not confirmed for that date, and missing
+  hours are stated. See *Energy costs* below.
+* **Weather:** current conditions and seven days.
+* **Lights:** one tile per light in `lights.household`; tap to toggle.
+* **Bathrooms:** fan and towel-rail tiles. A fan tap starts or cancels the Tapo controller's **own timed manual run**;
+  a towel tap asks for confirmation, then requests the controller's **own drying cycle** (off-peak only). Automatic
+  behaviour is never bypassed. Remaining time is shown where the controller reports it.
+* **Doors:** monitoring only. A tap opens Lights & Doors; there is no lock or garage command.
+
+Hot water, humidity and temperature readings, graphs, heating plans and polling details are on their own pages.
 
 ## Hot water page controls
 
@@ -115,19 +113,18 @@ reloads the Tapo integration exactly as *Configure* does, after saving timers an
 either value. The **Tapo Controller Settings** button opens the integration's own settings for everything else
 (humidity tuning, tariff windows, relays).
 
-## Lights (automatic)
+## Lights (an explicit household list)
 
-The Lights card **discovers every eligible light at run time**: a light you add to Home Assistant appears on the
-next update, with nothing to regenerate or paste. Each light is displayed as a compact, full-width horizontal row
-of fixed height with an aligned icon, single-line name, brightness/status readout, and dedicated power switch.
-Dimmable lights (any colour mode other than plain on/off) keep a brightness slider in a consistent slot underneath
-that stays **disabled when the light is off** (so touching the slider area cannot accidentally turn a light on).
-Non-dimmable lights show an `On / off only` slot of matching height with no slider. Additional discovered lights
-scroll smoothly inside the Home Lights card without causing the Home page to scroll.
+The dashboard shows **only the lights listed in `lights.household`** in `homeowner/home_mapping.yaml`, on Home, on
+Lights & Doors, in the counts and in *All displayed lights off*. To add or remove a light, edit that list,
+regenerate with `tools/build_home_dashboard.py` and paste the dashboard again. A lamp on a smart plug or relay is a
+`switch`; list it the same way, or give it the label `show_as_light`.
 
-Not shown, automatically: lights that are **hidden** or **configuration/diagnostic** entities in the registry,
-**unavailable** lights (the card says how many are not shown), **light groups** (their members are shown
-instead) and **duplicates** (same device and name). Disabled entities have no state, so they never appear.
+**Camera lights** (infrared, illuminator, night vision, or any light belonging to a camera or camera integration) are
+never shown, counted or switched here, including in troubleshooting lists. This only filters the dashboard: no
+camera entity, camera dashboard or recording setting is changed.
+
+(The generic profile has no household list and still discovers lights automatically.)
 
 **A light that is missing.** The **Lights** page lists every light Home Assistant has loaded that is not shown,
 with the reason (hidden, diagnostic entity, label, group, duplicate, unavailable, excluded). A **lamp on a smart
@@ -190,7 +187,7 @@ Existing configuration entries, entity IDs, learned baselines, towel schedules a
 2. **Cards (one file):** replace `/config/www/thermowatt/thermowatt-power-flow-card.js` with
    `homeowner/www/thermowatt-power-flow-card.js`. It now contains the power-flow, panel, lights and Device energy
    cards. To bypass browser caches, edit the dashboard resource URL (Settings -> Dashboards -> ⋮ -> Resources)
-   to `/local/thermowatt/thermowatt-power-flow-card.js?v=8` (increment the `?v=N` suffix on every card update),
+   to `/local/thermowatt/thermowatt-power-flow-card.js?v=9` (increment the `?v=N` suffix on every card update),
    then hard-refresh desktop browsers. No Home Assistant restart is required.
    - **Android Companion app cache requirement (important):** The Home Assistant Android Companion app WebView
      can retain a stale custom-card bundle even after bumping `?v=N`, which may appear as an old layout or visual

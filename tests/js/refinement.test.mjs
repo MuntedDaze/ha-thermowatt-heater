@@ -232,7 +232,7 @@ test("pickLayout and homeMode choose by available WIDTH, so sidebar, zoom and or
   assert.equal(mod.pickLayout(390), "narrow");
   assert.equal(mod.pickLayout(900, { wide: 800 }), "wide");
   assert.equal(mod.homeMode(1204), "fit");
-  assert.equal(mod.homeMode(753), "two");
+  assert.equal(mod.homeMode(753), "two"); assert.equal(mod.homeMode(948), "fit"); // tablet with the sidebar open
   assert.equal(mod.homeMode(430), "one");
 });
 
@@ -348,23 +348,140 @@ test("negative household residual beyond measurement error is flagged, not clamp
   assert.match(b.uReason, /exceeds household consumption/);
 });
 
-test("houseCost values only the hours the balance covers, never invents a feed-in rate, and flags assumed rates", () => {
-  const args = gapScenario();
-  const b = mod.energyBalance({ ...args, subset: true });
-  const buckets = new Map([["house:import", args.sources.import.buckets], ["house:export", args.sources.export.buckets]]);
-  const tariff = { clock: "standard", utc_offset_hours: 10, peak_windows: [] };
-  const ctx = { tariff, rates: [{ effective_from: null, offpeak: 0.1419, peak: 0.1907 }], timeZone: "Australia/Hobart" };
-  const cost = mod.houseCost({ balance: b, buckets, ctx, exportRates: null, tz: "Australia/Hobart" });
-  assert.ok(Math.abs(cost.importKwh - 19) < 1e-9);
-  assert.ok(Math.abs(cost.importCost - 19 * 0.1419) < 1e-9);
-  assert.equal(cost.assumed, true);
-  assert.equal(cost.exportCredit, null); // no feed-in rate: unavailable, never zero
-  assert.equal(cost.exportRateConfigured, false);
-  assert.equal(cost.net, null);
-  const withRate = mod.houseCost({ balance: b, buckets, ctx, exportRates: [{ effective_from: "2000-01-01", offpeak: 0.05, peak: 0.05 }], tz: "Australia/Hobart" });
-  assert.equal(withRate.exportCredit, 0);
-  assert.ok(Math.abs(withRate.net - cost.importCost) < 1e-9);
-  assert.equal(mod.houseCost({ balance: { status: "withheld" }, buckets, ctx, tz: "x" }), null);
+// ------------------------------------------------------------------ energy money
+const TZ = "Australia/Hobart";
+const TARIFF = { clock: "standard", utc_offset_hours: 10, peak_windows: [{ days: [0, 1, 2, 3, 4], start: "07:00", end: "10:00" }, { days: [0, 1, 2, 3, 4], start: "16:00", end: "21:00" }] };
+const RATES = [{ effective_from: "2026-01-01", offpeak: 0.2, peak: 0.4 }];
+const FEED = [{ effective_from: "2026-01-01", offpeak: 0.1, peak: 0.1 }];
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, a + " != " + b);
+// hourly buckets of a constant size covering [from, to)
+const hourly = (from, to, kwh) => {
+  const out = [];
+  for (let t = from; t < to; t += HOUR) out.push({ start: t, end: t + HOUR, kwh });
+  return out;
+};
+
+test("periodCost: net is export credit minus import cost, priced hour by hour at the tariff clock", () => {
+  const now = Date.UTC(2026, 11, 2, 3, 30); // Wednesday 14:30 Hobart daylight time (13:30 standard)
+  const today = mod.periodBounds("today", now, TZ);
+  const hourEnd = Math.floor(now / HOUR) * HOUR;
+  const running = [{ start: hourEnd, end: hourEnd + 300e3, kwh: 0.5 }];
+  const importBuckets = [...hourly(today.from, hourEnd, 1), ...running];
+  const exportBuckets = [...hourly(today.from, hourEnd, 2), { start: hourEnd, end: hourEnd + 300e3, kwh: 0 }];
+  const c = mod.periodCost({ importBuckets, exportBuckets, from: today.from, to: today.to, now, tariff: TARIFF, rates: RATES, exportRates: FEED, timeZone: TZ });
+  // local midnight is 23:00 standard time on Tuesday: completed hours 23, 0..12 standard = 14, of which 07-10 are peak
+  near(c.importKwh, 14.5); // the hour in progress is included
+  near(c.importCost, 11 * 0.2 + 3 * 0.4 + 0.5 * 0.2);
+  near(c.exportCredit, 28 * 0.1);
+  near(c.net, c.exportCredit - c.importCost);
+  assert.equal(c.missingHours, 0);
+  assert.equal(c.assumed, false);
+});
+
+test("periodCost: days add up to the week, across the daylight saving change", () => {
+  const now = Date.UTC(2026, 9, 7, 2, 0); // Wed 7 Oct 2026; daylight saving began on Sunday 4 Oct
+  const week = mod.periodBounds("lastweek", now, TZ);
+  assert.equal(week.to - week.from, 7 * 24 * HOUR - HOUR); // 167 h
+  assert.equal(mod.periodBounds("thisweek", now, TZ).from, week.to);
+  const buckets = hourly(week.from, week.to, 1);
+  const cost = (from, to) => mod.periodCost({ importBuckets: buckets, exportBuckets: buckets, from, to, now, tariff: TARIFF, rates: RATES, exportRates: FEED, timeZone: TZ });
+  let day = week.from;
+  let sum = 0;
+  let hours = 0;
+  for (let i = 0; i < 7; i += 1) {
+    const next = mod.shiftDay(day, 1, TZ);
+    const c = cost(day, next);
+    sum += c.net;
+    hours += c.importKwh;
+    day = next;
+  }
+  assert.equal(hours, 167);
+  near(sum, cost(week.from, week.to).net);
+});
+
+test("periodCost: gaps are flagged, missing sides stay unknown and nothing becomes zero", () => {
+  const now = Date.UTC(2026, 11, 2, 3, 0);
+  const y = mod.periodBounds("yesterday", now, TZ);
+  const gappy = hourly(y.from, y.to, 1).filter((_, i) => i !== 5 && i !== 6);
+  const base = { from: y.from, to: y.to, now, tariff: TARIFF, rates: RATES, exportRates: FEED, timeZone: TZ };
+  const c = mod.periodCost({ ...base, importBuckets: gappy, exportBuckets: hourly(y.from, y.to, 0) });
+  assert.equal(c.missingHours, 2);
+  assert.equal(c.exportCredit, 0); // a recorded zero is a real zero
+  const none = mod.periodCost({ ...base, importBuckets: [], exportBuckets: null });
+  assert.deepEqual([none.importKwh, none.importCost, none.exportCredit, none.net], [null, null, null, null]);
+  const unpriced = mod.periodCost({ ...base, importBuckets: gappy, exportBuckets: gappy, exportRates: null });
+  assert.equal(unpriced.exportCredit, null);
+  assert.equal(unpriced.net, null);
+  assert.ok(unpriced.importCost > 0);
+});
+
+test("resolveRates uses the controller's prices only while its tariff checks hold, confirmed from today only", () => {
+  const live = { offpeak: "number.off", peak: "number.peak", feed_in: "sensor.feed", requires: { "sensor.verified": "verified" } };
+  const states = { "number.off": { state: "0.17" }, "number.peak": { state: "0.36" }, "sensor.feed": { state: "0.09" }, "sensor.verified": { state: "verified" } };
+  const now = Date.UTC(2026, 11, 2, 3, 0);
+  const ok = mod.resolveRates(states, { rates: [], live_rates: live }, now, TZ);
+  assert.deepEqual(ok.rates, [{ effective_from: "2026-12-02", offpeak: 0.17, peak: 0.36 }]);
+  assert.equal(ok.exportRates[0].offpeak, 0.09);
+  assert.equal(mod.ratesAt(now, ok.rates, TZ).assumed, false);
+  assert.equal(mod.ratesAt(now - 24 * HOUR, ok.rates, TZ).assumed, true);
+  const unverified = mod.resolveRates({ ...states, "sensor.verified": { state: "unverified" } }, { live_rates: live }, now, TZ);
+  assert.equal(unverified.rates, null);
+  assert.equal(unverified.exportRates, null);
+  assert.match(unverified.reason, /sensor\.verified is unverified/);
+  const offline = mod.resolveRates({ ...states, "number.peak": { state: "unavailable" } }, { live_rates: live }, now, TZ);
+  assert.equal(offline.rates, null);
+  const dated = mod.resolveRates(states, { rates: RATES, live_rates: live }, now, TZ);
+  assert.equal(dated.rates, RATES); // the dated history wins; a difference is reported, not hidden
+  assert.equal(dated.notes.length, 1);
+});
+
+test("supply charges count every started local day, and are absent unless configured", () => {
+  const now = Date.UTC(2026, 11, 2, 3, 0);
+  const week = mod.periodBounds("thisweek", now, TZ);
+  assert.equal(mod.supplyCharge(undefined, week.from, week.to, now, TZ), null);
+  const s = mod.supplyCharge([{ effective_from: "2026-01-01", per_day: 1.25 }], week.from, week.to, now, TZ);
+  assert.equal(s.days, 3); // Monday, Tuesday and today
+  near(s.total, 3.75);
+  assert.equal(s.assumed, false);
+});
+
+test("signed money: spent is negative, earned positive, unknown is a dash", () => {
+  assert.equal(mod.fmtSigned(-1.2), "−$1.20");
+  assert.equal(mod.fmtSigned(0.454), "+$0.45");
+  assert.equal(mod.fmtSigned(-0.001), "$0.00");
+  assert.equal(mod.fmtSigned(2, true), "≈+$2.00");
+  assert.equal(mod.fmtSigned(null), "—");
+  assert.equal(mod.moneyClass(-1), "neg");
+  assert.equal(mod.moneyClass(1), "pos");
+  assert.equal(mod.moneyClass(null), "");
+});
+
+test("loadHouseCost reads only the recorder and agrees with periodCost for today and yesterday", async () => {
+  const now = Date.UTC(2026, 11, 2, 3, 0);
+  const y = mod.periodBounds("yesterday", now, TZ);
+  const rows = (from, to, step, change) => {
+    const out = [];
+    for (let t = from; t < to; t += step) out.push({ start: t, end: t + step, change });
+    return out;
+  };
+  const calls = [];
+  const hass = {
+    states: {},
+    callWS: async (msg) => {
+      calls.push(msg.type);
+      if (msg.type === "recorder/get_statistics_metadata") return msg.statistic_ids.map((id) => ({ statistic_id: id, statistics_unit_of_measurement: "kWh", has_sum: true }));
+      const from = Date.parse(msg.start_time);
+      const to = Math.min(Date.parse(msg.end_time), now);
+      const step = msg.period === "hour" ? HOUR : 300e3;
+      return Object.fromEntries(msg.statistic_ids.map((id) => [id, rows(from, to, step, (id === "sensor.i" ? 1 : 2) * (step / HOUR))]));
+    },
+  };
+  const out = await mod.loadHouseCost(hass, { import: "sensor.i", export: "sensor.e", tariff: TARIFF, rates: RATES, export_rates: FEED, timezone: TZ }, now);
+  near(out.yesterday.importKwh, 24);
+  near(out.yesterday.exportCredit, 48 * 0.1);
+  near(out.today.importKwh, (now - y.to) / HOUR);
+  near(out.today.net, out.today.exportCredit - out.today.importCost);
+  assert.deepEqual([...new Set(calls)].sort(), ["recorder/get_statistics_metadata", "recorder/statistics_during_period"]);
 });
 
 // ------------------------------------------------------------------ source contracts of the new cards
@@ -382,13 +499,14 @@ test("the refinement layer uses targeted recorder and history requests and never
   assert.ok(!doors.includes("callService") && !doors.includes("runAction"));
 });
 
-test("the Home page changes nothing by itself: its only direct action is the confirmed override through runAction", async () => {
+test("the Home page changes nothing by itself: every action goes through runAction", async () => {
   const fs = await import("node:fs");
   const js = fs.readFileSync(new URL("../../homeowner/www/thermowatt-power-flow-card.js", import.meta.url), "utf8");
-  const page = js.slice(js.indexOf("class ThermowattHomePage"), js.indexOf('if (typeof customElements !== "undefined") {\n  if (!customElements.get("thermowatt-panel-card"))'));
-  assert.ok(!page.includes("callService("), "the Home page card makes no direct service call");
+  const page = js.slice(js.indexOf("class ThermowattHomePage"), js.indexOf('if (typeof customElements !== "undefined") {\n  if (!customElements.get("thermowatt-panel-card"))'.replace("\n", js.includes("\r\n") ? "\r\n" : "\n")));
+  assert.ok(page.length > 1000);
+  assert.ok(!page.includes("callService(") && !page.includes("sendDashboardService("), "no direct service call");
   assert.equal(page.split("runAction(").length - 1, 1);
-  for (const forbidden of ["callWS", "fetch(", "setInterval", "towel_rail_manual_override"]) assert.ok(!page.includes(forbidden), forbidden);
+  for (const forbidden of ["callWS(", "fetch(", "setInterval", "towel_rail_manual_override"]) assert.ok(!page.includes(forbidden), forbidden);
 });
 
 test("a confirmation cannot submit twice or after the control changes or disconnects", async () => {
@@ -553,11 +671,9 @@ test("power-flow 4-KPI strip switches to 2 columns on narrow mobile containers a
   assert.equal(lane.plot.x1, 300);
 });
 
-test("tablet polish keeps Home Hot water columns aligned, formats daily KPIs to 2 decimals with baseline alignment, and aligns energy KPIs", async () => {
+test("tablet polish formats daily KPIs to 2 decimals with baseline alignment, and aligns energy KPIs", async () => {
   const fs = await import("node:fs");
   const js = fs.readFileSync(new URL("../../homeowner/www/thermowatt-power-flow-card.js", import.meta.url), "utf8");
-  // Home Hot water .top shares the same 2-column track grid and column-gap as .facts
-  assert.ok(js.includes(".top{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:calc(var(--u)*.8);align-items:start}"));
   // Power-flow KPI tiles align values along one bottom baseline with tabular numerals and nowrap
   assert.ok(js.includes(".kpi{min-width:0;display:flex;flex-direction:column;justify-content:space-between;"));
   assert.ok(js.includes("font-variant-numeric:tabular-nums;white-space:nowrap"));

@@ -640,6 +640,29 @@ views:
       features_position: inline
       grid_options:
         columns: 6
+    - type: tile
+      entity: light.bubble_lamp
+      name: Bubble lamp
+      icon: mdi:lightbulb
+      color: blue
+      tap_action:
+        action: perform-action
+        perform_action: light.toggle
+        target:
+          entity_id: light.bubble_lamp
+      icon_tap_action:
+        action: perform-action
+        perform_action: light.toggle
+        target:
+          entity_id: light.bubble_lamp
+      hold_action:
+        action: none
+      vertical: false
+      features:
+      - type: light-brightness
+      features_position: inline
+      grid_options:
+        columns: 6
     - type: conditional
       conditions:
       - condition: state
@@ -2265,6 +2288,29 @@ views:
         perform_action: light.toggle
         target:
           entity_id: light.living_room_light
+      hold_action:
+        action: none
+      vertical: false
+      features:
+      - type: light-brightness
+      features_position: inline
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: light.bubble_lamp
+      name: Bubble lamp
+      icon: mdi:lightbulb
+      color: blue
+      tap_action:
+        action: perform-action
+        perform_action: light.toggle
+        target:
+          entity_id: light.bubble_lamp
+      icon_tap_action:
+        action: perform-action
+        perform_action: light.toggle
+        target:
+          entity_id: light.bubble_lamp
       hold_action:
         action: none
       vertical: false

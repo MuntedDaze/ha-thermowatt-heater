@@ -112,6 +112,12 @@ def seed(hass):
             "off",
             {"supported_color_modes": ["brightness"], "color_mode": None},
         ),
+        "light.bubble_lamp": (
+            "off",
+            {"supported_color_modes": ["brightness"], "color_mode": None},
+        ),
+        # a camera illuminator: it must never appear anywhere on this dashboard
+        "light.camera_a_infrared": ("on", {"friendly_name": "Camera A infrared"}),
         # tablet Home page: realistic numbers, the integration's own switches and the bathrooms
         "sensor.home_solar_used_directly_today": ("9.8", {"unit_of_measurement": "kWh"}),
         "switch.thermann_shadow_automatic_heater_control": ("on", {}),
@@ -188,8 +194,25 @@ def seed(hass):
             {"unit_of_measurement": "h"},
         ),
     }
+    # the controller's verified tariff settings, as the dashboard reads them
+    tariff = {
+        "Tariff verification": "verified",
+        "Tariff periods mode": "aurora_93",
+        "Tariff clock": "standard",
+        "Use peak periods on weekends": "off",
+        "Peak morning start": "07:00:00",
+        "Peak morning end": "10:00:00",
+        "Peak evening start": "16:00:00",
+        "Peak evening end": "21:00:00",
+        "Off-peak import price": "0.1702",
+        "Peak import price": "0.361878",
+        "Configured feed in rate": "0.09276",
+    }
     for custom in (True, False):
         _, ent = build.build_dashboard(custom=custom)
+        for entity_id, name in ent.thermowatt_names.items():
+            if name in tariff:
+                values[entity_id] = (tariff[name], {})
         for entity_id in ent.used:
             if entity_id in values:
                 continue
@@ -461,8 +484,6 @@ async def main():
         if isinstance(node, dict):
             if node.get("type") == "custom:thermowatt-lights-card":
                 yield node
-            if node.get("type") == "custom:thermowatt-home-page":
-                yield node["lights"]  # the Home page card embeds the lights card
             for value in node.values():
                 yield from lights_cards(value)
         elif isinstance(node, list):

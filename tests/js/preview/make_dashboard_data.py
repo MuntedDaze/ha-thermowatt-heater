@@ -210,6 +210,29 @@ def build_states(ids, scenario):
             supported_color_modes=["brightness"],
             brightness=255,
         )
+    # camera lights (never on the dashboard) and the controller's verified tariff settings
+    for camera in ("camera_a", "camera_b"):
+        for kind in ("infrared", "illuminator"):
+            s[f"light.{camera}_{kind}"] = A("on", friendly_name=f"{camera} {kind}")
+    for name, value in (
+        ("Tariff verification", "verified"),
+        ("Tariff periods mode", "aurora_93"),
+        ("Tariff clock", "standard"),
+        ("Use peak periods on weekends", "off"),
+        ("Peak morning start", "07:00:00"),
+        ("Peak morning end", "10:00:00"),
+        ("Peak evening start", "16:00:00"),
+        ("Peak evening end", "21:00:00"),
+        ("Off-peak import price", "0.1702"),
+        ("Peak import price", "0.361878"),
+        ("Configured feed in rate", "0.09276"),
+    ):
+        s[tw(name)] = A(value)
+    if sun:
+        s["light.living_room_light"] = A(
+            "off", friendly_name="Living room", supported_color_modes=["brightness"]
+        )
+        s[f"sensor.{tapo}_main_bathroom_fan_status"] = A("shower_active")
     # evening schedule automations
     s["automation.evening_lights_on"] = A("on")
     s["automation.evening_lights_off"] = A("on")
@@ -229,6 +252,8 @@ def build_states(ids, scenario):
         s["sensor.hot_water_meter_power"] = A("unavailable")
         s[f"sensor.{tapo}_garage_door_position"] = A("Not closed")
         s[f"binary_sensor.{tapo}_front_door_open"] = A("on")
+        s["light.bubble_lamp"] = A("unavailable", friendly_name="Bubble lamp")
+        s[f"sensor.{tapo}_ensuite_fan_status"] = A("fault_relay")
         s[f"binary_sensor.{tapo}_main_bathroom_towel_rail_heating"] = A("unavailable")
         s[f"sensor.{tapo}_main_bathroom_humidity"] = A("unavailable")
     if scenario == "deferred":
@@ -238,12 +263,17 @@ def build_states(ids, scenario):
         s[f"sensor.{prefix}_towel_rail_remaining_time"] = A(
             "3h 10m", waiting_for_off_peak=True, remaining_seconds=11400
         )
+        s[f"sensor.{prefix}_towel_rail_status"] = A("waiting_off_peak")
     if scenario == "unknown":
         for key in list(s):
             if key.startswith(
                 (
                     "sensor.thermann",
                     "switch.thermann",
+                    "number.thermann",
+                    "select.thermann",
+                    "time.thermann",
+                    "light.",
                     "binary_sensor.tapo",
                     "sensor.tapo",
                     "sensor.home_energy_source",

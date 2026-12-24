@@ -26,18 +26,17 @@ energy:
 weather:
   entity: weather.home                  # Open-Meteo (Rokeby, TAS)
   status: verified
-# Lights are DISCOVERED at run time, so a new light appears by itself: nothing to add or regenerate.
-# Not shown automatically: hidden or diagnostic entities, unavailable lights, light groups and duplicates.
-# To hide a light you do not want: give it the Home Assistant LABEL below (Settings -> Areas, labels & zones
-# -> Labels, then add the label to the light), or list its entity ID in `exclude` and regenerate.
-# `names` only renames; its keys are also the lights the no-custom-card fallback shows.
+# The household lights, in the order shown. ONLY these appear on the Home and Lights pages: nothing is added
+# automatically. A relay-wired light can be listed by its switch entity. Camera infrared lights and
+# illuminators are never shown, even if listed. To add a light, add a line and regenerate. A switch given the
+# Home Assistant label `show_as_light` is also shown; a light with `exclude_label` is hidden.
 lights:
-  discover: true
+  household:
+    - {entity: light.dining_room_light, name: Dining room}
+    - {entity: light.living_room_light, name: Living room}
+    - {entity: light.bubble_lamp, name: Bubble lamp}
   exclude: []
   exclude_label: hide_from_dashboard
-  names:
-    light.dining_room_light: Dining room
-    light.living_room_light: Living room
 # Bathrooms: `name` is the display name used by the Tapo Smart Controller (its entity IDs derive from it).
 # `original` are the ORIGINAL device entities the controller reads. Their recorded history is used for the
 # charts, so history is not limited to the v0.3.x installation date.
@@ -70,12 +69,20 @@ device_energy:
   exclude_label: ""                 # or: any Home Assistant label ID that marks a device as excluded
   history_months: 6
   timezone: Australia/Hobart
-  # AUD per kWh. These are the owner's CURRENT Aurora usage rates; the date they started has not been
-  # confirmed, so effective_from is null and costs for ALL periods are valued at these prices and shown with
-  # "≈" (assumed rate). When a price changes, ADD an entry with its effective_from date (never edit an old one);
-  # once the start date of the current prices is known, put it here to make history after that date verified.
+  # PRICES, AUD per kWh. OWNER CONFIRMATION OUTSTANDING: the two sources disagree.
+  #   `rates` below (this dashboard only): off-peak 0.1419, peak 0.1907.
+  #   Thermowatt controller and EMHASS (2 Dec 2026 snapshot): off-peak 0.1702, peak 0.361878.
+  # While `rates` has entries they price grid import (shown with "≈": start date unconfirmed). To use the
+  # controller's verified prices instead, set `rates: []`. Never edit an old dated entry; add a new one:
+  #   rates:        [{effective_from: "2026-07-01", offpeak: 0.15, peak: 0.30}]
+  #   export_rates: [{effective_from: "2026-07-01", offpeak: 0.09, peak: 0.09}]
+  # `controller_tariff`: feed-in (and import, when `rates` is empty) is read from the controller's verified
+  # tariff settings. This dashboard only reads them; it never changes a controller or EMHASS setting.
+  controller_tariff: true
   rates:
     - {effective_from: null, offpeak: 0.1419, peak: 0.1907}
+  # Daily supply charge (AUD per day), for an estimated bill total. Not configured: none is assumed.
+  #   daily_supply_charge: [{effective_from: "2026-07-01", per_day: 1.20}]
 
 # System page health groups. Each input is optional: a group is shown only when its entities are named here.
 # `energy_source` is the shared selector sensor (state inverter | hk1000 | no_data, with validity attributes).

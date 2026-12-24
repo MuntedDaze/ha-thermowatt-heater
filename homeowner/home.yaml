@@ -21,119 +21,39 @@ views:
         used: sensor.home_solar_used_directly_today
         status: sensor.home_energy_status
       timezone: Australia/Hobart
-    hot_water:
-      temperature: sensor.thermann_shadow_bottom_temperature
-      mode: sensor.thermann_shadow_thermann_mode
-      target: sensor.thermann_shadow_thermann_target
-      automatic: switch.thermann_shadow_automatic_heater_control
-      operating: sensor.thermann_shadow_hot_water_operating_mode
-      tariff: sensor.thermann_shadow_current_tariff
-      boost: sensor.thermann_shadow_solar_boost_status
-      boost_reason: sensor.thermann_shadow_solar_boost_reason
-      element_state: sensor.thermann_shadow_hot_water_measured_element_state
-      meter_quality: sensor.thermann_shadow_hot_water_meter_quality
-      element_power: sensor.hot_water_meter_power
-      energy_today: sensor.home_hot_water_meter
-      boost_enabled: switch.thermann_shadow_enable_optional_solar_boost
-      next_action: sensor.thermann_shadow_next_intended_action
-      last_poll: sensor.home_last_successful_poll
-      next_poll: sensor.thermann_shadow_next_cloud_poll
-      age: sensor.thermann_shadow_status_age
-      control_state: sensor.thermann_shadow_automatic_control_state
-      override:
-        rules:
-        - when:
-          - entity: sensor.thermann_shadow_hot_water_operating_mode
-            state: guest
-          label: '12-hour 62 °C override: ON'
-          icon: mdi:water-boiler
-          tone: info
-          tap:
-            domain: button
-            service: press
-            entity_id: button.thermann_shadow_cancel_guest_mode
-            confirm: Cancel the 12-hour 62 °C override? Normal automatic control resumes.
-            confirm_label: Confirm
-        - when:
-          - entity: sensor.thermann_shadow_hot_water_operating_mode
-            state_not: guest
-          - entity: sensor.thermann_shadow_hot_water_operating_mode
-            state_not: unavailable
-          - entity: sensor.thermann_shadow_hot_water_operating_mode
-            state_not: unknown
-          - entity: sensor.thermann_shadow_hot_water_operating_mode
-            state_not: holiday
-          - entity: sensor.thermann_shadow_hot_water_operating_mode
-            state_not: disabled
-          label: '12-hour 62 °C override: OFF'
-          icon: mdi:water-boiler-off
-          tone: idle
-          tap:
-            domain: button
-            service: press
-            entity_id: button.thermann_shadow_start_guest_mode_12_h
-            confirm: Start the 12-hour 62 °C override? It may heat during peak hours; controller
-              safeguards still apply.
-            confirm_label: Confirm
-        - when:
-          - or:
-            - entity: sensor.thermann_shadow_hot_water_operating_mode
-              state: unavailable
-            - entity: sensor.thermann_shadow_hot_water_operating_mode
-              state: unknown
-          label: '12-hour 62 °C override: status unknown'
-          icon: mdi:water-boiler-alert
-          tone: idle
-          tap: null
-        - when:
-          - or:
-            - entity: sensor.thermann_shadow_hot_water_operating_mode
-              state: holiday
-            - entity: sensor.thermann_shadow_hot_water_operating_mode
-              state: disabled
-          label: '12-hour 62 °C override: not available now'
-          icon: mdi:water-boiler-off
-          tone: idle
-          tap: null
-    doors:
-      garage_position: sensor.tapo_smart_controller_garage_door_position
-      front_open: binary_sensor.tapo_smart_controller_front_door_open
-    bathrooms:
-    - name: Main Bathroom
-      humidity: sensor.tapo_smart_controller_main_bathroom_humidity
-      temperature: sensor.tapo_smart_controller_main_bathroom_temperature
-      shower: binary_sensor.tapo_smart_controller_main_bathroom_shower_detected
-      fan_running: binary_sensor.tapo_smart_controller_main_bathroom_fan_running
-      towel_heating: binary_sensor.tapo_smart_controller_main_bathroom_towel_rail_heating
-      towel_remaining: sensor.tapo_smart_controller_main_bathroom_towel_rail_remaining_time
-      fan_switch: switch.tapo_smart_controller_main_bathroom_fan_manual_override
-      towel_switch: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
-      background: sensor.tapo_smart_controller_main_bathroom_background_humidity
-      fan_duration: number.tapo_smart_controller_main_bathroom_manual_fan_duration
-      towel_duration: number.tapo_smart_controller_main_bathroom_towel_drying_duration
-      timezone: Australia/Hobart
-    - name: Ensuite
-      humidity: sensor.tapo_smart_controller_ensuite_humidity
-      temperature: sensor.tapo_smart_controller_ensuite_temperature
-      shower: binary_sensor.tapo_smart_controller_ensuite_shower_detected
-      fan_running: binary_sensor.tapo_smart_controller_ensuite_fan_running
-      towel_heating: binary_sensor.tapo_smart_controller_ensuite_towel_rail_heating
-      towel_remaining: sensor.tapo_smart_controller_ensuite_towel_rail_remaining_time
-      fan_switch: switch.tapo_smart_controller_ensuite_fan_manual_override
-      towel_switch: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
-      background: sensor.tapo_smart_controller_ensuite_background_humidity
-      fan_duration: number.tapo_smart_controller_ensuite_manual_fan_duration
-      towel_duration: number.tapo_smart_controller_ensuite_towel_drying_duration
-      timezone: Australia/Hobart
-    lights:
-      discover: true
-      exclude_label: hide_from_dashboard
-      names:
-        light.dining_room_light: Dining room
-        light.living_room_light: Living room
-    nav:
-      hot_water: hot-water
-      doors: lights-doors
+    tiles:
+      lights:
+        discover: false
+        exclude_label: hide_from_dashboard
+        lights:
+        - entity: light.dining_room_light
+          name: Dining room
+        - entity: light.living_room_light
+          name: Living room
+        - entity: light.bubble_lamp
+          name: Bubble lamp
+      bathrooms:
+      - name: Main Bathroom
+        fan_running: binary_sensor.tapo_smart_controller_main_bathroom_fan_running
+        fan_switch: switch.tapo_smart_controller_main_bathroom_fan_manual_override
+        towel_heating: binary_sensor.tapo_smart_controller_main_bathroom_towel_rail_heating
+        towel_remaining: sensor.tapo_smart_controller_main_bathroom_towel_rail_remaining_time
+        towel_switch: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
+        fan_status: sensor.tapo_smart_controller_main_bathroom_fan_status
+        towel_status: sensor.tapo_smart_controller_main_bathroom_towel_rail_status
+      - name: Ensuite
+        fan_running: binary_sensor.tapo_smart_controller_ensuite_fan_running
+        fan_switch: switch.tapo_smart_controller_ensuite_fan_manual_override
+        towel_heating: binary_sensor.tapo_smart_controller_ensuite_towel_rail_heating
+        towel_remaining: sensor.tapo_smart_controller_ensuite_towel_rail_remaining_time
+        towel_switch: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
+        fan_status: sensor.tapo_smart_controller_ensuite_fan_status
+        towel_status: sensor.tapo_smart_controller_ensuite_towel_rail_status
+      doors:
+        garage_position: sensor.tapo_smart_controller_garage_door_position
+        garage_status: sensor.tapo_smart_controller_garage_door_status
+        front_open: binary_sensor.tapo_smart_controller_front_door_open
+        path: lights-doors
     health:
       template: "{% set bad = ['unknown', 'unavailable', 'none', ''] %}\n{% macro nice(v) -%}{{ v\
         \ | replace('_', ' ') | capitalize }}{%- endmacro %}\n{% macro hhmm(v) -%}{% set d = as_datetime(v,\
@@ -214,6 +134,47 @@ views:
         \ | selectattr('tone', 'equalto', 'bad') | list) else 'warn')}]}] %}{{ {'items': attention}\
         \ | tojson }}\n"
       path: system
+    cost:
+      import: sensor.goodwe_inverter_meter_total_energy_import
+      export: sensor.goodwe_inverter_meter_total_energy_export
+      tariff:
+        clock: standard
+        utc_offset_hours: 10
+        peak_windows:
+        - days:
+          - 0
+          - 1
+          - 2
+          - 3
+          - 4
+          start: '07:00'
+          end: '10:00'
+        - days:
+          - 0
+          - 1
+          - 2
+          - 3
+          - 4
+          start: '16:00'
+          end: '21:00'
+      rates:
+      - effective_from: null
+        offpeak: 0.1419
+        peak: 0.1907
+      live_rates:
+        offpeak: number.thermann_shadow_off_peak_import_price
+        peak: number.thermann_shadow_peak_import_price
+        feed_in: sensor.thermann_shadow_configured_feed_in_rate
+        requires:
+          sensor.thermann_shadow_tariff_verification: verified
+          select.thermann_shadow_tariff_periods_mode: aurora_93
+          select.thermann_shadow_tariff_clock: standard
+          switch.thermann_shadow_use_peak_periods_on_weekends: 'off'
+          time.thermann_shadow_peak_morning_start: 07:00:00
+          time.thermann_shadow_peak_morning_end: '10:00:00'
+          time.thermann_shadow_peak_evening_start: '16:00:00'
+          time.thermann_shadow_peak_evening_end: '21:00:00'
+      path: energy
     weather:
       entity: weather.home
       name: Rokeby, TAS
@@ -250,6 +211,19 @@ views:
         - effective_from: null
           offpeak: 0.1419
           peak: 0.1907
+        live_rates:
+          offpeak: number.thermann_shadow_off_peak_import_price
+          peak: number.thermann_shadow_peak_import_price
+          feed_in: sensor.thermann_shadow_configured_feed_in_rate
+          requires:
+            sensor.thermann_shadow_tariff_verification: verified
+            select.thermann_shadow_tariff_periods_mode: aurora_93
+            select.thermann_shadow_tariff_clock: standard
+            switch.thermann_shadow_use_peak_periods_on_weekends: 'off'
+            time.thermann_shadow_peak_morning_start: 07:00:00
+            time.thermann_shadow_peak_morning_end: '10:00:00'
+            time.thermann_shadow_peak_evening_start: '16:00:00'
+            time.thermann_shadow_peak_evening_end: '21:00:00'
         platforms: auto
         history_months: 6
         house:
@@ -330,6 +304,19 @@ views:
         - effective_from: null
           offpeak: 0.1419
           peak: 0.1907
+        live_rates:
+          offpeak: number.thermann_shadow_off_peak_import_price
+          peak: number.thermann_shadow_peak_import_price
+          feed_in: sensor.thermann_shadow_configured_feed_in_rate
+          requires:
+            sensor.thermann_shadow_tariff_verification: verified
+            select.thermann_shadow_tariff_periods_mode: aurora_93
+            select.thermann_shadow_tariff_clock: standard
+            switch.thermann_shadow_use_peak_periods_on_weekends: 'off'
+            time.thermann_shadow_peak_morning_start: 07:00:00
+            time.thermann_shadow_peak_morning_end: '10:00:00'
+            time.thermann_shadow_peak_evening_start: '16:00:00'
+            time.thermann_shadow_peak_evening_end: '21:00:00'
         platforms: auto
         history_months: 6
         house:
@@ -366,6 +353,19 @@ views:
         - effective_from: null
           offpeak: 0.1419
           peak: 0.1907
+        live_rates:
+          offpeak: number.thermann_shadow_off_peak_import_price
+          peak: number.thermann_shadow_peak_import_price
+          feed_in: sensor.thermann_shadow_configured_feed_in_rate
+          requires:
+            sensor.thermann_shadow_tariff_verification: verified
+            select.thermann_shadow_tariff_periods_mode: aurora_93
+            select.thermann_shadow_tariff_clock: standard
+            switch.thermann_shadow_use_peak_periods_on_weekends: 'off'
+            time.thermann_shadow_peak_morning_start: 07:00:00
+            time.thermann_shadow_peak_morning_end: '10:00:00'
+            time.thermann_shadow_peak_evening_start: '16:00:00'
+            time.thermann_shadow_peak_evening_end: '21:00:00'
         platforms: auto
         history_months: 6
         house:
@@ -402,6 +402,19 @@ views:
         - effective_from: null
           offpeak: 0.1419
           peak: 0.1907
+        live_rates:
+          offpeak: number.thermann_shadow_off_peak_import_price
+          peak: number.thermann_shadow_peak_import_price
+          feed_in: sensor.thermann_shadow_configured_feed_in_rate
+          requires:
+            sensor.thermann_shadow_tariff_verification: verified
+            select.thermann_shadow_tariff_periods_mode: aurora_93
+            select.thermann_shadow_tariff_clock: standard
+            switch.thermann_shadow_use_peak_periods_on_weekends: 'off'
+            time.thermann_shadow_peak_morning_start: 07:00:00
+            time.thermann_shadow_peak_morning_end: '10:00:00'
+            time.thermann_shadow_peak_evening_start: '16:00:00'
+            time.thermann_shadow_peak_evening_end: '21:00:00'
         platforms: auto
         history_months: 6
         house:
@@ -438,6 +451,19 @@ views:
         - effective_from: null
           offpeak: 0.1419
           peak: 0.1907
+        live_rates:
+          offpeak: number.thermann_shadow_off_peak_import_price
+          peak: number.thermann_shadow_peak_import_price
+          feed_in: sensor.thermann_shadow_configured_feed_in_rate
+          requires:
+            sensor.thermann_shadow_tariff_verification: verified
+            select.thermann_shadow_tariff_periods_mode: aurora_93
+            select.thermann_shadow_tariff_clock: standard
+            switch.thermann_shadow_use_peak_periods_on_weekends: 'off'
+            time.thermann_shadow_peak_morning_start: 07:00:00
+            time.thermann_shadow_peak_morning_end: '10:00:00'
+            time.thermann_shadow_peak_evening_start: '16:00:00'
+            time.thermann_shadow_peak_evening_end: '21:00:00'
         platforms: auto
         history_months: 6
         house:
@@ -543,6 +569,19 @@ views:
         - effective_from: null
           offpeak: 0.1419
           peak: 0.1907
+        live_rates:
+          offpeak: number.thermann_shadow_off_peak_import_price
+          peak: number.thermann_shadow_peak_import_price
+          feed_in: sensor.thermann_shadow_configured_feed_in_rate
+          requires:
+            sensor.thermann_shadow_tariff_verification: verified
+            select.thermann_shadow_tariff_periods_mode: aurora_93
+            select.thermann_shadow_tariff_clock: standard
+            switch.thermann_shadow_use_peak_periods_on_weekends: 'off'
+            time.thermann_shadow_peak_morning_start: 07:00:00
+            time.thermann_shadow_peak_morning_end: '10:00:00'
+            time.thermann_shadow_peak_evening_start: '16:00:00'
+            time.thermann_shadow_peak_evening_end: '21:00:00'
         platforms: auto
         history_months: 6
         house:
@@ -579,6 +618,19 @@ views:
         - effective_from: null
           offpeak: 0.1419
           peak: 0.1907
+        live_rates:
+          offpeak: number.thermann_shadow_off_peak_import_price
+          peak: number.thermann_shadow_peak_import_price
+          feed_in: sensor.thermann_shadow_configured_feed_in_rate
+          requires:
+            sensor.thermann_shadow_tariff_verification: verified
+            select.thermann_shadow_tariff_periods_mode: aurora_93
+            select.thermann_shadow_tariff_clock: standard
+            switch.thermann_shadow_use_peak_periods_on_weekends: 'off'
+            time.thermann_shadow_peak_morning_start: 07:00:00
+            time.thermann_shadow_peak_morning_end: '10:00:00'
+            time.thermann_shadow_peak_evening_start: '16:00:00'
+            time.thermann_shadow_peak_evening_end: '21:00:00'
         platforms: auto
         history_months: 6
         house:
@@ -615,6 +667,19 @@ views:
         - effective_from: null
           offpeak: 0.1419
           peak: 0.1907
+        live_rates:
+          offpeak: number.thermann_shadow_off_peak_import_price
+          peak: number.thermann_shadow_peak_import_price
+          feed_in: sensor.thermann_shadow_configured_feed_in_rate
+          requires:
+            sensor.thermann_shadow_tariff_verification: verified
+            select.thermann_shadow_tariff_periods_mode: aurora_93
+            select.thermann_shadow_tariff_clock: standard
+            switch.thermann_shadow_use_peak_periods_on_weekends: 'off'
+            time.thermann_shadow_peak_morning_start: 07:00:00
+            time.thermann_shadow_peak_morning_end: '10:00:00'
+            time.thermann_shadow_peak_evening_start: '16:00:00'
+            time.thermann_shadow_peak_evening_end: '21:00:00'
         platforms: auto
         history_months: 6
         house:
@@ -651,6 +716,19 @@ views:
         - effective_from: null
           offpeak: 0.1419
           peak: 0.1907
+        live_rates:
+          offpeak: number.thermann_shadow_off_peak_import_price
+          peak: number.thermann_shadow_peak_import_price
+          feed_in: sensor.thermann_shadow_configured_feed_in_rate
+          requires:
+            sensor.thermann_shadow_tariff_verification: verified
+            select.thermann_shadow_tariff_periods_mode: aurora_93
+            select.thermann_shadow_tariff_clock: standard
+            switch.thermann_shadow_use_peak_periods_on_weekends: 'off'
+            time.thermann_shadow_peak_morning_start: 07:00:00
+            time.thermann_shadow_peak_morning_end: '10:00:00'
+            time.thermann_shadow_peak_evening_start: '16:00:00'
+            time.thermann_shadow_peak_evening_end: '21:00:00'
         platforms: auto
         history_months: 6
         house:
@@ -687,6 +765,19 @@ views:
         - effective_from: null
           offpeak: 0.1419
           peak: 0.1907
+        live_rates:
+          offpeak: number.thermann_shadow_off_peak_import_price
+          peak: number.thermann_shadow_peak_import_price
+          feed_in: sensor.thermann_shadow_configured_feed_in_rate
+          requires:
+            sensor.thermann_shadow_tariff_verification: verified
+            select.thermann_shadow_tariff_periods_mode: aurora_93
+            select.thermann_shadow_tariff_clock: standard
+            switch.thermann_shadow_use_peak_periods_on_weekends: 'off'
+            time.thermann_shadow_peak_morning_start: 07:00:00
+            time.thermann_shadow_peak_morning_end: '10:00:00'
+            time.thermann_shadow_peak_evening_start: '16:00:00'
+            time.thermann_shadow_peak_evening_end: '21:00:00'
         platforms: auto
         history_months: 6
         house:
@@ -723,6 +814,19 @@ views:
         - effective_from: null
           offpeak: 0.1419
           peak: 0.1907
+        live_rates:
+          offpeak: number.thermann_shadow_off_peak_import_price
+          peak: number.thermann_shadow_peak_import_price
+          feed_in: sensor.thermann_shadow_configured_feed_in_rate
+          requires:
+            sensor.thermann_shadow_tariff_verification: verified
+            select.thermann_shadow_tariff_periods_mode: aurora_93
+            select.thermann_shadow_tariff_clock: standard
+            switch.thermann_shadow_use_peak_periods_on_weekends: 'off'
+            time.thermann_shadow_peak_morning_start: 07:00:00
+            time.thermann_shadow_peak_morning_end: '10:00:00'
+            time.thermann_shadow_peak_evening_start: '16:00:00'
+            time.thermann_shadow_peak_evening_end: '21:00:00'
         platforms: auto
         history_months: 6
         house:
@@ -759,6 +863,19 @@ views:
         - effective_from: null
           offpeak: 0.1419
           peak: 0.1907
+        live_rates:
+          offpeak: number.thermann_shadow_off_peak_import_price
+          peak: number.thermann_shadow_peak_import_price
+          feed_in: sensor.thermann_shadow_configured_feed_in_rate
+          requires:
+            sensor.thermann_shadow_tariff_verification: verified
+            select.thermann_shadow_tariff_periods_mode: aurora_93
+            select.thermann_shadow_tariff_clock: standard
+            switch.thermann_shadow_use_peak_periods_on_weekends: 'off'
+            time.thermann_shadow_peak_morning_start: 07:00:00
+            time.thermann_shadow_peak_morning_end: '10:00:00'
+            time.thermann_shadow_peak_evening_start: '16:00:00'
+            time.thermann_shadow_peak_evening_end: '21:00:00'
         platforms: auto
         history_months: 6
         house:
@@ -1488,11 +1605,15 @@ views:
     cards:
       lights:
         type: custom:thermowatt-lights-card
-        discover: true
+        discover: false
         exclude_label: hide_from_dashboard
-        names:
-          light.dining_room_light: Dining room
-          light.living_room_light: Living room
+        lights:
+        - entity: light.dining_room_light
+          name: Dining room
+        - entity: light.living_room_light
+          name: Living room
+        - entity: light.bubble_lamp
+          name: Bubble lamp
         diagnostics: true
         title: Lights
         all_off: true

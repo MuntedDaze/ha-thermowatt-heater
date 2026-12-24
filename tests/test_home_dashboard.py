@@ -92,7 +92,7 @@ def hot_status(data):
 
 
 def rule_actions(data):
-    """Every action the custom controls (and the Home override) can call, one dict per rule that has one."""
+    """Every action the custom controls can call, one dict per rule that has one."""
     for item in walk(data):
         if isinstance(item.get("rules"), list):
             for rule in item["rules"]:
@@ -226,29 +226,45 @@ def test_home_is_one_tablet_fitted_card_in_a_panel_view(home):
     assert card["flow"]["today"]["used"] == "sensor.home_solar_used_directly_today"
     assert card["flow"]["today"]["status"] == "sensor.home_energy_status"
     assert card["weather"] == {"entity": "weather.home", "name": "Rokeby, TAS"}
-    assert [b["name"] for b in card["bathrooms"]] == ["Main Bathroom", "Ensuite"]
-    assert card["lights"]["discover"] is True
+    tiles = card["tiles"]
+    assert [b["name"] for b in tiles["bathrooms"]] == ["Main Bathroom", "Ensuite"]
+    assert tiles["lights"]["discover"] is False
+    assert [light["entity"] for light in tiles["lights"]["lights"]] == [
+        "light.dining_room_light",
+        "light.living_room_light",
+        "light.bubble_lamp",
+    ]
+    # grid money: the inverter's verified counters priced by the controller's verified tariff
+    cost = card["cost"]
+    assert cost["import"] == "sensor.goodwe_inverter_meter_total_energy_import"
+    assert cost["export"] == "sensor.goodwe_inverter_meter_total_energy_export"
+    assert cost["live_rates"] == device_card(data)["live_rates"]
+    # monitoring detail belongs to the dedicated pages, not the everyday page
+    assert not {"hot_water", "bathrooms", "lights"} & set(card)
+    text = json.dumps({k: v for k, v in card.items() if k != "health"})
+    for detail in ("humidity", "temperature", "bottom_temperature", "next_cloud_poll", "button."):
+        assert detail not in text, detail
     # large display cards: no graphs, entity lists or markdown crowd the main screen
     assert not [c for c in walk(h) if c.get("type") in ("history-graph", "entities", "markdown")]
 
 
-def test_home_page_override_and_bathroom_controls_use_only_the_authorised_actions(home, native):
+def test_home_page_tiles_use_only_the_authorised_actions(home, native):
     data, _ = home
     card = view(data, "home")["cards"][0]
-    # the 12 hour override is the SAME authorised start/cancel action, with its confirmation, as the Hot water page
-    override = card["hot_water"]["override"]["rules"]
-    taps = {(r["tap"]["service"], r["tap"]["entity_id"]) for r in override if r["tap"]}
-    assert taps == {("press", START), ("press", CANCEL)}
-    assert all(r["tap"]["confirm"] for r in override if r["tap"])
-    assert not {HOLD, RESUME} & {r["tap"]["entity_id"] for r in override if r["tap"]}
     # each bathroom: its own timed manual fan and towel-drying switches only; never a relay or an original device
-    for b, name in zip(card["bathrooms"], ("main_bathroom", "ensuite"), strict=True):
+    for b, name in zip(card["tiles"]["bathrooms"], ("main_bathroom", "ensuite"), strict=True):
         assert b["fan_switch"] == f"switch.tapo_smart_controller_{name}_fan_manual_override"
         assert (
             b["towel_switch"] == f"switch.tapo_smart_controller_{name}_towel_rail_manual_override"
         )
-        assert "type" not in b and "compact" not in b
-    assert card["nav"] == {"hot_water": "hot-water", "doors": "lights-doors"}
+        assert b["fan_running"] == f"binary_sensor.tapo_smart_controller_{name}_fan_running"
+        assert (
+            b["towel_heating"] == f"binary_sensor.tapo_smart_controller_{name}_towel_rail_heating"
+        )
+    # no hot water override and no door command on the Home page
+    text = json.dumps(card)
+    assert START not in text and CANCEL not in text
+    assert "cover." not in text and "lock." not in text
     assert card["health"]["path"] == "system" and "attention" in card["health"]["template"]
     # the no-custom-card Home view offers no 12 hour override and its towel rails are status only
     native_home = json.dumps(view(native[0], "home"))
@@ -257,30 +273,13 @@ def test_home_page_override_and_bathroom_controls_use_only_the_authorised_action
     assert "switch.tapo_smart_controller_main_bathroom_fan_manual_override" in native_home
 
 
-def test_home_page_hot_water_entities_exist_in_the_integration(home):
+def test_home_page_tile_entities_exist_in_the_controller_contract(home):
     data, ent = home
-    hw = view(data, "home")["cards"][0]["hot_water"]
-    package_dir = ROOT / "custom_components/thermann_shadow"
-    source = "".join(p.read_text(encoding="utf-8") for p in package_dir.glob("*.py"))
-    for key in (
-        "temperature",
-        "mode",
-        "target",
-        "automatic",
-        "tariff",
-        "boost",
-        "boost_enabled",
-        "next_action",
-        "next_poll",
-    ):
-        assert hw[key] in ent.used and ent.used[hw[key]] == "thermann_shadow", key
-    for name in (
-        "Automatic heater control",
-        "Enable optional solar boost",
-        "Solar boost status",
-        "Next cloud poll",
-    ):
-        assert f'"{name}"' in source, name
+    tiles = view(data, "home")["cards"][0]["tiles"]
+    ids = [v for b in tiles["bathrooms"] for k, v in b.items() if k != "name"]
+    ids += [v for k, v in tiles["doors"].items() if k != "path"]
+    for eid in ids:
+        assert ent.used[eid] == "tapo_smart_controller", eid
 
 
 def test_tabs_show_text_labels_because_icons_hide_the_title(home, native):
@@ -322,7 +321,8 @@ def test_thermowatt_entities_are_real_entity_names(home):
     package_dir = ROOT / "custom_components/thermann_shadow"
     source = "".join(p.read_text(encoding="utf-8") for p in package_dir.glob("*.py"))
     for eid, name in ent.thermowatt_names.items():
-        assert f'"{name}"' in source, (eid, name)
+        # peak times are named from their setting key (settings.py builds the display name)
+        assert f'"{name}"' in source or f'"{name.lower().replace(" ", "_")}"' in source, (eid, name)
     assert {START, CANCEL, HOLD, RESUME, MODE, CONTROL} <= set(ent.used)
 
 
@@ -722,20 +722,24 @@ def test_homeowner_profile_is_fully_mapped_and_verified(home):
     mapping = ent.mapping
     assert mapping["profile"] == "homeowner" and mapping["energy"]["battery_present"] is False
     assert mapping["weather"] == {"entity": "weather.home", "status": "verified"}
-    assert mapping["lights"]["discover"] is True
+    assert [light["name"] for light in mapping["lights"]["household"]] == [
+        "Dining room",
+        "Living room",
+        "Bubble lamp",
+    ]
     assert ent.unresolved == []
     assert "mapping needed" not in json.dumps(data)
     weather = view(data, "home")["cards"][0]["weather"]
     assert weather == {"entity": "weather.home", "name": "Rokeby, TAS"}
-    # lights are discovered at run time: no light tile and no light entity is hardcoded in the dashboard
-    assert not [c for c in walk(data) if c.get("entity", "").startswith("light.")]
+    # only the listed household lights: nothing is added by discovery
     lights = next(c for c in walk(data) if c.get("type") == LIGHTS)
-    assert lights["discover"] is True and lights["exclude_label"] == "hide_from_dashboard"
-    assert lights["names"] == {
-        "light.dining_room_light": "Dining room",
-        "light.living_room_light": "Living room",
-    }
-    assert "exclude" not in lights
+    assert lights["discover"] is False and lights["exclude_label"] == "hide_from_dashboard"
+    assert [light["entity"] for light in lights["lights"]] == [
+        "light.dining_room_light",
+        "light.living_room_light",
+        "light.bubble_lamp",
+    ]
+    assert "exclude" not in lights and "names" not in lights
 
 
 def test_lights_exclusions_come_from_the_mapping():
@@ -747,9 +751,16 @@ def test_lights_exclusions_come_from_the_mapping():
     assert (
         lights["exclude"] == ["light.guest_lamp"] and lights["exclude_label"] == "not_on_dashboard"
     )
+    # without a household list the lights are discovered at run time, unless discovery is off
+    del mapping["lights"]["household"]
+    found, _ = build.build_dashboard(True, mapping)
+    assert next(c for c in walk(found) if c.get("type") == LIGHTS)["discover"] is True
     mapping["lights"]["discover"] = False
     off, _ = build.build_dashboard(True, mapping)
     assert next(c for c in walk(off) if c.get("type") == LIGHTS)["discover"] is False
+    mapping["lights"]["household"] = [{"entity": "sensor.not_a_light"}]
+    with pytest.raises(ValueError):
+        build.build_dashboard(True, mapping)
 
 
 def test_the_no_custom_card_fallback_shows_the_named_lights_as_native_tiles(native):
@@ -759,7 +770,11 @@ def test_the_no_custom_card_fallback_shows_the_named_lights_as_native_tiles(nati
         for c in walk(data)
         if c.get("type") == "tile" and c.get("entity", "").startswith("light.")
     ]
-    assert {t["entity"] for t in tiles} == {"light.dining_room_light", "light.living_room_light"}
+    assert {t["entity"] for t in tiles} == {
+        "light.dining_room_light",
+        "light.living_room_light",
+        "light.bubble_lamp",
+    }
     for item in tiles:
         assert item["features"] == [{"type": "light-brightness"}]
         assert item["tap_action"]["perform_action"] == "light.toggle"
@@ -1182,23 +1197,41 @@ def test_device_energy_is_the_third_view(home):
     assert len(data["views"]) == 9  # seven visible tabs plus the two hidden legacy paths
 
 
-def test_rates_live_in_one_central_place_and_are_not_hardcoded_elsewhere(home):
+def test_import_prices_stay_as_listed_and_the_controller_supplies_the_rest(home):
     data, _ = home
     card = device_card(data)
-    # the start date of the current prices is not confirmed: null, so history is labelled as assumed
+    # the owner has not yet chosen between the two tariffs: the dashboard's existing list is unchanged
     assert card["rates"] == [{"effective_from": None, "offpeak": 0.1419, "peak": 0.1907}]
-    mapping = build.load_mapping()
-    assert mapping["device_energy"]["rates"][0]["offpeak"] == 0.1419
+    assert build.load_mapping()["device_energy"]["rates"][0]["offpeak"] == 0.1419
+    live = card["live_rates"]
+    assert live["offpeak"] == "number.thermann_shadow_off_peak_import_price"
+    assert live["peak"] == "number.thermann_shadow_peak_import_price"
+    assert live["feed_in"] == "sensor.thermann_shadow_configured_feed_in_rate"
+    assert live["requires"]["sensor.thermann_shadow_tariff_verification"] == "verified"
+    assert live["requires"]["select.thermann_shadow_tariff_clock"] == "standard"
+    assert live["requires"]["time.thermann_shadow_peak_evening_end"] == "21:00:00"
+    assert "daily_supply_charge" not in card  # none is configured, so none is assumed
+    # no price lives in the code, and the controller's prices are never copied into the dashboard
     for path in (
         ROOT / "homeowner/www/thermowatt-power-flow-card.js",
         ROOT / "tools/build_home_dashboard.py",
-        ROOT / "tests/js/device_energy.test.mjs",
     ):
         text = path.read_text(encoding="utf-8")
-        if (
-            path.name != "device_energy.test.mjs"
-        ):  # the unit tests use the owner's rates as fixtures
-            assert "0.1419" not in text and "0.1907" not in text, path
+        for price in ("0.1419", "0.1907", "0.1702", "0.361878", "0.09276"):
+            assert price not in text, (path, price)
+    generated = (ROOT / "homeowner/home.yaml").read_text(encoding="utf-8")
+    for price in ("0.1702", "0.361878", "0.09276"):
+        assert price not in generated, price
+
+
+def test_dated_prices_and_supply_charges_are_validated(tmp_path):
+    assert build._supply_charges([{"effective_from": "2026-07-01", "per_day": 1.2}]) == [
+        {"effective_from": "2026-07-01", "per_day": 1.2}
+    ]
+    assert build._supply_charges(None) == []
+    for bad in ({"effective_from": "2026-07-01"}, {"per_day": -1}, {"per_day": "x"}):
+        with pytest.raises(ValueError):
+            build._supply_charges([bad])
 
 
 def test_tariff_windows_come_from_the_existing_energy_map_not_a_second_schedule(home):
@@ -1224,6 +1257,7 @@ def test_no_device_list_or_device_entity_is_hardcoded(home):
         "type",
         "tariff",
         "rates",
+        "live_rates",
         "platforms",
         "history_months",
         "timezone",
@@ -1236,8 +1270,10 @@ def test_no_device_list_or_device_entity_is_hardcoded(home):
     assert "exclude" not in card and "include_only" not in card
     text = json.dumps(page_cards(data, "device-energy"))
     # the only entity IDs are the inverter's verified whole-house sources, taken from the mapping
-    for entity in ("solar", "import", "export"):
-        text = text.replace(card["house"][entity], "")
+    live = card["live_rates"]  # and the controller tariff settings that price them
+    priced = [live["offpeak"], live["peak"], live["feed_in"], *live["requires"]]
+    for entity in [*(card["house"][k] for k in ("solar", "import", "export")), *priced]:
+        text = text.replace(entity, "")
     assert "sensor." not in text and "switch." not in text
     assert not [e for e, s in ent.used.items() if "device" in s]
 
@@ -2110,9 +2146,6 @@ def test_homeowner_dashboard_preserves_live_shared_selector_and_source_entity(ho
         assert cfg["grid_entity"] == "sensor.home_energy_grid_power"
         assert cfg["grid_export_positive"] is False
         assert cfg["source_entity"] == "sensor.home_energy_source"
-    assert (
-        home_card["hot_water"]["meter_quality"] == "sensor.thermann_shadow_hot_water_meter_quality"
-    )
 
 
 def test_system_page_surfaces_inverter_recovery_and_damped_hold_when_inverter_valid(home):
@@ -2208,12 +2241,8 @@ def test_custom_controls_are_rule_for_rule_the_native_tiles(home, native):
             assert target in (AUTOMATIC, BOOST_ENABLED) and confirm
         else:
             assert service == "automation.toggle"
-    # the Home override is the same pair of confirmed presses
-    home_card = view(home[0], "home")["cards"][0]
-    assert {(f"{t['domain']}.{t['service']}", t["entity_id"]) for t in rule_actions(home_card)} == {
-        ("button.press", START),
-        ("button.press", CANCEL),
-    }
+    # the Home page carries no heating action at all
+    assert not list(rule_actions(view(home[0], "home")["cards"][0]))
     # every rule keeps the native tile's own conditions (an inert tile has no action)
     for rules_holder in walk(page(home[0], "hot-water")):
         for rule in rules_holder.get("rules", []):

@@ -148,7 +148,8 @@ test("pinned lights keep their order and names; names can be overridden", () => 
   const hass = homeWith({ "light.a": light("Alpha"), "light.b": light("Bravo"), "light.c": light("Charlie") });
   assert.deepEqual(names(hass, { lights: [{ entity: "light.c", name: "Pinned first" }] }), ["Pinned first", "Alpha", "Bravo"]);
   assert.deepEqual(names(hass, { names: { "light.b": "Renamed" } }), ["Alpha", "Charlie", "Renamed"]);
-  assert.throws(() => new Lights().setConfig({ lights: [{ entity: "switch.x" }] }), /light entity/);
+  assert.throws(() => new Lights().setConfig({ lights: [{ entity: "sensor.x" }] }), /light or switch entity/);
+  assert.doesNotThrow(() => new Lights().setConfig({ lights: [{ entity: "switch.x" }] })); // a relay-wired light
 });
 
 test("the layout scales from two to ten lights: density steps down and every light is shown", () => {
