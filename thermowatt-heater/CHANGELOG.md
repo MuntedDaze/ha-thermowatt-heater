@@ -6,11 +6,13 @@
   cost, export credit and net; yesterday's net), household light tiles, bathroom fan and towel-rail tiles and door
   status. Hot water details, humidity and temperature, sliders and graphs stay on their own pages.
 - Energy page: cost table for today, yesterday, this week, last week, this month and last month, with historical
-  dated prices, missing hours, the current hour, and an optional supply charge (never assumed).
+  dated prices, missing hours, the current hour, supply charge and estimated total.
+- Tariff: confirmed Aurora Tariff 93 prices and supply charge from 4 November 2026 (earlier days marked estimated);
+  Energy page shows the tariff, opens the controller's own price settings and records dated changes (administrators,
+  kept in Home Assistant's shared storage). A price changed on the controller applies from today until recorded.
 - Lights come from an explicit household list, plus relay switches labelled `show_as_light`; camera infrared and
   illuminator lights, fan, towel-rail and garage relays never appear.
-- Export credit reads the controller's verified feed-in price. Import prices are unchanged pending owner
-  confirmation (see `docs/owner/DEVICE_ENERGY.md`).
+- The controller's settings and EMHASS are not changed.
 - No controller, automation, integration, camera or heater-cloud change. Cost figures read recorder statistics only.
 
 ## Controller 0.18.5 (app 1.5.1 unchanged)

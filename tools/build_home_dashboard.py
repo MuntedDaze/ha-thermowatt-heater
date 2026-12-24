@@ -1772,6 +1772,11 @@ def controller_tariff(ent):
         "peak": ent.thermowatt("number", "Peak import price"),
         "feed_in": ent.thermowatt("sensor", "Configured feed in rate"),
         "requires": requires,
+        "edit": {  # the controller's own editable prices, opened from the Energy page
+            "offpeak": ent.thermowatt("number", "Off-peak import price"),
+            "peak": ent.thermowatt("number", "Peak import price"),
+            "feed_in": ent.thermowatt("number", "Export compensation"),
+        },
     }
 
 
@@ -1803,6 +1808,8 @@ def price_config(ent):
     supply = _supply_charges(cfg.get("daily_supply_charge"))
     if supply:
         out["daily_supply_charge"] = supply
+    if cfg.get("tariff_records"):
+        out["tariff_store"] = True
     return out
 
 

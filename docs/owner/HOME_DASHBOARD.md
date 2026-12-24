@@ -77,9 +77,11 @@ The Home card measures the space it has and sizes itself to it: two columns from
   Solar today, **Used directly** (a dash until the Home energy package has a complete day, never a guess), Imported
   today and Exported today (a figure that does not cover the whole day is shown as a lower bound, `≥`).
 * **Grid money:** today's import cost, export credit and net, and yesterday's net. Net is **export credit minus import
-  cost**: red negative is money spent, green positive is money earned. These are variable energy costs from recorder
-  statistics, **not a bill** (no daily supply charge). `≈` marks a price not confirmed for that date, and missing
-  hours are stated. Prices: see [DEVICE_ENERGY.md](DEVICE_ENERGY.md).
+  cost**: red negative is money spent, green positive is money earned. These four are variable energy costs from
+  recorder statistics; **Today with supply** adds the daily supply charge. Neither is a bill. `≈` marks a price not
+  confirmed for that date, and missing hours are stated.
+* **Energy page:** the same money for six periods with supply charge and estimated total, and the **Tariff** block
+  where prices are shown and changes recorded. See [Tariffs](DEVICE_ENERGY.md#tariffs).
 * **Weather:** current conditions and seven days.
 * **Lights:** one tile per light in `lights.household`; tap to toggle.
 * **Bathrooms:** fan and towel-rail tiles. A fan tap starts or cancels the Tapo controller's **own timed manual run**;

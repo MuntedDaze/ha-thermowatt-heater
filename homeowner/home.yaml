@@ -164,9 +164,9 @@ views:
           start: '16:00'
           end: '21:00'
       rates:
-      - effective_from: null
-        offpeak: 0.1419
-        peak: 0.1907
+      - effective_from: '2026-11-04'
+        offpeak: 0.1702
+        peak: 0.361878
       live_rates:
         offpeak: number.thermann_shadow_off_peak_import_price
         peak: number.thermann_shadow_peak_import_price
@@ -180,6 +180,18 @@ views:
           time.thermann_shadow_peak_morning_end: '10:00:00'
           time.thermann_shadow_peak_evening_start: '16:00:00'
           time.thermann_shadow_peak_evening_end: '21:00:00'
+        edit:
+          offpeak: number.thermann_shadow_off_peak_import_price
+          peak: number.thermann_shadow_peak_import_price
+          feed_in: number.thermann_shadow_export_compensation
+      export_rates:
+      - effective_from: '2026-11-04'
+        offpeak: 0.09276
+        peak: 0.09276
+      daily_supply_charge:
+      - effective_from: '2026-11-04'
+        per_day: 1.723469
+      tariff_store: true
       path: energy
     weather:
       entity: weather.home
@@ -214,9 +226,9 @@ views:
             start: '16:00'
             end: '21:00'
         rates:
-        - effective_from: null
-          offpeak: 0.1419
-          peak: 0.1907
+        - effective_from: '2026-11-04'
+          offpeak: 0.1702
+          peak: 0.361878
         live_rates:
           offpeak: number.thermann_shadow_off_peak_import_price
           peak: number.thermann_shadow_peak_import_price
@@ -230,6 +242,18 @@ views:
             time.thermann_shadow_peak_morning_end: '10:00:00'
             time.thermann_shadow_peak_evening_start: '16:00:00'
             time.thermann_shadow_peak_evening_end: '21:00:00'
+          edit:
+            offpeak: number.thermann_shadow_off_peak_import_price
+            peak: number.thermann_shadow_peak_import_price
+            feed_in: number.thermann_shadow_export_compensation
+        export_rates:
+        - effective_from: '2026-11-04'
+          offpeak: 0.09276
+          peak: 0.09276
+        daily_supply_charge:
+        - effective_from: '2026-11-04'
+          per_day: 1.723469
+        tariff_store: true
         platforms: auto
         history_months: 6
         house:
@@ -307,9 +331,9 @@ views:
             start: '16:00'
             end: '21:00'
         rates:
-        - effective_from: null
-          offpeak: 0.1419
-          peak: 0.1907
+        - effective_from: '2026-11-04'
+          offpeak: 0.1702
+          peak: 0.361878
         live_rates:
           offpeak: number.thermann_shadow_off_peak_import_price
           peak: number.thermann_shadow_peak_import_price
@@ -323,6 +347,18 @@ views:
             time.thermann_shadow_peak_morning_end: '10:00:00'
             time.thermann_shadow_peak_evening_start: '16:00:00'
             time.thermann_shadow_peak_evening_end: '21:00:00'
+          edit:
+            offpeak: number.thermann_shadow_off_peak_import_price
+            peak: number.thermann_shadow_peak_import_price
+            feed_in: number.thermann_shadow_export_compensation
+        export_rates:
+        - effective_from: '2026-11-04'
+          offpeak: 0.09276
+          peak: 0.09276
+        daily_supply_charge:
+        - effective_from: '2026-11-04'
+          per_day: 1.723469
+        tariff_store: true
         platforms: auto
         history_months: 6
         house:
@@ -356,9 +392,9 @@ views:
             start: '16:00'
             end: '21:00'
         rates:
-        - effective_from: null
-          offpeak: 0.1419
-          peak: 0.1907
+        - effective_from: '2026-11-04'
+          offpeak: 0.1702
+          peak: 0.361878
         live_rates:
           offpeak: number.thermann_shadow_off_peak_import_price
           peak: number.thermann_shadow_peak_import_price
@@ -372,6 +408,18 @@ views:
             time.thermann_shadow_peak_morning_end: '10:00:00'
             time.thermann_shadow_peak_evening_start: '16:00:00'
             time.thermann_shadow_peak_evening_end: '21:00:00'
+          edit:
+            offpeak: number.thermann_shadow_off_peak_import_price
+            peak: number.thermann_shadow_peak_import_price
+            feed_in: number.thermann_shadow_export_compensation
+        export_rates:
+        - effective_from: '2026-11-04'
+          offpeak: 0.09276
+          peak: 0.09276
+        daily_supply_charge:
+        - effective_from: '2026-11-04'
+          per_day: 1.723469
+        tariff_store: true
         platforms: auto
         history_months: 6
         house:
@@ -405,9 +453,9 @@ views:
             start: '16:00'
             end: '21:00'
         rates:
-        - effective_from: null
-          offpeak: 0.1419
-          peak: 0.1907
+        - effective_from: '2026-11-04'
+          offpeak: 0.1702
+          peak: 0.361878
         live_rates:
           offpeak: number.thermann_shadow_off_peak_import_price
           peak: number.thermann_shadow_peak_import_price
@@ -421,6 +469,18 @@ views:
             time.thermann_shadow_peak_morning_end: '10:00:00'
             time.thermann_shadow_peak_evening_start: '16:00:00'
             time.thermann_shadow_peak_evening_end: '21:00:00'
+          edit:
+            offpeak: number.thermann_shadow_off_peak_import_price
+            peak: number.thermann_shadow_peak_import_price
+            feed_in: number.thermann_shadow_export_compensation
+        export_rates:
+        - effective_from: '2026-11-04'
+          offpeak: 0.09276
+          peak: 0.09276
+        daily_supply_charge:
+        - effective_from: '2026-11-04'
+          per_day: 1.723469
+        tariff_store: true
         platforms: auto
         history_months: 6
         house:
@@ -454,9 +514,9 @@ views:
             start: '16:00'
             end: '21:00'
         rates:
-        - effective_from: null
-          offpeak: 0.1419
-          peak: 0.1907
+        - effective_from: '2026-11-04'
+          offpeak: 0.1702
+          peak: 0.361878
         live_rates:
           offpeak: number.thermann_shadow_off_peak_import_price
           peak: number.thermann_shadow_peak_import_price
@@ -470,6 +530,18 @@ views:
             time.thermann_shadow_peak_morning_end: '10:00:00'
             time.thermann_shadow_peak_evening_start: '16:00:00'
             time.thermann_shadow_peak_evening_end: '21:00:00'
+          edit:
+            offpeak: number.thermann_shadow_off_peak_import_price
+            peak: number.thermann_shadow_peak_import_price
+            feed_in: number.thermann_shadow_export_compensation
+        export_rates:
+        - effective_from: '2026-11-04'
+          offpeak: 0.09276
+          peak: 0.09276
+        daily_supply_charge:
+        - effective_from: '2026-11-04'
+          per_day: 1.723469
+        tariff_store: true
         platforms: auto
         history_months: 6
         house:
@@ -572,9 +644,9 @@ views:
             start: '16:00'
             end: '21:00'
         rates:
-        - effective_from: null
-          offpeak: 0.1419
-          peak: 0.1907
+        - effective_from: '2026-11-04'
+          offpeak: 0.1702
+          peak: 0.361878
         live_rates:
           offpeak: number.thermann_shadow_off_peak_import_price
           peak: number.thermann_shadow_peak_import_price
@@ -588,6 +660,18 @@ views:
             time.thermann_shadow_peak_morning_end: '10:00:00'
             time.thermann_shadow_peak_evening_start: '16:00:00'
             time.thermann_shadow_peak_evening_end: '21:00:00'
+          edit:
+            offpeak: number.thermann_shadow_off_peak_import_price
+            peak: number.thermann_shadow_peak_import_price
+            feed_in: number.thermann_shadow_export_compensation
+        export_rates:
+        - effective_from: '2026-11-04'
+          offpeak: 0.09276
+          peak: 0.09276
+        daily_supply_charge:
+        - effective_from: '2026-11-04'
+          per_day: 1.723469
+        tariff_store: true
         platforms: auto
         history_months: 6
         house:
@@ -621,9 +705,9 @@ views:
             start: '16:00'
             end: '21:00'
         rates:
-        - effective_from: null
-          offpeak: 0.1419
-          peak: 0.1907
+        - effective_from: '2026-11-04'
+          offpeak: 0.1702
+          peak: 0.361878
         live_rates:
           offpeak: number.thermann_shadow_off_peak_import_price
           peak: number.thermann_shadow_peak_import_price
@@ -637,6 +721,18 @@ views:
             time.thermann_shadow_peak_morning_end: '10:00:00'
             time.thermann_shadow_peak_evening_start: '16:00:00'
             time.thermann_shadow_peak_evening_end: '21:00:00'
+          edit:
+            offpeak: number.thermann_shadow_off_peak_import_price
+            peak: number.thermann_shadow_peak_import_price
+            feed_in: number.thermann_shadow_export_compensation
+        export_rates:
+        - effective_from: '2026-11-04'
+          offpeak: 0.09276
+          peak: 0.09276
+        daily_supply_charge:
+        - effective_from: '2026-11-04'
+          per_day: 1.723469
+        tariff_store: true
         platforms: auto
         history_months: 6
         house:
@@ -670,9 +766,9 @@ views:
             start: '16:00'
             end: '21:00'
         rates:
-        - effective_from: null
-          offpeak: 0.1419
-          peak: 0.1907
+        - effective_from: '2026-11-04'
+          offpeak: 0.1702
+          peak: 0.361878
         live_rates:
           offpeak: number.thermann_shadow_off_peak_import_price
           peak: number.thermann_shadow_peak_import_price
@@ -686,6 +782,18 @@ views:
             time.thermann_shadow_peak_morning_end: '10:00:00'
             time.thermann_shadow_peak_evening_start: '16:00:00'
             time.thermann_shadow_peak_evening_end: '21:00:00'
+          edit:
+            offpeak: number.thermann_shadow_off_peak_import_price
+            peak: number.thermann_shadow_peak_import_price
+            feed_in: number.thermann_shadow_export_compensation
+        export_rates:
+        - effective_from: '2026-11-04'
+          offpeak: 0.09276
+          peak: 0.09276
+        daily_supply_charge:
+        - effective_from: '2026-11-04'
+          per_day: 1.723469
+        tariff_store: true
         platforms: auto
         history_months: 6
         house:
@@ -719,9 +827,9 @@ views:
             start: '16:00'
             end: '21:00'
         rates:
-        - effective_from: null
-          offpeak: 0.1419
-          peak: 0.1907
+        - effective_from: '2026-11-04'
+          offpeak: 0.1702
+          peak: 0.361878
         live_rates:
           offpeak: number.thermann_shadow_off_peak_import_price
           peak: number.thermann_shadow_peak_import_price
@@ -735,6 +843,18 @@ views:
             time.thermann_shadow_peak_morning_end: '10:00:00'
             time.thermann_shadow_peak_evening_start: '16:00:00'
             time.thermann_shadow_peak_evening_end: '21:00:00'
+          edit:
+            offpeak: number.thermann_shadow_off_peak_import_price
+            peak: number.thermann_shadow_peak_import_price
+            feed_in: number.thermann_shadow_export_compensation
+        export_rates:
+        - effective_from: '2026-11-04'
+          offpeak: 0.09276
+          peak: 0.09276
+        daily_supply_charge:
+        - effective_from: '2026-11-04'
+          per_day: 1.723469
+        tariff_store: true
         platforms: auto
         history_months: 6
         house:
@@ -768,9 +888,9 @@ views:
             start: '16:00'
             end: '21:00'
         rates:
-        - effective_from: null
-          offpeak: 0.1419
-          peak: 0.1907
+        - effective_from: '2026-11-04'
+          offpeak: 0.1702
+          peak: 0.361878
         live_rates:
           offpeak: number.thermann_shadow_off_peak_import_price
           peak: number.thermann_shadow_peak_import_price
@@ -784,6 +904,18 @@ views:
             time.thermann_shadow_peak_morning_end: '10:00:00'
             time.thermann_shadow_peak_evening_start: '16:00:00'
             time.thermann_shadow_peak_evening_end: '21:00:00'
+          edit:
+            offpeak: number.thermann_shadow_off_peak_import_price
+            peak: number.thermann_shadow_peak_import_price
+            feed_in: number.thermann_shadow_export_compensation
+        export_rates:
+        - effective_from: '2026-11-04'
+          offpeak: 0.09276
+          peak: 0.09276
+        daily_supply_charge:
+        - effective_from: '2026-11-04'
+          per_day: 1.723469
+        tariff_store: true
         platforms: auto
         history_months: 6
         house:
@@ -817,9 +949,9 @@ views:
             start: '16:00'
             end: '21:00'
         rates:
-        - effective_from: null
-          offpeak: 0.1419
-          peak: 0.1907
+        - effective_from: '2026-11-04'
+          offpeak: 0.1702
+          peak: 0.361878
         live_rates:
           offpeak: number.thermann_shadow_off_peak_import_price
           peak: number.thermann_shadow_peak_import_price
@@ -833,6 +965,18 @@ views:
             time.thermann_shadow_peak_morning_end: '10:00:00'
             time.thermann_shadow_peak_evening_start: '16:00:00'
             time.thermann_shadow_peak_evening_end: '21:00:00'
+          edit:
+            offpeak: number.thermann_shadow_off_peak_import_price
+            peak: number.thermann_shadow_peak_import_price
+            feed_in: number.thermann_shadow_export_compensation
+        export_rates:
+        - effective_from: '2026-11-04'
+          offpeak: 0.09276
+          peak: 0.09276
+        daily_supply_charge:
+        - effective_from: '2026-11-04'
+          per_day: 1.723469
+        tariff_store: true
         platforms: auto
         history_months: 6
         house:
@@ -866,9 +1010,9 @@ views:
             start: '16:00'
             end: '21:00'
         rates:
-        - effective_from: null
-          offpeak: 0.1419
-          peak: 0.1907
+        - effective_from: '2026-11-04'
+          offpeak: 0.1702
+          peak: 0.361878
         live_rates:
           offpeak: number.thermann_shadow_off_peak_import_price
           peak: number.thermann_shadow_peak_import_price
@@ -882,6 +1026,18 @@ views:
             time.thermann_shadow_peak_morning_end: '10:00:00'
             time.thermann_shadow_peak_evening_start: '16:00:00'
             time.thermann_shadow_peak_evening_end: '21:00:00'
+          edit:
+            offpeak: number.thermann_shadow_off_peak_import_price
+            peak: number.thermann_shadow_peak_import_price
+            feed_in: number.thermann_shadow_export_compensation
+        export_rates:
+        - effective_from: '2026-11-04'
+          offpeak: 0.09276
+          peak: 0.09276
+        daily_supply_charge:
+        - effective_from: '2026-11-04'
+          per_day: 1.723469
+        tariff_store: true
         platforms: auto
         history_months: 6
         house:

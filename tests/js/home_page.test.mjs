@@ -356,7 +356,10 @@ test("Home money: spent is red and negative, earned green, unknown a dash, parti
   });
   assert.deepEqual(m.items.map((i) => [i.id, i.text, i.cls]), [["import", "−$2.50", "neg"], ["export", "+$3.00", "pos"], ["net", "+$0.50", "pos"], ["yesterday", "—", ""]]);
   assert.match(m.items[3].sub, /2 h missing/);
-  assert.match(mod.homeMoney({ rates: { notes: ["differs"] } }).note, /not confirmed/);
+  assert.match(mod.homeMoney({ rates: { shortNote: "Controller price differs." } }).note, /differs/);
+  const withSupply = mod.homeMoney({ today: { importCost: 2.5, exportCredit: 3, net: 0.5 }, supply: { total: 1.723469, days: 1, assumed: false } });
+  assert.deepEqual(withSupply.total, { text: "−$1.22", cls: "neg" }); // net energy minus one day's supply
+  assert.equal(mod.homeMoney({ today: { net: null }, supply: { total: 1.7 } }).total, null);
   assert.equal(mod.homeMoney(null).items[0].text, "—");
   assert.match(mod.homeMoney({ rates: { reason: "tariff unverified" } }).note, /Costs withheld/);
 });

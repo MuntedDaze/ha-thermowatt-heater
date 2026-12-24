@@ -241,6 +241,7 @@ def build_states(ids, scenario):
         ("Off-peak import price", "0.1702"),
         ("Peak import price", "0.361878"),
         ("Configured feed in rate", "0.09276"),
+        ("Export compensation", "0.09276"),
     ):
         s[tw(name)] = A(value)
     if sun:

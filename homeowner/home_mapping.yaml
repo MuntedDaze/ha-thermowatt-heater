@@ -73,20 +73,20 @@ device_energy:
   exclude_label: ""                 # or: any Home Assistant label ID that marks a device as excluded
   history_months: 6
   timezone: Australia/Hobart
-  # PRICES, AUD per kWh. OWNER CONFIRMATION OUTSTANDING: the two sources disagree.
-  #   `rates` below (this dashboard only): off-peak 0.1419, peak 0.1907.
-  #   Thermowatt controller and EMHASS (2 Dec 2026 snapshot): off-peak 0.1702, peak 0.361878.
-  # While `rates` has entries they price grid import (shown with "≈": start date unconfirmed). To use the
-  # controller's verified prices instead, set `rates: []`. Never edit an old dated entry; add a new one:
-  #   rates:        [{effective_from: "2026-07-01", offpeak: 0.15, peak: 0.30}]
-  #   export_rates: [{effective_from: "2026-07-01", offpeak: 0.09, peak: 0.09}]
-  # `controller_tariff`: feed-in (and import, when `rates` is empty) is read from the controller's verified
-  # tariff settings. This dashboard only reads them; it never changes a controller or EMHASS setting.
+  # PRICES, AUD, GST included (solar feed-in carries none). Aurora Residential Time of Use (Tariff 93), confirmed
+  # by the owner from 4 November 2026. When these prices first applied is NOT confirmed,
+  # so 4 November is the first confirmed day; earlier days are valued at them and marked "≈".
+  # Current prices and the peak schedule are set on the Thermowatt controller. Later changes are recorded on the
+  # Energy page ("Record a tariff change"), or added here as a new dated entry. Never edit an old dated entry.
+  # `controller_tariff`: the dashboard reads the controller's verified settings; it never changes them.
   controller_tariff: true
+  tariff_records: true
   rates:
-    - {effective_from: null, offpeak: 0.1419, peak: 0.1907}
-  # Daily supply charge (AUD per day), for an estimated bill total. Not configured: none is assumed.
-  #   daily_supply_charge: [{effective_from: "2026-07-01", per_day: 1.20}]
+    - {effective_from: "2026-11-04", offpeak: 0.1702, peak: 0.361878}
+  export_rates:
+    - {effective_from: "2026-11-04", offpeak: 0.09276, peak: 0.09276}
+  daily_supply_charge:
+    - {effective_from: "2026-11-04", per_day: 1.723469}
 
 # System page health groups. Each input is optional: a group is shown only when its entities are named here.
 # `energy_source` is the shared selector sensor (state inverter | hk1000 | no_data, with validity attributes).

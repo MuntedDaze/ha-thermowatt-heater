@@ -1197,31 +1197,31 @@ def test_device_energy_is_the_third_view(home):
     assert len(data["views"]) == 9  # seven visible tabs plus the two hidden legacy paths
 
 
-def test_import_prices_stay_as_listed_and_the_controller_supplies_the_rest(home):
+def test_the_confirmed_tariff_is_listed_once_and_the_controller_stays_the_live_source(home):
     data, _ = home
     card = device_card(data)
-    # the owner has not yet chosen between the two tariffs: the dashboard's existing list is unchanged
-    assert card["rates"] == [{"effective_from": None, "offpeak": 0.1419, "peak": 0.1907}]
-    assert build.load_mapping()["device_energy"]["rates"][0]["offpeak"] == 0.1419
+    # Aurora Tariff 93, confirmed from the owner's bill; first confirmed day, not an invented start date
+    day = "2026-11-04"
+    assert card["rates"] == [{"effective_from": day, "offpeak": 0.1702, "peak": 0.361878}]
+    assert card["export_rates"] == [{"effective_from": day, "offpeak": 0.09276, "peak": 0.09276}]
+    assert card["daily_supply_charge"] == [{"effective_from": day, "per_day": 1.723469}]
+    assert card["tariff_store"] is True
     live = card["live_rates"]
     assert live["offpeak"] == "number.thermann_shadow_off_peak_import_price"
     assert live["peak"] == "number.thermann_shadow_peak_import_price"
     assert live["feed_in"] == "sensor.thermann_shadow_configured_feed_in_rate"
+    assert live["edit"]["feed_in"] == "number.thermann_shadow_export_compensation"
     assert live["requires"]["sensor.thermann_shadow_tariff_verification"] == "verified"
     assert live["requires"]["select.thermann_shadow_tariff_clock"] == "standard"
     assert live["requires"]["time.thermann_shadow_peak_evening_end"] == "21:00:00"
-    assert "daily_supply_charge" not in card  # none is configured, so none is assumed
-    # no price lives in the code, and the controller's prices are never copied into the dashboard
+    # no price lives in the code
     for path in (
         ROOT / "homeowner/www/thermowatt-power-flow-card.js",
         ROOT / "tools/build_home_dashboard.py",
     ):
         text = path.read_text(encoding="utf-8")
-        for price in ("0.1419", "0.1907", "0.1702", "0.361878", "0.09276"):
+        for price in ("0.1702", "0.361878", "0.09276", "1.723469"):
             assert price not in text, (path, price)
-    generated = (ROOT / "homeowner/home.yaml").read_text(encoding="utf-8")
-    for price in ("0.1702", "0.361878", "0.09276"):
-        assert price not in generated, price
 
 
 def test_fan_towel_and_garage_relays_can_never_be_lights(monkeypatch):
@@ -1289,6 +1289,9 @@ def test_no_device_list_or_device_entity_is_hardcoded(home):
         "tariff",
         "rates",
         "live_rates",
+        "export_rates",
+        "daily_supply_charge",
+        "tariff_store",
         "platforms",
         "history_months",
         "timezone",

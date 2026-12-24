@@ -436,8 +436,17 @@ test("resolveRates uses the controller's prices only while its tariff checks hol
   const otherClock = mod.resolveRates({ ...states, "sensor.verified": { state: "unverified" } }, { rates: RATES, live_rates: live }, now, TZ);
   assert.equal(otherClock.notes.length, 1);
   const dated = mod.resolveRates(states, { rates: RATES, live_rates: live }, now, TZ);
-  assert.equal(dated.rates, RATES); // the dated history wins; a difference is reported, not hidden
-  assert.equal(dated.notes.length, 1);
+  // a price changed on the controller applies from today, marked unconfirmed; earlier days keep the record
+  assert.equal(mod.ratesAt(now, dated.rates, TZ).peak, 0.36);
+  assert.equal(mod.ratesAt(now, dated.rates, TZ).assumed, true);
+  assert.deepEqual(mod.ratesAt(now - 24 * HOUR, dated.rates, TZ), mod.ratesAt(now - 24 * HOUR, RATES, TZ));
+  assert.match(dated.notes.join(" "), /controller's price has changed/);
+  assert.match(dated.shortNote, /record it/);
+  // a record dated today is the owner's statement and is kept
+  const today = [{ effective_from: "2026-12-02", offpeak: 0.2, peak: 0.4 }];
+  const kept = mod.resolveRates(states, { rates: today, live_rates: live }, now, TZ);
+  assert.equal(mod.ratesAt(now, kept.rates, TZ).peak, 0.4);
+  assert.match(kept.shortNote, /differs/);
 });
 
 test("supply charges count every started local day, and are absent unless configured", () => {
@@ -736,4 +745,86 @@ test("tablet polish formats daily KPIs to 2 decimals with baseline alignment, an
     globalThis.customElements = prevCe;
     globalThis.window = prevWin;
   }
+});
+
+// ----------------------------------------------------------------------------- confirmed tariff and records
+const TARIFF_93 = { offpeak: 0.1702, peak: 0.361878 };
+
+test("a 30-day billing period is priced to the cent with the confirmed Aurora rates (made-up usage)", () => {
+  const cents = (value) => Math.round(value * 100) / 100;
+  const peak = cents(100 * TARIFF_93.peak);
+  const offpeak = cents(600 * TARIFF_93.offpeak);
+  const credit = cents(500 * 0.09276);
+  const supply = mod.supplyCharge([{ effective_from: "2026-11-04", per_day: 1.723469 }], mod.startOfLocalDay(Date.UTC(2026, 10, 4, 0), TZ), mod.startOfLocalDay(Date.UTC(2026, 11, 4, 0), TZ), Date.UTC(2026, 11, 20), TZ);
+  assert.deepEqual([peak, offpeak, credit], [36.19, 102.12, 46.38]);
+  assert.deepEqual([supply.days, cents(supply.total), supply.assumed], [30, 51.7, false]);
+  assert.deepEqual([cents(peak + offpeak - credit), cents(peak + offpeak - credit + cents(supply.total))], [91.93, 143.63]);
+});
+
+test("days before the first confirmed date are estimates, never confirmed history", () => {
+  const rates = [{ effective_from: "2026-11-04", ...TARIFF_93 }];
+  assert.equal(mod.ratesAt(Date.UTC(2026, 10, 2, 3), rates, TZ).assumed, true);
+  assert.equal(mod.ratesAt(Date.UTC(2026, 10, 4, 3), rates, TZ).assumed, false);
+  const supply = mod.supplyCharge([{ effective_from: "2026-11-04", per_day: 1.723469 }], mod.startOfLocalDay(Date.UTC(2026, 10, 1, 3), TZ), mod.startOfLocalDay(Date.UTC(2026, 11, 1, 3), TZ), Date.UTC(2026, 11, 20), TZ);
+  assert.deepEqual([supply.days, supply.assumed], [30, true]);
+});
+
+const store = (initial) => {
+  const calls = [];
+  let value = initial;
+  return {
+    calls,
+    get value() { return value; },
+    hass: {
+      callWS: async (message) => {
+        calls.push(message.type);
+        if (message.type === "frontend/set_system_data") value = message.value;
+        return { value };
+      },
+    },
+  };
+};
+const record = { effective_from: "2027-07-01", peak: 0.4, offpeak: 0.2, feed_in: 0.08, supply: 1.8 };
+const seeded = {
+  tariff_store: true,
+  rates: [{ effective_from: "2026-11-04", ...TARIFF_93 }],
+  export_rates: [{ effective_from: "2026-11-04", offpeak: 0.09276, peak: 0.09276 }],
+  daily_supply_charge: [{ effective_from: "2026-11-04", per_day: 1.723469 }],
+};
+
+test("a recorded tariff change applies from its date and leaves earlier prices alone", async () => {
+  const s = store(null);
+  await mod.saveTariffRecord(s.hass, record.effective_from, record);
+  await mod.saveTariffRecord(s.hass, "2028-07-01", { ...record, effective_from: "2028-07-01", peak: 0.5 });
+  await mod.saveTariffRecord(s.hass, record.effective_from, { ...record, peak: 0.41 }); // same date: replaced
+  assert.deepEqual(s.value.records.map((r) => [r.effective_from, r.peak]), [["2027-07-01", 0.41], ["2028-07-01", 0.5]]);
+  const out = await mod.withRecordedTariff(s.hass, seeded);
+  assert.equal(mod.ratesAt(Date.UTC(2027, 5, 1), out.config.rates, TZ).peak, TARIFF_93.peak);
+  assert.equal(mod.ratesAt(Date.UTC(2027, 7, 1), out.config.rates, TZ).peak, 0.41);
+  assert.deepEqual(mod.tariffHistory(out.config).map((h) => [h.date, h.peak, h.feed_in, h.supply]), [
+    ["2026-11-04", TARIFF_93.peak, 0.09276, 1.723469], ["2027-07-01", 0.41, 0.08, 1.8], ["2028-07-01", 0.5, 0.08, 1.8],
+  ]);
+  await mod.saveTariffRecord(s.hass, "2028-07-01", null);
+  assert.deepEqual(s.value.records.map((r) => r.effective_from), ["2027-07-01"]);
+});
+
+test("an unreadable record store never overwrites history, and unusable records are ignored", async () => {
+  const hass = { callWS: async (m) => { if (m.type === "frontend/get_system_data") throw new Error("offline"); throw new Error("must not write"); } };
+  await assert.rejects(mod.saveTariffRecord(hass, record.effective_from, record), /offline/);
+  const out = await mod.withRecordedTariff(hass, seeded);
+  assert.deepEqual([out.config, out.error], [seeded, true]);
+  assert.equal(mod.tariffRecord({ ...record, peak: "" }), null);
+  assert.equal(mod.tariffRecord({ ...record, effective_from: "2027-02-30" }), null);
+  assert.equal(mod.tariffRecord({ ...record, supply: -1 }), null);
+  const bad = store({ version: 1, records: [{ effective_from: "2027-07-01", peak: "x" }] });
+  assert.deepEqual((await mod.withRecordedTariff(bad.hass, seeded)).records, []);
+  assert.deepEqual((await mod.withRecordedTariff(bad.hass, { rates: seeded.rates })).records, []);
+  assert.equal(bad.calls.length, 1); // a configuration without a record store never asks for it
+});
+
+test("the schedule is written in standard time with the daylight saving clock times", () => {
+  const text = mod.scheduleText({ clock: "standard", peak_windows: [{ days: [0, 1, 2, 3, 4], start: "07:00", end: "10:00" }, { days: [0, 1, 2, 3, 4], start: "16:00", end: "21:00" }] });
+  assert.match(text, /Monday to Friday 07:00–10:00 and 16:00–21:00 standard time/);
+  assert.match(text, /08:00–11:00 and 17:00–22:00 on the clock/);
+  assert.match(text, /weekends are off-peak/);
 });

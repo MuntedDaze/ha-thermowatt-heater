@@ -207,6 +207,7 @@ def seed(hass):
         "Off-peak import price": "0.1702",
         "Peak import price": "0.361878",
         "Configured feed in rate": "0.09276",
+        "Export compensation": "0.09276",
     }
     for custom in (True, False):
         _, ent = build.build_dashboard(custom=custom)

@@ -220,6 +220,7 @@ export function buildHass(data, { onCall, missingImport = true } = {}) {
           return message.statistic_ids.filter((id) => meters.has(id)).map((id) => ({ statistic_id: id, statistics_unit_of_measurement: "kWh", has_sum: true, has_mean: false }));
         }
         if (message.type === "recorder/statistics_during_period") return statsFor(message);
+        if (message.type === "frontend/get_system_data") return { value: null }; // no tariff changes recorded
         if (message.type === "history/history_during_period") {
           const from = Date.parse(message.start_time);
           const to = Date.parse(message.end_time);

@@ -289,6 +289,159 @@ export async function loadTodayEnergy(hass, today, timeZone = DEFAULT_TIMEZONE, 
   return result;
 }
 
+/* ------------------------------------------------------------------------------------------------
+ * Tariff changes recorded by the owner. Current prices and the peak schedule are set on the controller; it has
+ * no start date or daily supply charge, so dated changes are kept in Home Assistant's shared frontend storage
+ * (administrators write, every dashboard user reads). They extend the dated list in the dashboard mapping;
+ * a record replaces a listed entry with the same date. Nothing here changes a controller setting.
+ * ---------------------------------------------------------------------------------------------- */
+export const TARIFF_STORE_KEY = "thermowatt_tariff";
+let tariffRevision = 0; // cards reload their statistics when a change is saved in this browser
+
+const TARIFF_FIELDS = [["peak", "Peak import, $ per kWh", 5], ["offpeak", "Off-peak import, $ per kWh", 5], ["feed_in", "Solar feed-in, $ per kWh", 5], ["supply", "Supply charge, $ per day", 20]];
+
+/** A recorded tariff change, or null when any part of it is unusable. */
+export function tariffRecord(raw) {
+  const date = String((raw && raw.effective_from) || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`)) || new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) !== date) return null;
+  const out = { effective_from: date };
+  for (const [key, , max] of TARIFF_FIELDS) {
+    const text = String(raw[key] ?? "").trim();
+    const value = text === "" ? NaN : Number(text);
+    if (!Number.isFinite(value) || value < 0 || value > max) return null;
+    out[key] = value;
+  }
+  return out;
+}
+
+async function storedTariffEntries(hass) {
+  const reply = await hass.callWS({ type: "frontend/get_system_data", key: TARIFF_STORE_KEY });
+  const records = reply && reply.value && reply.value.records;
+  return Array.isArray(records) ? records : [];
+}
+
+/** The price configuration with the recorded changes added. */
+export function withTariffRecords(config, records) {
+  if (!records.length) return config;
+  const dates = new Set(records.map((r) => r.effective_from));
+  const merge = (list, make) => [...(list || []).filter((e) => !dates.has(String(e.effective_from))), ...records.map(make)];
+  return {
+    ...config,
+    rates: merge(config.rates, (r) => ({ effective_from: r.effective_from, offpeak: r.offpeak, peak: r.peak })),
+    export_rates: merge(config.export_rates, (r) => ({ effective_from: r.effective_from, offpeak: r.feed_in, peak: r.feed_in })),
+    daily_supply_charge: merge(config.daily_supply_charge, (r) => ({ effective_from: r.effective_from, per_day: r.supply })),
+  };
+}
+
+export async function withRecordedTariff(hass, config) {
+  if (!config.tariff_store) return { config, records: [], error: false };
+  try {
+    const records = (await storedTariffEntries(hass)).map(tariffRecord).filter(Boolean);
+    return { config: withTariffRecords(config, records), records, error: false };
+  } catch {
+    return { config, records: [], error: true };
+  }
+}
+
+/** Add, replace (same date) or remove one record. A failed read throws, so history is never overwritten. */
+export async function saveTariffRecord(hass, date, record) {
+  const kept = (await storedTariffEntries(hass)).filter((entry) => entry && entry.effective_from !== date);
+  const records = (record ? [...kept, record] : kept).sort((a, b) => String(a.effective_from).localeCompare(String(b.effective_from)));
+  await hass.callWS({ type: "frontend/set_system_data", key: TARIFF_STORE_KEY, value: { version: 1, records } });
+  tariffRevision += 1;
+}
+
+/** Every dated price in force over time, oldest first: what the Energy page's tariff table shows. */
+export function tariffHistory(config) {
+  const lists = [config.rates, config.export_rates, config.daily_supply_charge].map((list) => (list || []).map((e) => ({ ...e, date: e.effective_from ? String(e.effective_from) : "" })));
+  const dates = [...new Set(lists.flatMap((list) => list.map((e) => e.date)))].sort();
+  const at = (list, date) => list.filter((e) => e.date <= date && e.date === list.filter((x) => x.date <= date).map((x) => x.date).sort().pop())[0];
+  return dates.map((date) => {
+    const [rate, feed, supply] = lists.map((list) => at(list, date));
+    return { date, peak: rate ? Number(rate.peak) : null, offpeak: rate ? Number(rate.offpeak) : null, feed_in: feed ? Number(feed.peak) : null, supply: supply ? Number(supply.per_day) : null };
+  });
+}
+
+/** The peak windows in words, with the clock times during daylight saving when the tariff runs on standard time. */
+export function scheduleText(tariff) {
+  const windows = (tariff && tariff.peak_windows) || [];
+  const later = (time) => `${String((Number(time.slice(0, 2)) + 1) % 24).padStart(2, "0")}${time.slice(2)}`;
+  const list = (shift) => windows.map((w) => `${shift(w.start)}–${shift(w.end)}`).join(" and ");
+  const weekdays = windows.every((w) => (w.days || []).join() === "0,1,2,3,4");
+  const head = `Peak ${weekdays ? "Monday to Friday " : ""}${list((t) => t)}`;
+  const clock = tariff && tariff.clock === "local" ? " local time" : ` standard time (in daylight saving: ${list(later)} on the clock)`;
+  return `${head}${clock}. All other times${weekdays ? " and weekends" : ""} are off-peak.`;
+}
+
+/** Ask for one tariff change. Resolves to a validated record, or null. */
+export function askTariff(initial) {
+  if (confirmationOpen || typeof document === "undefined" || !document.body || !document.body.appendChild) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const host = document.createElement("div");
+    host.setAttribute("data-tw-tariff", "");
+    const root = host.attachShadow({ mode: "open" });
+    const field = (key, label, type) => `<label>${label}<input name="${key}" type="${type}" ${type === "number" ? 'step="any" min="0" inputmode="decimal"' : ""} value="${escapeHtml(String(initial[key] ?? ""))}" required></label>`;
+    root.innerHTML = `<style>
+      .back{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:12px;font-family:var(--paper-font-body1_-_font-family,Roboto,system-ui,sans-serif)}
+      form{max-width:460px;width:100%;box-sizing:border-box;max-height:100%;overflow:auto;background:var(--card-background-color,#1c1c1c);color:var(--primary-text-color,#e1e1e1);border-radius:16px;padding:16px 20px;border:1px solid var(--divider-color,#444);display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px}
+      h2,p,.wide,.btns{grid-column:1/-1;margin:0}
+      h2{font-size:18px;font-weight:600}
+      p{font-size:13.5px;line-height:1.4;color:var(--secondary-text-color,#aaa)}
+      p[role=alert]{color:var(--error-color,#e53935)}
+      label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--secondary-text-color,#aaa)}
+      input{min-width:0;min-height:44px;box-sizing:border-box;padding:0 10px;border-radius:10px;border:1px solid var(--divider-color,#555);background:transparent;color:var(--primary-text-color,#e1e1e1);font-size:16px;color-scheme:dark light}
+      .btns{display:flex;gap:10px;justify-content:flex-end}
+      button{all:unset;box-sizing:border-box;cursor:pointer;min-height:44px;min-width:96px;padding:0 18px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;font-size:15.5px;font-weight:600;background:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 10%,transparent)}
+      button[type=submit]{background:var(--primary-color,#03a9f4);color:var(--text-primary-color,#fff)}
+      button:focus-visible,input:focus-visible{outline:3px solid var(--primary-color,#03a9f4);outline-offset:2px}
+    </style><div class="back"><form role="dialog" aria-modal="true" aria-label="Record a tariff change" novalidate>
+      <h2>Record a tariff change</h2>
+      <p>The prices from this date until the next recorded change. Earlier periods keep their prices. A record with the same date is replaced.</p>
+      <label class="wide">First day these prices applied<input name="effective_from" type="date" value="${escapeHtml(String(initial.effective_from || ""))}" required></label>
+      ${TARIFF_FIELDS.map(([key, label]) => field(key, label, "number")).join("")}
+      <p>Prices include GST (solar feed-in has none). This records costs only: set the current import and feed-in prices on the controller too, and in EMHASS.</p>
+      <p role="alert" hidden></p>
+      <div class="btns"><button type="button" data-answer="no">Cancel</button><button type="submit">Save</button></div>
+    </form></div>`;
+    let done = false;
+    const finish = (answer) => {
+      if (done) return;
+      done = true;
+      confirmationOpen = false;
+      document.removeEventListener("keydown", onKey, true);
+      globalThis.window?.removeEventListener?.("location-changed", onNavigation);
+      host.remove();
+      resolve(answer);
+    };
+    const onNavigation = () => finish(null);
+    const onKey = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        finish(null);
+      }
+    };
+    root.addEventListener("click", (event) => {
+      if (event.target && event.target.closest && event.target.closest("button[data-answer]")) finish(null);
+    });
+    root.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const form = root.querySelector("form");
+      const record = tariffRecord(Object.fromEntries([["effective_from"], ...TARIFF_FIELDS].map(([key]) => [key, form.elements[key].value])));
+      if (record) return finish(record);
+      const alert = root.querySelector("[role=alert]");
+      alert.textContent = "Fill in the date and all four amounts (zero or more).";
+      alert.hidden = false;
+    });
+    document.addEventListener("keydown", onKey, true);
+    globalThis.window?.addEventListener?.("location-changed", onNavigation);
+    document.body.appendChild(host);
+    confirmationOpen = true;
+    const first = root.querySelector && root.querySelector("input");
+    if (first && first.focus) first.focus();
+    host.__tw = { finish, root }; // for tests
+  });
+}
+
 /**
  * Today's and yesterday's import cost, export credit and net for the Home page, from the same statistics, buckets,
  * rates and `periodCost` as the Energy page.
@@ -297,11 +450,14 @@ export async function loadHouseCost(hass, config, now = Date.now()) {
   const timeZone = config.timezone || DEFAULT_TIMEZONE;
   const dayStart = startOfLocalDay(now, timeZone);
   const yesterday = shiftDay(now, -1, timeZone);
-  const rates = resolveRates(hass.states || {}, config, now, timeZone);
+  const tariff = await withRecordedTariff(hass, config);
+  const rates = resolveRates(hass.states || {}, tariff.config, now, timeZone);
   const house = await loadHouseBuckets(hass, config, yesterday, now);
   const period = (from, to) =>
     periodCost({ importBuckets: house.import, exportBuckets: house.export, from, to, now, tariff: config.tariff, rates: rates.rates, exportRates: rates.exportRates, timeZone });
-  return { today: period(dayStart, shiftDay(now, 1, timeZone)), yesterday: period(yesterday, dayStart), rates, generatedAt: now, dayStart };
+  const tomorrow = shiftDay(now, 1, timeZone);
+  const supply = supplyCharge(tariff.config.daily_supply_charge, dayStart, tomorrow, now, timeZone);
+  return { today: period(dayStart, tomorrow), yesterday: period(yesterday, dayStart), rates, supply, tariffError: tariff.error, generatedAt: now, dayStart };
 }
 
 /** Solar used directly today: the package figure, only while the package says its daily meters are complete. */
@@ -1228,7 +1384,9 @@ export function homeMoney(result) {
   const part = (hours) => (hours > 0 ? ` · ${hours} h missing` : "");
   const kwh = (value) => (value === null || value === undefined ? "no data" : `${value.toFixed(value < 10 ? 2 : 1)} kWh`);
   const item = (id, label, value, assumed, sub) => ({ id, label, text: fmtSigned(value, assumed), cls: moneyClass(value), sub });
+  const total = today && today.net !== null && result.supply ? today.net - result.supply.total : null;
   return {
+    total: total === null ? null : { text: fmtSigned(total, today.assumed || result.supply.assumed), cls: moneyClass(total) },
     items: [
       item("import", "Import cost", today && today.importCost !== null ? -today.importCost : null, today?.importAssumed, today ? `${kwh(today.importKwh)}${part(today.importMissing)}` : "loading"),
       item("export", "Export credit", today ? today.exportCredit : null, today?.exportAssumed, today ? `${kwh(today.exportKwh)}${part(today.exportMissing)}` : "loading"),
@@ -1239,7 +1397,8 @@ export function homeMoney(result) {
       ? `Costs withheld: ${result.rates.reason}.`
       : [
           result?.rates?.exportReason ? `Export credit withheld: ${result.rates.exportReason.replace(/ \([^)]*\)$/, "")}.` : "",
-          result?.rates?.notes?.length ? "Import price not confirmed: your list and the controller's tariff differ." : "",
+          result?.rates?.shortNote || "",
+          result?.tariffError ? "Recorded tariff changes could not be read." : "",
         ]
           .filter(Boolean)
           .join(" "),
@@ -1287,6 +1446,7 @@ const HOME_CSS = `
   .h ha-icon{--mdc-icon-size:calc(var(--u)*1.7);color:var(--primary-color);flex:none}
   .t{flex:1;min-width:0;font-size:max(12.5px,calc(var(--u)*1.05));font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .hint{font-size:max(12px,calc(var(--u)*.98));color:var(--secondary-text-color);white-space:nowrap}
+  .hint b{font-weight:600;color:var(--primary-text-color)}.hint b.neg{color:var(--error-color,#e53935)}.hint b.pos{color:var(--success-color,#43a047)}
   .figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:calc(var(--u)*.6)}
   .fig{min-width:0}
   .fig .k{font-size:max(12px,calc(var(--u)*1));color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1508,7 +1668,7 @@ class ThermowattHomePage extends BaseUi {
     if (this._keys.money === key) return;
     this._keys.money = key;
     card.innerHTML =
-      `<div class="h">${iconHtml("mdi:cash-multiple")}<div class="t">Grid money</div><span class="hint">variable energy only ›</span></div>` +
+      `<div class="h">${iconHtml("mdi:cash-multiple")}<div class="t">Grid money${model.total ? " · energy only" : ""}</div>${model.total ? `<span class="hint" data-money="total">Today with supply <b class="${model.total.cls}">${escapeHtml(model.total.text)}</b> ›</span>` : '<span class="hint">variable energy only ›</span>'}</div>` +
       `<div class="figs">${model.items.map((i) => `<div class="fig" data-money="${i.id}"><div class="k">${escapeHtml(i.label)}</div><div class="v ${i.cls}">${escapeHtml(i.text)}</div><div class="s">${escapeHtml(i.sub)}</div></div>`).join("")}</div>` +
       (model.note ? `<div class="warn">${escapeHtml(model.note)}</div>` : "");
     this._fit();
@@ -1520,7 +1680,9 @@ class ThermowattHomePage extends BaseUi {
     if (!cost || this._moneyLoading || typeof this._hass.callWS !== "function") return;
     const now = Date.now();
     const newDay = this._money && startOfLocalDay(now, this._config.timezone) !== this._money.dayStart;
-    if (!newDay && this._moneyAt && now - this._moneyAt < (this._moneyError ? 60e3 : MONEY_REFRESH_MS)) return;
+    const changed = this._moneyRevision !== tariffRevision;
+    if (!newDay && !changed && this._moneyAt && now - this._moneyAt < (this._moneyError ? 60e3 : MONEY_REFRESH_MS)) return;
+    this._moneyRevision = tariffRevision;
     if (newDay) this._money = null; // yesterday's figures are never shown as today's
     this._moneyLoading = true;
     loadHouseCost(this._hass, { timezone: this._config.timezone, ...cost }, now)
@@ -1710,7 +1872,7 @@ export function ratesAt(ms, rates, timeZone = DEFAULT_TIMEZONE) {
   let chosen = null;
   for (const r of ordered) if (dateOf(r) === "" || dateOf(r) <= day) chosen = r;
   if (!chosen) return { ...ordered[0], assumed: true }; // before the earliest dated price
-  return { ...chosen, assumed: dateOf(chosen) === "" };
+  return { ...chosen, assumed: dateOf(chosen) === "" || Boolean(chosen.unconfirmed) };
 }
 
 const ENERGY_UNITS = { kwh: 1, wh: 0.001, mwh: 1000 };
@@ -2512,6 +2674,25 @@ const DE_CSS = `
   table.cost th[scope=row]{text-align:left;font-weight:500;font-size:14px;color:var(--primary-text-color)}
   table.cost small{display:block;font-size:12px;font-weight:400;color:var(--secondary-text-color)}
   table.cost small.part{display:inline-block}
+  .tariff{border-top:1px solid var(--divider-color,#3a3a3a);margin-top:12px;padding-top:4px}
+  .tprices{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
+  .tprice{all:unset;box-sizing:border-box;display:flex;flex-direction:column;min-height:48px;padding:6px 10px;border-radius:10px;background:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 7%,transparent);font-size:12px;color:var(--secondary-text-color)}
+  .tprice b{font-size:16px;color:var(--primary-text-color);font-variant-numeric:tabular-nums}
+  button.tprice,.tbtn,.tremove{cursor:pointer}
+  .tbtns{display:flex;flex-wrap:wrap;gap:8px}
+  .tbtn{all:unset;box-sizing:border-box;cursor:pointer;min-height:44px;padding:0 16px;border-radius:12px;display:inline-flex;align-items:center;font-size:14px;font-weight:600;background:color-mix(in srgb,var(--primary-color,#03a9f4) 22%,transparent);color:var(--primary-text-color)}
+  .tremove{all:unset;cursor:pointer;min-height:44px;padding:0 8px;color:var(--error-color,#e53935);font-size:13px}
+  button.tprice:focus-visible,.tbtn:focus-visible,.tremove:focus-visible{outline:3px solid var(--primary-color,#03a9f4);outline-offset:2px}
+  table.cost.thist td,table.cost.thist th{font-size:13px}
+  .scroll:has(> table.cost){container-type:inline-size}
+  @container (max-width:520px){
+    table.cost,table.cost tbody{display:block}
+    table.cost thead{display:none}
+    table.cost tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:6px;padding:8px 0;border-top:1px solid var(--divider-color,#3a3a3a)}
+    table.cost th,table.cost td{border-top:0;padding:3px 0;text-align:left;white-space:normal}
+    table.cost th[scope=row],table.cost td.none{grid-column:1/-1}
+    table.cost td[data-label]::before{content:attr(data-label);display:block;font-size:11.5px;color:var(--secondary-text-color)}
+  }
   table.cost tr.sel th[scope=row]{color:var(--primary-color)}
   table.cost td.none{text-align:left;color:var(--secondary-text-color);font-size:13px;white-space:normal}
   table.cost .money{font-size:15.5px;font-weight:600;color:var(--primary-text-color)}
@@ -2971,14 +3152,33 @@ export function resolveRates(states, config, now = Date.now(), timeZone = DEFAUL
   const exportProblem = problem || (feedIn === null ? "the controller's feed-in price is unavailable" : null);
   const today = localDateKey(now, timeZone);
   const fromToday = (off, on) => [{ effective_from: today, offpeak: off, peak: on }];
-  const rates = dated || (importProblem ? null : fromToday(offpeak, peak));
-  const exportRates = datedExport || (exportProblem ? null : fromToday(feedIn, feedIn));
+  // A price changed on the controller applies from today (marked ≈) until the change is recorded with its real
+  // start date; earlier days keep the recorded prices. A record dated today or later is respected.
+  const against = (list, off, on, unusable) => {
+    if (!list || unusable) return { rates: list, change: null };
+    const entry = ratesAt(now, list, timeZone);
+    if (Math.abs(entry.offpeak - off) <= 1e-9 && Math.abs(entry.peak - on) <= 1e-9) return { rates: list, change: null };
+    if (String(entry.effective_from || "") >= today) return { rates: list, change: "kept" };
+    return { rates: [...list, { effective_from: today, offpeak: off, peak: on, unconfirmed: true }], change: "applied" };
+  };
+  const imp = against(dated, offpeak, peak, importProblem);
+  const exp = against(datedExport, feedIn, feedIn, exportProblem);
+  const rates = imp.rates || (importProblem ? null : fromToday(offpeak, peak));
+  const exportRates = exp.rates || (exportProblem ? null : fromToday(feedIn, feedIn));
   const notes = [];
-  const differs = (entry, off, on) => entry && off !== null && on !== null && (Math.abs(entry.offpeak - off) > 1e-9 || Math.abs(entry.peak - on) > 1e-9);
-  if (((dated && differs(ratesAt(now, dated, timeZone), offpeak, peak)) || (datedExport && differs(ratesAt(now, datedExport, timeZone), feedIn, feedIn)))) {
-    notes.push("The controller's current price differs from the dated price list in the dashboard mapping; the dated list is used.");
+  let shortNote = "";
+  if (imp.change === "applied" || exp.change === "applied") {
+    notes.push("The controller's price has changed. Today uses the controller's price (≈); earlier days keep the recorded tariff until you record the change with its start date.");
+    shortNote = "Controller price changed: record it on the Energy page.";
+  } else if (imp.change || exp.change) {
+    notes.push("The controller's price differs from the tariff recorded from today; the recorded tariff is used.");
+    shortNote = "Controller price differs from the recorded tariff.";
   }
-  return { rates, exportRates, reason: rates ? null : importProblem, exportReason: exportRates ? null : exportProblem, notes };
+  if (problem && (dated || datedExport)) {
+    notes.push(`${problem[0].toUpperCase()}${problem.slice(1)}. Costs use the recorded tariff and this dashboard's schedule.`);
+    shortNote = shortNote || "Controller tariff settings differ from this dashboard.";
+  }
+  return { rates, exportRates, reason: rates ? null : importProblem, exportReason: exportRates ? null : exportProblem, notes, shortNote };
 }
 
 /**
@@ -3190,29 +3390,53 @@ function energyDailyPart(s, width) {
   return `<div class="head">${iconHtml("mdi:chart-bar")}<div class="title">Daily energy · last 7 days</div></div>${s.balanceReason ? `<p class="note">Not available: ${escapeHtml(s.balanceReason)}.</p>` : dailyBarsSvg(s.daily7, width - 32)}<div class="legend">${legend}</div>${partial ? '<p class="note">Faded bars cover only the completed hours that every source recorded (today, or a day with a gap).</p>' : ""}${missing ? `<p class="note">${missing} day${missing === 1 ? "" : "s"} could not be balanced and ${missing === 1 ? "is" : "are"} shown as a flat line, not zero.</p>` : ""}`;
 }
 
-function energyCostPart(s, selected) {
+function tariffPart(s, admin) {
+  const t = s.prices.tariff;
+  const price = (value) => (value === null || value === undefined ? "not set" : `$${Number(value).toFixed(6).replace(/0{1,3}$/, "")}`);
+  const dateText = (date) => (date ? new Date(`${date}T12:00:00Z`).toLocaleDateString("en-AU", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" }) : "not confirmed");
+  const chip = (label, value, unit, entity) => {
+    const body = `<span>${label}</span><b>${price(value)}</b><small>${unit}</small>`;
+    return entity && admin ? `<button type="button" class="tprice" data-tariff="more" data-entity="${escapeHtml(entity)}" title="Set on the controller">${body}</button>` : `<span class="tprice">${body}</span>`;
+  };
+  const stored = new Set(t.records.map((r) => r.effective_from));
+  const rows = t.history
+    .map((h) => `<tr><th scope="row">${dateText(h.date)}</th><td data-label="Peak">${price(h.peak)}</td><td data-label="Off-peak">${price(h.offpeak)}</td><td data-label="Feed-in">${price(h.feed_in)}</td><td data-label="Supply">${price(h.supply)}</td><td>${admin && stored.has(h.date) ? `<button type="button" class="tremove" data-tariff="remove" data-date="${h.date}">Remove</button>` : ""}</td></tr>`)
+    .join("");
+  return (
+    `<div class="tariff"><div class="head">${iconHtml("mdi:tag-text-outline")}<div class="title">Tariff</div></div>` +
+    `<div class="tprices">${chip("Peak", t.peak, "/kWh", t.edit.peak)}${chip("Off-peak", t.offpeak, "/kWh", t.edit.offpeak)}${chip("Feed-in", t.feedIn, "/kWh", t.edit.feed_in)}${chip("Supply", t.supply, "/day")}</div>` +
+    `<p class="note">${escapeHtml(t.schedule)}</p>` +
+    (admin
+      ? `<div class="tbtns">${t.canRecord ? '<button type="button" class="tbtn" data-tariff="record">Record a tariff change</button>' : ""}${t.edit.peak ? '<button type="button" class="tbtn" data-tariff="controller">Controller settings</button>' : ""}</div>`
+      : '<p class="note">An administrator can change prices and record tariff changes.</p>') +
+    (rows ? `<details><summary>Tariff history</summary><div class="scroll"><table class="cost thist"><thead><tr><th>From</th><th>Peak</th><th>Off-peak</th><th>Feed-in</th><th>Supply</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></details>` : "") +
+    "</div>"
+  );
+}
+
+function energyCostPart(s, selected, admin = false) {
   const head = `<div class="head">${iconHtml("mdi:cash-multiple")}<div class="title">Energy cost</div><span class="chip t-idle">Variable energy only</span></div>`;
   const periods = [...COST_PERIODS];
   if (selected === "last24") periods.push(["last24", "Last 24 h"]);
   if (selected === "week") periods.push(["week", "Last 7 days"]);
   const bill = s.prices.supplyConfigured;
-  const money = (value, assumed, kwh) => `<td><span class="money ${moneyClass(value)}">${fmtSigned(value, assumed)}</span>${kwh === undefined ? "" : `<small>${kwh === null ? "no data" : `${kwhShort(kwh)} kWh`}</small>`}</td>`;
+  const money = (label, value, assumed, kwh) => `<td data-label="${label}"><span class="money ${moneyClass(value)}">${fmtSigned(value, assumed)}</span>${kwh === undefined ? "" : `<small>${kwh === null ? "no data" : `${kwhShort(kwh)} kWh`}</small>`}</td>`;
   let anyAssumed = false;
   let anyPartial = false;
   const rows = periods
     .map(([key, label]) => {
       const c = s.costFor(key);
-      if (!c) return `<tr><th scope="row">${label}</th><td colspan="${bill ? 4 : 3}" class="none">Outside the loaded history</td></tr>`;
+      if (!c) return `<tr><th scope="row">${label}</th><td colspan="${bill ? 5 : 3}" class="none">Outside the loaded history</td></tr>`;
       const partial = c.missingHours > 0;
       anyAssumed = anyAssumed || c.assumed;
       anyPartial = anyPartial || partial;
       const estimate = bill && c.net !== null && c.supply ? c.net - c.supply.total : null;
       return (
         `<tr data-cost="${key}" class="${key === selected ? "sel" : ""}"><th scope="row">${label}${partial ? `<small class="part" title="${c.missingHours} hours without statistics">partial</small>` : ""}</th>` +
-        money(c.importCost === null ? null : -c.importCost, c.importAssumed, c.importKwh) +
-        money(c.exportCredit, c.exportAssumed, c.exportKwh) +
-        money(c.net, c.assumed) +
-        (bill ? money(estimate, c.assumed || Boolean(c.supply && c.supply.assumed)) : "") +
+        money("Import cost", c.importCost === null ? null : -c.importCost, c.importAssumed, c.importKwh) +
+        money("Export credit", c.exportCredit, c.exportAssumed, c.exportKwh) +
+        money(bill ? "Net energy" : "Net", c.net, c.assumed) +
+        (bill ? money("Supply", c.supply ? -c.supply.total : null, Boolean(c.supply && c.supply.assumed)) + money("Est. total", estimate, c.assumed || Boolean(c.supply && c.supply.assumed)) : "") +
         "</tr>"
       );
     })
@@ -3223,9 +3447,10 @@ function energyCostPart(s, selected) {
   for (const note of s.prices.notes) notes.push(escapeHtml(note));
   notes.push("Net is export credit minus import cost: <span class=\"money neg\">red</span> is money spent, <span class=\"money pos\">green</span> is net earnings. Today includes the hour in progress.");
   if (anyPartial) notes.push("<b>partial</b>: some completed hours have no statistics, so the figures cover the recorded hours only.");
-  if (anyAssumed) notes.push("≈ uses a price that is not confirmed for that date.");
-  notes.push(bill ? "Est. bill = net minus daily supply charges. An estimate, not your retailer's bill." : "No daily supply charge is configured, so no bill total is estimated. These figures are not a bill.");
-  return `${head}<div class="scroll"><table class="cost"><thead><tr><th></th><th>Import cost</th><th>Export credit</th><th>Net</th>${bill ? "<th>Est. bill</th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>${notes.map((n) => `<p class="note">${n}</p>`).join("")}`;
+  const from = s.prices.tariff && s.prices.tariff.confirmedFrom;
+  if (anyAssumed) notes.push(`≈ uses a price that is not confirmed for that date.${from ? ` Confirmed prices start ${new Date(`${from}T12:00:00Z`).toLocaleDateString("en-AU", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" })}; earlier days are estimates at those prices.` : ""}`);
+  notes.push(bill ? "Net energy leaves out the daily supply charge. Est. total = net energy minus supply, one charge per calendar day including today. An estimate, not your retailer's bill: payments, rebates, concessions and account credit are not included." : "No daily supply charge is configured, so no total is estimated. These figures are not a bill.");
+  return `${head}<div class="scroll"><table class="cost"><thead><tr><th></th><th>Import cost</th><th>Export credit</th><th>Net${bill ? " energy" : ""}</th>${bill ? "<th>Supply</th><th>Est. total</th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>${notes.map((n) => `<p class="note">${n}</p>`).join("")}${s.prices.tariff ? tariffPart(s, admin) : ""}`;
 }
 
 function deviceKpisPart(s, p, asOf) {
@@ -3404,7 +3629,10 @@ export async function computeState(hass, c) {
     // a failing lifetime query leaves "since monitoring began" blank; it never breaks the rest of the page
   }
 
-  const prices = resolveRates(hass.states || {}, c, now, tz);
+  const recorded = await withRecordedTariff(hass, c);
+  const priced = recorded.config;
+  const prices = resolveRates(hass.states || {}, priced, now, tz);
+  if (recorded.error) prices.notes.push("Recorded tariff changes could not be read; costs use the dashboard's list.");
   const ctx = { tariff: c.tariff, rates: prices.rates || [], timeZone: tz };
   const dateLabel = (ms) => new Date(ms).toLocaleString("en-AU", { timeZone: tz, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
   const rowsFor = (from, to) =>
@@ -3471,7 +3699,7 @@ export async function computeState(hass, c) {
     const bounds = periodBounds(key, now, tz);
     if (!bounds || bounds.from < historyStart) return null;
     const cost = periodCost({ importBuckets: buckets.get("house:import"), exportBuckets: buckets.get("house:export"), from: bounds.from, to: bounds.to, now, tariff: c.tariff, rates: prices.rates, exportRates: prices.exportRates, timeZone: tz });
-    return { ...bounds, ...cost, supply: supplyCharge(c.daily_supply_charge, bounds.from, bounds.to, now, tz) };
+    return { ...bounds, ...cost, supply: supplyCharge(priced.daily_supply_charge, bounds.from, bounds.to, now, tz) };
   };
   const running = runningHour({ buckets, houseDefs, now });
   const daily7 = [];
@@ -3484,7 +3712,7 @@ export async function computeState(hass, c) {
   return {
     period: periods,
     costFor,
-    prices: { reason: prices.reason, exportReason: prices.exportReason, notes: prices.notes, supplyConfigured: Boolean(c.daily_supply_charge && c.daily_supply_charge.length) },
+    prices: { reason: prices.reason, exportReason: prices.exportReason, notes: prices.notes, supplyConfigured: Boolean(priced.daily_supply_charge && priced.daily_supply_charge.length), tariff: tariffSummary(hass, priced, prices, recorded.records, now, tz) },
     running,
     daily7,
     devices,
@@ -3519,6 +3747,29 @@ export async function computeState(hass, c) {
     error: null,
     generatedAt: now,
     historyStart,
+  };
+}
+
+/** What the Energy page shows about the tariff itself: prices in force now, schedule, history. */
+function tariffSummary(hass, config, prices, records, now, tz) {
+  if (!config.tariff) return null;
+  const now1 = (list) => (list && list.length ? ratesAt(now, list, tz) : null);
+  const supplyList = (config.daily_supply_charge || []).map((e) => ({ effective_from: e.effective_from, offpeak: e.per_day, peak: e.per_day }));
+  const rate = now1(prices.rates);
+  const feed = now1(prices.exportRates);
+  const supply = now1(supplyList);
+  const dated = (config.rates || []).map((r) => String(r.effective_from || "")).filter(Boolean).sort();
+  return {
+    peak: rate ? rate.peak : null,
+    offpeak: rate ? rate.offpeak : null,
+    feedIn: feed ? feed.peak : null,
+    supply: supply ? supply.peak : null,
+    edit: (config.live_rates && config.live_rates.edit) || {},
+    canRecord: Boolean(config.tariff_store),
+    records,
+    history: tariffHistory(config),
+    confirmedFrom: dated[0] || null,
+    schedule: scheduleText(config.tariff),
   };
 }
 
@@ -3614,6 +3865,11 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
         this._select(shared, "custom");
       });
       this._root.addEventListener("click", (event) => {
+        const tariff = event.target.closest("[data-tariff]");
+        if (tariff) {
+          this._tariffAction(tariff.dataset);
+          return;
+        }
         const chip = event.target.closest("button[data-period]");
         if (chip) {
           this._select(sharedFor(this._config), chip.dataset.period);
@@ -3641,7 +3897,7 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
       this._observeWidth();
     }
     const now = Date.now();
-    const stale = !shared.loadedAt || now - shared.loadedAt > this._config.refresh_minutes * 60e3 ||
+    const stale = !shared.loadedAt || now - shared.loadedAt > this._config.refresh_minutes * 60e3 || shared.tariffRevision !== tariffRevision ||
       startOfLocalDay(now, this._config.timezone) !== startOfLocalDay(shared.state?.generatedAt ?? now, this._config.timezone);
     if (stale && !shared.loading && Date.now() >= (shared.retryAt || 0)) this._load(shared);
     this._render();
@@ -3649,6 +3905,35 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
 
   getCardSize() {
     return { summary: 4, balance: 12, balancemini: 7, week: 4, list: 14, daily: 7, monthly: 9, history: 9, periods: 1, energybalance: 10, energydaily: 4, energycost: 4, devicekpis: 3, ranking: 6, reconcile: 4, devicelist: 14 }[this._config && this._config.part] || 14;
+  }
+
+  /** The tariff buttons: the controller's own settings, or one dated record. Only records are written here. */
+  async _tariffAction({ tariff: action, entity, date }) {
+    const hass = this._hass;
+    if (!hass?.user?.is_admin) return;
+    if (action === "more") {
+      this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: entity }, bubbles: true, composed: true }));
+      return;
+    }
+    if (action === "controller") {
+      history.pushState(null, "", "/config/integrations/integration/thermann_shadow");
+      window.dispatchEvent(new CustomEvent("location-changed", { bubbles: true, composed: true }));
+      return;
+    }
+    try {
+      if (action === "record") {
+        const now = sharedFor(this._config).state?.prices?.tariff || {};
+        const record = await askTariff({ effective_from: localDateKey(Date.now(), this._config.timezone), peak: now.peak, offpeak: now.offpeak, feed_in: now.feedIn, supply: now.supply });
+        if (!record) return;
+        await saveTariffRecord(this._hass, record.effective_from, record);
+      } else if (action === "remove") {
+        if (!(await askConfirm(`Remove the tariff recorded from ${date}? Costs for those days will use the earlier prices.`, { confirmLabel: "Remove" }))) return;
+        await saveTariffRecord(this._hass, date, null);
+      } else return;
+      this.hass = this._hass; // reload with the change
+    } catch {
+      this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message: "The tariff change could not be saved." }, bubbles: true, composed: true }));
+    }
   }
 
   /** The selected period of one view (the Energy and Device energy pages remember their own choice). */
@@ -3666,6 +3951,7 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
 
   async _load(shared) {
     shared.loading = true;
+    shared.tariffRevision = tariffRevision;
     try {
       shared.state = await computeState(this._hass, this._config);
       shared.loadedAt = Date.now();
@@ -3724,7 +4010,7 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
       const p = s.period ? s.period(sel, shared.custom) : null;
       const wide = Math.max(0, (this.clientWidth || 360));
       if (part === "periods") sections.push(periodChips(s, keys, sel, shared.custom, view === "energy" ? "Energy period" : "Device energy period") + (p ? "" : `<p class="note">${sel === "custom" ? "Pick a start and an end date (at most one year, not in the future)." : "This period is not available."}</p>`));
-      else if (part === "energycost") sections.push(energyCostPart(s, sel));
+      else if (part === "energycost") sections.push(energyCostPart(s, sel, Boolean(this._hass?.user?.is_admin)));
       else if (!p) sections.push(`<p class="note">${sel === "custom" ? "Choose a valid custom range above." : "No data for this period."}</p>`);
       else if (part === "energybalance") sections.push(energyBalancePart(s, p, wide));
       else if (part === "energydaily") sections.push(energyDailyPart(s, wide));
