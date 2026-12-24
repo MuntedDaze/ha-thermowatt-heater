@@ -316,8 +316,10 @@ export function tariffRecord(raw) {
 
 async function storedTariffEntries(hass) {
   const reply = await hass.callWS({ type: "frontend/get_system_data", key: TARIFF_STORE_KEY });
-  const records = reply && reply.value && reply.value.records;
-  return Array.isArray(records) ? records : [];
+  const value = reply ? reply.value : undefined;
+  if (value === null || value === undefined) return [];
+  if (!Array.isArray(value.records)) throw new Error("the stored tariff records have an unexpected format");
+  return value.records;
 }
 
 /** The price configuration with the recorded changes added. */
@@ -343,12 +345,38 @@ export async function withRecordedTariff(hass, config) {
   }
 }
 
-/** Add, replace (same date) or remove one record. A failed read throws, so history is never overwritten. */
-export async function saveTariffRecord(hass, date, record) {
+let tariffWrites = Promise.resolve();
+
+/**
+ * Add, replace (same date) or remove one record. A failed or unrecognised read throws, so history is never
+ * overwritten; changes from this browser are written one after another.
+ */
+export function saveTariffRecord(hass, date, record) {
+  const write = tariffWrites.then(() => writeTariffRecord(hass, date, record));
+  tariffWrites = write.catch(() => {});
+  return write;
+}
+
+async function writeTariffRecord(hass, date, record) {
   const kept = (await storedTariffEntries(hass)).filter((entry) => entry && entry.effective_from !== date);
   const records = (record ? [...kept, record] : kept).sort((a, b) => String(a.effective_from).localeCompare(String(b.effective_from)));
   await hass.callWS({ type: "frontend/set_system_data", key: TARIFF_STORE_KEY, value: { version: 1, records } });
   tariffRevision += 1;
+}
+
+/** The controller's current tariff settings as one string: cards reload as soon as any of them changes. */
+export function liveSignature(hass, config) {
+  const live = config && config.live_rates;
+  if (!live) return "";
+  const states = (hass && hass.states) || {};
+  return [live.offpeak, live.peak, live.feed_in, ...Object.keys(live.requires || {})].map((id) => String(states[id]?.state ?? "")).join("|");
+}
+
+/** The controller's price now, or the fallback when it cannot be read. */
+export function livePrice(hass, id, fallback) {
+  const text = String((id && hass?.states?.[id]?.state) ?? "").trim();
+  const value = text === "" ? NaN : Number(text);
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
 /** Every dated price in force over time, oldest first: what the Energy page's tariff table shows. */
@@ -429,7 +457,7 @@ export function askTariff(initial) {
       const record = tariffRecord(Object.fromEntries([["effective_from"], ...TARIFF_FIELDS].map(([key]) => [key, form.elements[key].value])));
       if (record) return finish(record);
       const alert = root.querySelector("[role=alert]");
-      alert.textContent = "Fill in the date and all four amounts (zero or more).";
+      alert.textContent = `Fill in the date and all four amounts: zero or more, up to ${TARIFF_FIELDS.map(([, label, max]) => `$${max} (${label.split(",")[0].toLowerCase()})`).join(", ")}.`;
       alert.hidden = false;
     });
     document.addEventListener("keydown", onKey, true);
@@ -1680,9 +1708,11 @@ class ThermowattHomePage extends BaseUi {
     if (!cost || this._moneyLoading || typeof this._hass.callWS !== "function") return;
     const now = Date.now();
     const newDay = this._money && startOfLocalDay(now, this._config.timezone) !== this._money.dayStart;
-    const changed = this._moneyRevision !== tariffRevision;
+    const live = liveSignature(this._hass, cost);
+    const changed = this._moneyRevision !== tariffRevision || this._moneyLive !== live;
     if (!newDay && !changed && this._moneyAt && now - this._moneyAt < (this._moneyError ? 60e3 : MONEY_REFRESH_MS)) return;
     this._moneyRevision = tariffRevision;
+    this._moneyLive = live;
     if (newDay) this._money = null; // yesterday's figures are never shown as today's
     this._moneyLoading = true;
     loadHouseCost(this._hass, { timezone: this._config.timezone, ...cost }, now)
@@ -3152,13 +3182,15 @@ export function resolveRates(states, config, now = Date.now(), timeZone = DEFAUL
   const exportProblem = problem || (feedIn === null ? "the controller's feed-in price is unavailable" : null);
   const today = localDateKey(now, timeZone);
   const fromToday = (off, on) => [{ effective_from: today, offpeak: off, peak: on }];
-  // A price changed on the controller applies from today (marked ≈) until the change is recorded with its real
-  // start date; earlier days keep the recorded prices. A record dated today or later is respected.
+  // A new price on the controller applies from today (marked ≈) until the change is recorded with its real start
+  // date; earlier days keep the recorded prices. A controller that does not yet match the record never undoes it.
   const against = (list, off, on, unusable) => {
     if (!list || unusable) return { rates: list, change: null };
     const entry = ratesAt(now, list, timeZone);
-    if (Math.abs(entry.offpeak - off) <= 1e-9 && Math.abs(entry.peak - on) <= 1e-9) return { rates: list, change: null };
-    if (String(entry.effective_from || "") >= today) return { rates: list, change: "kept" };
+    const matches = (price) => Math.abs(price.offpeak - off) <= 1e-9 && Math.abs(price.peak - on) <= 1e-9;
+    if (matches(entry)) return { rates: list, change: null };
+    // recorded today or later, or the controller still holds another recorded price (not yet updated): keep it
+    if (String(entry.effective_from || "") >= today || list.some(matches)) return { rates: list, change: "kept" };
     return { rates: [...list, { effective_from: today, offpeak: off, peak: on, unconfirmed: true }], change: "applied" };
   };
   const imp = against(dated, offpeak, peak, importProblem);
@@ -3171,7 +3203,7 @@ export function resolveRates(states, config, now = Date.now(), timeZone = DEFAUL
     notes.push("The controller's price has changed. Today uses the controller's price (≈); earlier days keep the recorded tariff until you record the change with its start date.");
     shortNote = "Controller price changed: record it on the Energy page.";
   } else if (imp.change || exp.change) {
-    notes.push("The controller's price differs from the tariff recorded from today; the recorded tariff is used.");
+    notes.push("The controller's price differs from the recorded tariff; the recorded tariff is used. Check the controller's prices.");
     shortNote = "Controller price differs from the recorded tariff.";
   }
   if (problem && (dated || datedExport)) {
@@ -3415,7 +3447,7 @@ function tariffPart(s, admin) {
 }
 
 function energyCostPart(s, selected, admin = false) {
-  const head = `<div class="head">${iconHtml("mdi:cash-multiple")}<div class="title">Energy cost</div><span class="chip t-idle">Variable energy only</span></div>`;
+  const head = `<div class="head">${iconHtml("mdi:cash-multiple")}<div class="title">Energy cost</div><span class="chip t-idle">${s.prices.supplyConfigured ? "Energy and supply" : "Variable energy only"}</span></div>`;
   const periods = [...COST_PERIODS];
   if (selected === "last24") periods.push(["last24", "Last 24 h"]);
   if (selected === "week") periods.push(["week", "Last 7 days"]);
@@ -3897,9 +3929,11 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
       this._observeWidth();
     }
     const now = Date.now();
-    const stale = !shared.loadedAt || now - shared.loadedAt > this._config.refresh_minutes * 60e3 || shared.tariffRevision !== tariffRevision ||
+    const stale = !shared.loadedAt || now - shared.loadedAt > this._config.refresh_minutes * 60e3 ||
       startOfLocalDay(now, this._config.timezone) !== startOfLocalDay(shared.state?.generatedAt ?? now, this._config.timezone);
-    if (stale && !shared.loading && Date.now() >= (shared.retryAt || 0)) this._load(shared);
+    // a changed price or record reloads at once, even while a failed load is waiting to retry
+    const changed = shared.tariffRevision !== undefined && (shared.tariffRevision !== tariffRevision || shared.liveKey !== liveSignature(hass, this._config));
+    if ((changed || (stale && Date.now() >= (shared.retryAt || 0))) && !shared.loading) this._load(shared);
     this._render();
   }
 
@@ -3923,7 +3957,8 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
     try {
       if (action === "record") {
         const now = sharedFor(this._config).state?.prices?.tariff || {};
-        const record = await askTariff({ effective_from: localDateKey(Date.now(), this._config.timezone), peak: now.peak, offpeak: now.offpeak, feed_in: now.feedIn, supply: now.supply });
+        const edit = now.edit || {};
+        const record = await askTariff({ effective_from: localDateKey(Date.now(), this._config.timezone), peak: livePrice(this._hass, edit.peak, now.peak), offpeak: livePrice(this._hass, edit.offpeak, now.offpeak), feed_in: livePrice(this._hass, edit.feed_in, now.feedIn), supply: now.supply });
         if (!record) return;
         await saveTariffRecord(this._hass, record.effective_from, record);
       } else if (action === "remove") {
@@ -3952,6 +3987,7 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
   async _load(shared) {
     shared.loading = true;
     shared.tariffRevision = tariffRevision;
+    shared.liveKey = liveSignature(this._hass, this._config);
     try {
       shared.state = await computeState(this._hass, this._config);
       shared.loadedAt = Date.now();

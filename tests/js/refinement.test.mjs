@@ -828,3 +828,42 @@ test("the schedule is written in standard time with the daylight saving clock ti
   assert.match(text, /08:00–11:00 and 17:00–22:00 on the clock/);
   assert.match(text, /weekends are off-peak/);
 });
+
+test("a controller still holding an older recorded price never undoes a newer record", () => {
+  const live = { offpeak: "number.off", peak: "number.peak", feed_in: "sensor.feed", requires: {} };
+  const states = { "number.off": { state: "0.1702" }, "number.peak": { state: "0.361878" }, "sensor.feed": { state: "0.09276" } };
+  const rates = [{ effective_from: "2026-11-04", ...TARIFF_93 }, { effective_from: "2027-07-01", offpeak: 0.2, peak: 0.4 }];
+  const day = Date.UTC(2027, 6, 2, 3);
+  const out = mod.resolveRates(states, { rates, live_rates: live }, day, TZ);
+  assert.equal(mod.ratesAt(day, out.rates, TZ).peak, 0.4);
+  assert.match(out.shortNote, /differs/);
+  const fresh = mod.resolveRates({ ...states, "number.peak": { state: "0.45" } }, { rates, live_rates: live }, day, TZ);
+  assert.equal(mod.ratesAt(day, fresh.rates, TZ).peak, 0.45); // a genuinely new controller price
+});
+
+test("overlapping record changes are written one after another, and an unknown store is left alone", async () => {
+  let value = { version: 1, records: [{ ...record, effective_from: "2027-01-01" }, { ...record, effective_from: "2027-02-01" }] };
+  const hass = {
+    callWS: async (message) => {
+      await new Promise((r) => setTimeout(r, 5));
+      if (message.type === "frontend/set_system_data") value = message.value;
+      return { value };
+    },
+  };
+  await Promise.all([mod.saveTariffRecord(hass, "2027-01-01", null), mod.saveTariffRecord(hass, "2027-02-01", null)]);
+  assert.deepEqual(value.records, []);
+  const odd = store({ version: 2, entries: [] });
+  await assert.rejects(mod.saveTariffRecord(odd.hass, record.effective_from, record), /unexpected format/);
+  assert.deepEqual(odd.value, { version: 2, entries: [] });
+});
+
+test("the controller's settings are fingerprinted, and the form reads the price held now", () => {
+  const config = { live_rates: { offpeak: "number.off", peak: "number.peak", feed_in: "sensor.feed", requires: { "sensor.ok": "verified" } } };
+  const states = { "number.off": { state: "0.17" }, "number.peak": { state: "0.36" }, "sensor.feed": { state: "0.09" }, "sensor.ok": { state: "verified" } };
+  const before = mod.liveSignature({ states }, config);
+  assert.notEqual(mod.liveSignature({ states: { ...states, "number.peak": { state: "0.4" } } }, config), before);
+  assert.equal(mod.liveSignature({ states }, {}), "");
+  assert.equal(mod.livePrice({ states }, "number.peak", 1), 0.36);
+  assert.equal(mod.livePrice({ states: { "number.peak": { state: "unavailable" } } }, "number.peak", 1), 1);
+  assert.equal(mod.livePrice({ states }, undefined, 1), 1);
+});

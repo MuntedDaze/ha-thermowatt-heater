@@ -262,8 +262,9 @@ Peak is Monday to Friday 07:00–10:00 and 16:00–21:00 **standard time** (in d
 storage, are included in Home Assistant backups and apply to every device. Earlier periods keep their prices. A record
 with the same date replaces it; a mistaken record can be removed under *Tariff history*.
 
-If the controller's price differs from the recorded one and you have not recorded the change, today uses the
-controller's price marked `≈`, earlier days keep the recorded price, and the card says so. A change of **peak
+If you put a **new** price on the controller and have not recorded it, today uses the controller's price marked `≈`,
+earlier days keep the recorded price, and the card says so. If the controller still holds an older recorded price
+(you recorded a change but have not updated it), the recorded price is used and the card asks you to check. A change of **peak
 times** also needs the dashboard regenerated (`energy_monitoring/entity_map.yaml`); until then the card warns that
 they differ.
 
