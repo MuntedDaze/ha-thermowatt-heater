@@ -596,7 +596,6 @@ views:
       icon: mdi:home-switch
     - type: tile
       entity: light.dining_room_light
-      name: Dining room
       icon: mdi:lightbulb
       color: blue
       tap_action:
@@ -619,7 +618,6 @@ views:
         columns: 6
     - type: tile
       entity: light.living_room_light
-      name: Living room
       icon: mdi:lightbulb
       color: blue
       tap_action:
@@ -642,7 +640,6 @@ views:
         columns: 6
     - type: tile
       entity: light.bubble_lamp
-      name: Bubble lamp
       icon: mdi:lightbulb
       color: blue
       tap_action:
@@ -2252,7 +2249,6 @@ views:
       icon: mdi:lightbulb-group
     - type: tile
       entity: light.dining_room_light
-      name: Dining room
       icon: mdi:lightbulb
       color: blue
       tap_action:
@@ -2275,7 +2271,6 @@ views:
         columns: 6
     - type: tile
       entity: light.living_room_light
-      name: Living room
       icon: mdi:lightbulb
       color: blue
       tap_action:
@@ -2298,7 +2293,6 @@ views:
         columns: 6
     - type: tile
       entity: light.bubble_lamp
-      name: Bubble lamp
       icon: mdi:lightbulb
       color: blue
       tap_action:

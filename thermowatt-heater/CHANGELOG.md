@@ -12,6 +12,8 @@
   kept in Home Assistant's shared storage). A price changed on the controller applies from today until recorded.
 - Lights come from an explicit household list, plus relay switches labelled `show_as_light`; camera infrared and
   illuminator lights, fan, towel-rail and garage relays never appear.
+- The power-flow diagram on Home grows to fill its card instead of staying one fixed height.
+- Light names follow Home Assistant (and so the Tapo app); the three fixed bulb names are gone.
 - The controller's settings and EMHASS are not changed.
 - No controller, automation, integration, camera or heater-cloud change. Cost figures read recorder statistics only.
 

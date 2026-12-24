@@ -33,11 +33,12 @@ weather:
 # A Tapo relay that switches a light is a `switch`: list it here, or give it that label. Do not also make a
 # "light" helper from it (the same lamp would exist twice). `never` = relays that are not lights and can never
 # be shown or switched by "all off", even if labelled (the bathroom fan and towel relays are added to it).
+# An entry without `name` shows the name Home Assistant has for it (from Tapo, unless renamed in Home Assistant).
 lights:
   household:
-    - {entity: light.dining_room_light, name: Dining room}
-    - {entity: light.living_room_light, name: Living room}
-    - {entity: light.bubble_lamp, name: Bubble lamp}
+    - {entity: light.dining_room_light}
+    - {entity: light.living_room_light}
+    - {entity: light.bubble_lamp}
   never: [switch.garage]            # the garage door pulse relay
   exclude: []
   exclude_label: hide_from_dashboard

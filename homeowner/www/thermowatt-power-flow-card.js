@@ -559,8 +559,8 @@ class ThermowattPowerFlowCard extends Base {
       ? `ha-card{padding:calc(var(--u,11px)*1.15) calc(var(--u,11px)*1.3);gap:calc(var(--u,11px)*.6)}
         .head{min-height:0;gap:calc(var(--u,11px)*.65)}.head ha-icon{--mdc-icon-size:calc(var(--u,11px)*1.9)}
         .title{font-size:max(13.5px,calc(var(--u,11px)*1.12))}.chip{font-size:max(13.5px,calc(var(--u,11px)*1.14));padding:calc(var(--u,11px)*.2) calc(var(--u,11px)*.75)}
-        .flow{flex:1 0 auto;min-height:0;max-width:none;margin:0;display:flex;align-items:center;justify-content:center}
-        .flow svg{width:auto;max-width:100%;height:calc(var(--u,11px)*17.5)}
+        .flow{flex:1 1 0;min-height:calc(var(--u,11px)*17.5);max-width:none;margin:0;position:relative}
+        .flow svg{position:absolute;inset:0;width:100%;height:100%}
         .flow svg text{font-size:17px}.flow svg text:nth-of-type(n+1):not([font-weight]){font-size:16px}
         .kpis{margin-top:0;gap:calc(var(--u,11px)*.45)}
         .kpi{padding:calc(var(--u,11px)*.52) calc(var(--u,11px)*.5);gap:calc(var(--u,11px)*.28);border-radius:calc(var(--u,11px)*1.05)}
@@ -568,7 +568,7 @@ class ThermowattPowerFlowCard extends Base {
         .kpi .val{font-size:clamp(14px,4.1cqw,20px);margin-top:auto;line-height:1.15;white-space:nowrap}
         .kpi .unit{font-size:max(10.5px,.58em);margin-left:.14em}
         @container (max-width:360px){.kpis.k4 .kpi .val{font-size:clamp(18px,6cqw,24px)}}
-        @media (max-width:759px){.flow svg{width:100%;height:auto;max-height:calc(var(--u,11px)*24)}}`
+        @media (max-width:759px){.flow{flex:1 0 auto;min-height:0}.flow svg{position:static;width:100%;height:auto;max-height:calc(var(--u,11px)*24)}}`
       : "";
     this._root.innerHTML =
       `<ha-card><style>${UI_CSS}

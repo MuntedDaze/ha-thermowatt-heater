@@ -27,11 +27,8 @@ views:
         exclude_label: hide_from_dashboard
         lights:
         - entity: light.dining_room_light
-          name: Dining room
         - entity: light.living_room_light
-          name: Living room
         - entity: light.bubble_lamp
-          name: Bubble lamp
         never:
         - switch.garage
         - switch.main_fan
@@ -1771,11 +1768,8 @@ views:
         exclude_label: hide_from_dashboard
         lights:
         - entity: light.dining_room_light
-          name: Dining room
         - entity: light.living_room_light
-          name: Living room
         - entity: light.bubble_lamp
-          name: Bubble lamp
         never:
         - switch.garage
         - switch.main_fan

@@ -747,11 +747,8 @@ def test_homeowner_profile_is_fully_mapped_and_verified(home):
     mapping = ent.mapping
     assert mapping["profile"] == "homeowner" and mapping["energy"]["battery_present"] is False
     assert mapping["weather"] == {"entity": "weather.home", "status": "verified"}
-    assert [light["name"] for light in mapping["lights"]["household"]] == [
-        "Dining room",
-        "Living room",
-        "Bubble lamp",
-    ]
+    # no pinned names: every tile follows the name Home Assistant has, so a rename in Tapo carries through
+    assert not [light for light in mapping["lights"]["household"] if "name" in light]
     assert ent.unresolved == []
     assert "mapping needed" not in json.dumps(data)
     weather = view(data, "home")["cards"][0]["weather"]
@@ -765,6 +762,7 @@ def test_homeowner_profile_is_fully_mapped_and_verified(home):
         "light.bubble_lamp",
     ]
     assert "exclude" not in lights and "names" not in lights
+    assert not [light for light in lights["lights"] if "name" in light]
 
 
 def test_lights_exclusions_come_from_the_mapping():

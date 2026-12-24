@@ -163,7 +163,10 @@ To hide a light you do not want:
 2. Or list its entity ID under `lights.exclude` in `homeowner/home_mapping.yaml`, regenerate, and paste the
    dashboard again.
 
-`lights.names` only renames (for example `light.dining_room_light: Dining room`). The card never changes a light
+**Light names** follow Home Assistant, which takes them from the Tapo app: rename a light in Tapo, then reload the
+TP-Link entry for it or restart Home Assistant. A name set in Home Assistant wins over the Tapo one. To pin a
+different name on the dashboard only, use `lights.names` (for example `light.dining_room_light: Dining room`) or a
+`name:` on its `lights.household` entry, then regenerate. The card never changes a light
 automation or device configuration: it only calls `light.toggle` when you tap and `light.turn_on` with a
 brightness when you move a slider.
 
