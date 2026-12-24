@@ -1499,6 +1499,9 @@ def household_lights(mapping):
         if not entity.startswith(("light.", "switch.", "input_boolean.")):
             raise ValueError(f"lights.household needs light or switch entities, got {entry!r}")
         out.append((entity, str(entry.get("name") or "")))
+    wrong = [entity for entity, _ in out if entity in never_lights(mapping)]
+    if wrong:
+        raise ValueError(f"lights.household lists relays that are not lights: {wrong}")
     return out
 
 
@@ -1522,9 +1525,6 @@ def lights_card(ent, columns=12):
     cfg = ent.mapping.get("lights") or {}
     listed = household_lights(ent.mapping)
     never = never_lights(ent.mapping)
-    wrong = [entity for entity, _ in listed if entity in never]
-    if wrong:
-        raise ValueError(f"lights.household lists relays that are not lights: {wrong}")
     card = {
         "type": LIGHTS_CARD,
         "discover": not listed and cfg.get("discover", True) is not False,

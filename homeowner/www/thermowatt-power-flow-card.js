@@ -1303,7 +1303,7 @@ const HOME_CSS = `
     min-height:max(64px,calc(var(--u)*5));max-height:calc(var(--u)*10);padding:calc(var(--u)*.55) calc(var(--u)*.65);border-radius:calc(var(--u)*.95);border:2px solid #2c2f33;background:#0e0f11;color:#ececec;min-width:0;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
   .tile ha-icon{--mdc-icon-size:max(20px,calc(var(--u)*1.85));color:#8b9096}
   .tile .n{font-size:max(13px,calc(var(--u)*1.08));font-weight:600;line-height:1.15;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-  .tile .s{grid-column:1/-1;font-size:max(12px,calc(var(--u)*1.02));font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#b4b8be}
+  .tile .s{grid-column:1/-1;font-size:max(12px,calc(var(--u)*1.02));font-variant-numeric:tabular-nums;line-height:1.2;overflow:hidden;color:#b4b8be}.tile .s span{white-space:nowrap}
   .tile.on{background:#ffc107;border-color:#ffc107;color:#1d1500}.tile.on ha-icon,.tile.on .s{color:#1d1500}
   .tile.ok{border-color:#2e7d32}.tile.ok ha-icon,.tile.ok .s{color:#6fcf73}
   .tile.wait{border-color:#f2c024}.tile.wait ha-icon,.tile.wait .s{color:#f2c024}
@@ -1338,6 +1338,8 @@ class ThermowattHomePage extends BaseUi {
     this._keys = {};
     this._money = null;
     this._moneyAt = 0;
+    this._moneyLoadedAt = 0;
+    this._moneyError = false;
     this._moneyLoading = false;
   }
 
@@ -1494,7 +1496,7 @@ class ThermowattHomePage extends BaseUi {
       button.className = `tile ${t.look}${inert ? " static" : ""}`;
       button.setAttribute("aria-disabled", inert ? "true" : "false");
       button.setAttribute("aria-label", `${t.name}: ${t.sub}${t.hint ? `. ${t.hint}` : ""}`);
-      button.innerHTML = `${iconHtml(t.icon)}<span class="n">${escapeHtml(t.name)}</span><span class="s">${escapeHtml(t.sub)}</span>`;
+      button.innerHTML = `${iconHtml(t.icon)}<span class="n">${escapeHtml(t.name)}</span><span class="s">${t.sub.split(" · ").map((part) => `<span>${escapeHtml(part)}</span>`).join(" · ")}</span>`;
     }
   }
 
