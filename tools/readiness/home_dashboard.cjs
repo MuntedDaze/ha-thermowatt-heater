@@ -123,6 +123,30 @@ async function main() {
         await page.screenshot({ path: `${output}/${route}-${name}.png`, fullPage: true });
         reports.push({ name, route, ...facts });
       }
+      // the tile and its settings button are separate 48 px targets that never overlap, at every size
+      await go("home");
+      const split = await page.locator("thermowatt-home-page").evaluate((card) => {
+        const pairs = [...card.shadowRoot.querySelectorAll(".tg .tw")].filter((w) => w.querySelector("[data-cog]"));
+        const bad = [];
+        for (const pair of pairs) {
+          const tile = pair.querySelector("button[data-tile]").getBoundingClientRect();
+          const cog = pair.querySelector("[data-cog]").getBoundingClientRect();
+          const overlap = Math.min(tile.right, cog.right) - Math.max(tile.left, cog.left) > 0.5;
+          if (overlap || Math.min(tile.width, tile.height, cog.width, cog.height) < 47.5) {
+            bad.push([pair.textContent.trim(), Math.round(tile.width), Math.round(tile.height), Math.round(cog.width), Math.round(cog.height), overlap]);
+          }
+        }
+        return { count: pairs.length, bad };
+      });
+      expect(split.count).toBeGreaterThan(0);
+      expect(split.bad, `tile and settings targets at ${name}`).toEqual([]);
+      await clear();
+      await page.locator('thermowatt-home-page [data-cog="light.living_room_light"]').click();
+      await expect(page.locator("[data-tw-sheet] [role=dialog]")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.locator("[data-tw-sheet]")).toHaveCount(0);
+      expect(await calls(), `opening settings commands nothing at ${name}`).toEqual([]);
+
       await clear();
       await go("lights", "lights-doors");
       await go("doors", "lights-doors");

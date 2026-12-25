@@ -2120,14 +2120,21 @@ const HOME_CSS = `
   *{box-sizing:border-box}
   .grid{display:grid;gap:calc(var(--u)*.7);padding:calc(var(--u)*.55) calc(var(--u)*.7);max-width:1480px;margin:0 auto;
     grid-template-columns:minmax(0,1.04fr) minmax(0,1fr);grid-template-rows:1fr auto;grid-template-areas:"left right" "strip right"}
+  .grid[data-narrow]{grid-template-columns:minmax(0,.9fr) minmax(0,1fr)}
   .col{display:flex;flex-direction:column;gap:calc(var(--u)*.7);min-width:0;min-height:0}
   #left{grid-area:left}#right{grid-area:right}#c-strip{grid-area:strip}
   .cell{min-width:0;min-height:0;display:flex;flex-direction:column}
   #c-energy,#c-tiles{flex:1 1 auto}
   .cell>thermowatt-power-flow-card{flex:1;min-height:0}
-  .grid[data-tight]{gap:calc(var(--u)*.5);padding-block:calc(var(--u)*.3);--tw-flow-min:14;--tw-wx-pad:8px 14px;--tw-wx-gap:6px;--tw-wx-now:34px;--tw-wx-day:22px;--tw-wx-day-pad:3px 2px}
+  .grid[data-tight]{gap:calc(var(--u)*.5);padding-block:calc(var(--u)*.3);--tw-flow-min:14;--tw-wx-pad:5px 14px;--tw-wx-gap:3px;--tw-wx-now:32px;--tw-wx-day:20px;--tw-wx-day-pad:2px 2px}
   .grid[data-tight] .col{gap:calc(var(--u)*.5)}
-  .grid[data-tight] ha-card.pg{padding-block:calc(var(--u)*.5);gap:calc(var(--u)*.35)}
+  .grid[data-tight] .tg{gap:2px}
+  .grid[data-narrow]{--tw-wx-pad:3px 12px;--tw-wx-gap:2px;--tw-wx-now:28px;--tw-wx-day:18px;--tw-wx-day-pad:1px 2px}
+  .grid[data-narrow] .tr{gap:5px}
+  .grid[data-narrow] ha-card.pg{gap:2px}
+  .grid[data-narrow] .th{min-height:18px}
+  .grid[data-tight] ha-card.pg{padding-block:calc(var(--u)*.3);gap:calc(var(--u)*.25)}
+  .grid[data-tight] .tg button.tile{min-height:48px;padding-block:3px;row-gap:0}
   .grid:not([data-mode=fit]){grid-template-columns:minmax(0,1fr);grid-template-rows:none;grid-template-areas:none;padding-bottom:max(24px,env(safe-area-inset-bottom))}
   .grid:not([data-mode=fit]) .col{display:contents}
   .grid:not([data-mode=fit]) #c-strip{grid-area:auto;order:0}.grid:not([data-mode=fit]) #c-energy{order:1}.grid:not([data-mode=fit]) #c-cost{order:2}.grid:not([data-mode=fit]) #c-tiles{order:3}.grid:not([data-mode=fit]) #c-wx{order:4}
@@ -2152,9 +2159,9 @@ const HOME_CSS = `
   .th{all:unset;cursor:pointer;display:flex;align-items:center;gap:calc(var(--u)*.6);min-height:max(22px,calc(var(--u)*1.7))}
   .th:focus-visible{outline:2px solid var(--primary-color);border-radius:6px}
   button.tile{all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-columns:auto minmax(0,1fr);align-content:space-between;align-items:center;column-gap:calc(var(--u)*.45);row-gap:calc(var(--u)*.25);
-    min-height:max(64px,calc(var(--u)*5));max-height:calc(var(--u)*10);padding:calc(var(--u)*.55) calc(var(--u)*.65);border-radius:calc(var(--u)*.95);border:2px solid #2c2f33;background:#0e0f11;color:#ececec;min-width:0;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+    min-height:max(64px,calc(var(--u)*5));max-height:calc(var(--u)*10);padding:calc(var(--u)*.55) calc(var(--u)*.65);border-radius:calc(var(--u)*.95);border:2px solid #666b72;background:#0e0f11;color:#ececec;min-width:0;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
   .tile ha-icon{--mdc-icon-size:max(20px,calc(var(--u)*1.85));color:#8b9096}
-  .tile .n{font-size:max(13px,calc(var(--u)*1.08));font-weight:600;line-height:1.15;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+  .tile .n{font-size:max(13px,calc(var(--u)*1.08));font-weight:600;line-height:1.25;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
   .tile .s{grid-column:1/-1;font-size:max(12px,calc(var(--u)*1.02));font-variant-numeric:tabular-nums;line-height:1.2;overflow:hidden;color:#b4b8be}.tile .s span{white-space:nowrap}
   .tile.on{background:#ffc107;border-color:#ffc107;color:#1d1500}.tile.on ha-icon,.tile.on .s{color:#1d1500}
   .tile.ok{border-color:#2e7d32}.tile.ok ha-icon,.tile.ok .s{color:#6fcf73}
@@ -2163,15 +2170,17 @@ const HOME_CSS = `
   .tile.na ha-icon,.tile.na .s{color:var(--secondary-text-color)}
   .tile.bad{background:#b3261e;border-color:#ff8a80;color:#fff}.tile.bad ha-icon,.tile.bad .s{color:#fff}
   .tile.static{cursor:default}
-  .tw{position:relative;display:flex;min-width:0;min-height:0}
-  .tw>button.tile{flex:1;user-select:none;-webkit-user-select:none}
-  .cog{all:unset;box-sizing:border-box;position:absolute;right:0;bottom:0;width:48px;height:min(48px,100%);display:flex;align-items:flex-end;justify-content:flex-end;padding:0 7px 7px 0;cursor:pointer;border-radius:calc(var(--u)*.95);color:#b4b8be;-webkit-tap-highlight-color:transparent}
-  .cog ha-icon{--mdc-icon-size:max(18px,calc(var(--u)*1.5));pointer-events:none}
-  .cog:focus-visible{outline:3px solid var(--primary-color)}
-  .tile.on+.cog{color:#1d1500}.tile.bad+.cog{color:#fff}.tile.na+.cog{color:var(--secondary-text-color)}
-  .tile .s{padding-right:26px}
-  .tg[data-group=doors] .tile{padding-right:48px}.tg[data-group=doors] .tile .s{padding-right:0}
-  .tg[data-group=doors] .cog{top:0;height:100%;align-items:center;justify-content:center;padding:0}
+  /* a split button: the device on the left, its settings in their own 48 px segment; they never overlap */
+  .tw{display:flex;min-width:0;min-height:0;container-type:inline-size}
+  .tw>button.tile{flex:1;border-radius:calc(var(--u)*.95) 0 0 calc(var(--u)*.95);border-right-width:0;user-select:none;-webkit-user-select:none}
+  .cog{all:unset;box-sizing:border-box;flex:none;width:48px;min-height:48px;display:flex;align-items:center;justify-content:center;cursor:pointer;border:2px solid #666b72;border-radius:0 calc(var(--u)*.95) calc(var(--u)*.95) 0;background:#1b1d21;color:#c9cdd3;-webkit-tap-highlight-color:transparent}
+  .cog ha-icon{--mdc-icon-size:max(20px,calc(var(--u)*1.6));pointer-events:none}
+  .cog:focus-visible{outline:3px solid var(--primary-color);outline-offset:-4px}
+  .cog:active{filter:brightness(1.25)}
+  .tile.on+.cog{background:#e0a800;border-color:#ffc107;border-left:2px solid #1d1500;color:#1d1500}
+  .tile.ok+.cog{border-color:#2e7d32}.tile.wait+.cog{border-color:#f2c024}
+  .tile.na+.cog{background:color-mix(in srgb,var(--primary-text-color) 12%,transparent);border:2px dashed var(--secondary-text-color,#9e9e9e);color:var(--secondary-text-color)}
+  .tile.bad+.cog{background:#8f1e18;border-color:#ff8a80;color:#fff}
   .tile.manual .s{font-weight:700}
   .tile.manual .s::before{content:"✋";font-size:.9em;display:inline-block;margin-right:.3em}
   .tile.on.manual .s::before{filter:brightness(0);opacity:.8}
@@ -2182,11 +2191,16 @@ const HOME_CSS = `
   button.tile:not(.static):active{filter:brightness(1.18)}
   .empty{font-size:max(12.5px,calc(var(--u)*1.05));color:var(--secondary-text-color)}
   .grid[data-mode=one] .tr{grid-template-columns:repeat(2,minmax(0,1fr))}
+  /* a narrow tile gives its width to the words: the state is already in the colour and the text */
+  @container (max-width:225px){.tile ha-icon{display:none}.tile .n{grid-column:1/-1}.tg button.tile{padding-inline:6px}.tg[data-group=doors] .tile .s{grid-column:1/-1}}
   .grid:not([data-mode=fit]) ha-card.pg{flex:none}
-  @container (max-width:400px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @container (max-width:370px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
   @container (max-width:460px){.h,.th{flex-wrap:wrap;row-gap:2px}.h .t,.th .t{flex:1 0 auto}.hint{white-space:normal}}
-  @container (max-width:470px){.tg[data-group=doors] .tile{grid-template-columns:auto minmax(0,1fr)}.tg[data-group=doors] .tile .s{grid-column:2}
-    .grid:not([data-mode=one]) .tr.four .tile ha-icon{display:none}.grid:not([data-mode=one]) .tr.four .tile .n{grid-column:1/-1}}
+  @container (max-width:230px){.tg[data-group=doors] .tile{grid-template-columns:auto minmax(0,1fr)}.tg[data-group=doors] .tile .s{grid-column:2}}
+  /* four split buttons need about 140 px each for their names; below that the bathrooms sit two by two */
+  @container (max-width:560px){.tr.four{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  /* long light names need the width of half the card */
+  @container (max-width:490px){.tg[data-group=lights] .tr{grid-template-columns:repeat(2,minmax(0,1fr))}}
 `;
 
 export function homeMode(width) {
@@ -2264,6 +2278,7 @@ class ThermowattHomePage extends BaseUi {
     if (grid.dataset.mode !== mode) grid.dataset.mode = mode;
     grid.style.minHeight = grid.style.width = grid.style.zoom = "";
     delete grid.dataset.tight;
+    delete grid.dataset.narrow;
     this._zoom = 1;
     this.style.height = "auto";
     if (mode !== "fit") {
@@ -2290,6 +2305,11 @@ class ThermowattHomePage extends BaseUi {
       // a short screen: give up spacing around the weather and the diagram before anything has to scroll
       grid.dataset.tight = "";
       needed = fitType(rect.width, room);
+      if (needed > room + 1) {
+        // still too tall (a tablet with the sidebar open): the tiles take some width from the diagram
+        grid.dataset.narrow = "";
+        needed = fitType(rect.width, room);
+      }
     } else if (rect.width > ZOOM_DESIGN_WIDTH) {
       // a large screen: lay out as on a laptop, then enlarge the whole page (diagram, type and tiles together)
       grid.style.width = `${ZOOM_DESIGN_WIDTH}px`;

@@ -11,6 +11,11 @@ authority (`tests/js/device_settings.test.mjs`).
 | Home door tiles | Opens Lights & Doors, as before | Popup |
 | Lights & Doors, Bathrooms | Existing controls | Popup from the settings button |
 
+On Home each tile is a split button: the device on the left and its settings in a separate segment on the right,
+both at least 48 px, never overlapping (`tools/readiness/home_dashboard.cjs` checks this at four sizes). Where space is
+short the tile drops its small icon so the name fits, lights and bathrooms sit two to a row, and only if the page would
+still scroll (a tablet with the sidebar open) does the right column take some width from the power diagram.
+
 Moving more than 10 px cancels a hold. A hold never also taps. Escape, Back, the close button and a tap outside close
 the popup without leaving the page. One popup is open at a time, and a confirmation sits above it.
 
