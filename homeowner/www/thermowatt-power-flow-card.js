@@ -1531,9 +1531,10 @@ function helperRows(hass) {
     time: (id, label) => row(id, (s) => ({ type: "time", label, value: unusable(s) ? "" : String(s.state).slice(0, 5), set: (v) => call("input_datetime", "set_datetime", { entity_id: id, time: `${v}:00` }) })),
     select: (id, label, options) => row(id, (s) => {
       const text = id.startsWith("input_text.");
-      // an empty text helper is a setting nobody has chosen yet, not a missing one
-      const bad = unusable(s) && !(text && s.state === "");
-      return { type: "select", label, disabled: bad, value: bad ? "" : s.state, options: bad ? [["", "Unavailable"]] : options || (s.attributes?.options || []).map((o) => [o, o]), set: (v) => call(id.split(".")[0], text ? "set_value" : "select_option", text ? { entity_id: id, value: v } : { entity_id: id, option: v }) };
+      // a text helper nobody has filled in reads "unknown" (or empty): a setting to choose, not a missing one
+      const unset = text && (s.state === "" || s.state === "unknown");
+      const bad = unusable(s) && !unset;
+      return { type: "select", label, disabled: bad, value: bad || unset ? "" : s.state, options: bad ? [["", "Unavailable"]] : options || (s.attributes?.options || []).map((o) => [o, o]), set: (v) => call(id.split(".")[0], text ? "set_value" : "select_option", text ? { entity_id: id, value: v } : { entity_id: id, option: v }) };
     }),
   };
 }

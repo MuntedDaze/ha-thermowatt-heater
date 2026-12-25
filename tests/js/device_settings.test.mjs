@@ -141,6 +141,10 @@ test("the door popup offers alert settings only: nothing can open, close or lock
   const unset = mod.sheetModel(home({ "input_text.household_door_alert_phone": st("") }), { kind: "door", door: "front", doors, household }, { now: NOW });
   const empty = rowById(unset, "input_text.household_door_alert_phone");
   assert.deepEqual([empty.options[0], empty.disabled], [["", "Not set"], false]); // and it can still be chosen
+  // what a real Home Assistant text helper reads before anything is saved in it
+  const never = mod.sheetModel(home({ "input_text.household_door_alert_phone": st("unknown") }), { kind: "door", door: "front", doors, household }, { now: NOW });
+  const fresh = rowById(never, "input_text.household_door_alert_phone");
+  assert.deepEqual([fresh.options[0], fresh.disabled, fresh.value], [["", "Not set"], false, ""]);
   const gone = mod.sheetModel(home({ "input_text.household_door_alert_phone": st("unavailable") }), { kind: "door", door: "front", doors, household }, { now: NOW });
   const off = rowById(gone, "input_text.household_door_alert_phone");
   assert.deepEqual([off.options, off.disabled], [[["", "Unavailable"]], true]);
