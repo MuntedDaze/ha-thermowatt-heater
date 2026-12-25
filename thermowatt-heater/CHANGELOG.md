@@ -14,6 +14,10 @@
   illuminator lights, fan, towel-rail and garage relays never appear.
 - The power-flow diagram on Home grows to fill its card instead of staying one fixed height.
 - Light names follow Home Assistant (and so the Tapo app); the three fixed bulb names are gone.
+- Device settings popups (lamps, outside lights, toilet, fans, towel rails, door-left-open alert) from a settings
+  button or a long press; a tap still does the quick action. They write to the existing helpers and controller
+  entities and store nothing themselves. Doors stay monitoring only.
+- Large screens scale the whole Home page; short tablet screens compact it so it does not scroll.
 - The controller's settings and EMHASS are not changed.
 - No controller, automation, integration, camera or heater-cloud change. Cost figures read recorder statistics only.
 
