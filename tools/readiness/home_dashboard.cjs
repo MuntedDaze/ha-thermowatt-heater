@@ -27,7 +27,7 @@ const mode = `sensor.${HW}_hot_water_operating_mode`;
 const supervision = `sensor.${HW}_automatic_control_state`;
 const automatic = `switch.${HW}_automatic_heater_control`;
 const boost = `switch.${HW}_enable_optional_solar_boost`;
-const cancel = `button.${HW}_cancel_guest_mode`;
+const override = `sensor.${HW}_hot_water_override`;
 const hold = `button.${HW}_hold_heater_owner_override`;
 const resume = `button.${HW}_resume_automatic_control`;
 const fault = `sensor.${HW}_controller_fault`;
@@ -222,8 +222,23 @@ async function main() {
         await setState(automatic, "unavailable");
         await expect(action("Automatic heater control: status unknown")).toBeDisabled();
         await setState(automatic, "on");
+        // an override is cancelled from its own card, and only after asking
+        const ends = new Date(Date.now() + 3600e3).toISOString();
         await setState(mode, "guest");
-        await accept(action("12-hour 62 °C override: ON"), "button.press", cancel);
+        await setState(override, "active", {
+          time_zone: "Australia/Hobart",
+          active: { id: null, start: new Date().toISOString(), end: ends, returns_to_normal_at: ends, target_c: 62, permission: "paid_grid", applied: true },
+          scheduled: [],
+          recent: [],
+        });
+        await clear();
+        await page.locator('thermowatt-override-card [data-do="cancel"]').click();
+        await expect(confirm()).toBeVisible();
+        expect(await calls()).toEqual([]);
+        await confirm().getByRole("button", { name: "Cancel override", exact: true }).click();
+        await expect(confirm()).toHaveCount(0);
+        await assertCall("thermann_shadow.cancel_override");
+        await setState(override, "none");
         await setState(mode, "automatic");
         await setState(supervision, "observing");
         await accept(action("Automatic heating: active"), "button.press", hold);

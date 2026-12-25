@@ -911,6 +911,14 @@ def test_the_removed_solar_only_permission_cannot_be_used():
     assert c.refusal == "override_permission_invalid"
     assert not schedule(c, now, at(MON, 11), at(MON, 14), permission="solar_only")
     assert c.refusal == "override_permission_invalid" and not c.override_records
+    stored = ready(now).to_dict()
+    good = ov.new_record(now, now, now + HOUR, 70, ov.PAID_GRID, scheduled=False)
+    stored["override_records"] = [{**good, "permission": "solar_only", "status": ov.ACTIVE}]
+    assert ctl.Controller.from_dict(stored).override_records == []
+
+
+def test_the_actions_refuse_the_removed_permission():
+    pytest.importorskip("homeassistant")  # the real Home Assistant smoke test covers this too
     services = importlib.import_module(f"{m.__package__}.services")
     for name in ("start_override", "schedule_override"):
         with pytest.raises(Exception, match="permission"):
@@ -922,10 +930,6 @@ def test_the_removed_solar_only_permission_cannot_be_used():
                     "start": "2027-01-15 11:00",
                 }
             )
-    stored = ready(now).to_dict()
-    good = ov.new_record(now, now, now + HOUR, 70, ov.PAID_GRID, scheduled=False)
-    stored["override_records"] = [{**good, "permission": "solar_only", "status": ov.ACTIVE}]
-    assert ctl.Controller.from_dict(stored).override_records == []
 
 
 def test_a_switched_off_controller_still_reports_an_owed_restore():
