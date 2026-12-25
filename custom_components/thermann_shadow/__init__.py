@@ -111,6 +111,9 @@ async def async_setup_entry(hass, entry):
         logging.getLogger(__name__).warning("Owner diagnostic history unavailable; starting empty.")
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = runtime
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    from .services import async_setup_services
+
+    async_setup_services(hass)
 
     @callback
     def update(now):
@@ -243,5 +246,9 @@ async def async_unload_entry(hass, entry):
         runtime = hass.data[DOMAIN][entry.entry_id]
         await runtime._save_history()
         hass.data[DOMAIN].pop(entry.entry_id)
+        if not hass.data[DOMAIN]:
+            from .services import async_remove_services
+
+            async_remove_services(hass)
         return True
     return False

@@ -423,7 +423,7 @@ HOT_WATER_TEMPLATE = """\
 {% set poll = states('@@POLL@@') %}
 {% set last = states('@@LAST@@') %}
 {% set ends = states('@@ENDS@@') %}
-{% set ctrl_names = {'automatic': 'Automatic', 'guest': '12 h override', 'holiday': 'Holiday', 'disabled': 'Off'} %}
+{% set ctrl_names = {'automatic': 'Automatic', 'guest': 'Override', 'holiday': 'Holiday', 'disabled': 'Off'} %}
 {% set tariff_names = {'off_peak': 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder'} %}
 # {{ (t | float(0) | round(1) ~ ' °C') if t not in bad else '—' }}
 Water temperature · {{ ('updated ' ~ (age | int(0)) ~ ' min ago') if age not in bad else 'age unknown' }} · last poll {{ hhmm(last) if last not in bad else '—' }}
@@ -462,10 +462,10 @@ def override_toggle(ent, columns=12):
     cancel = ent.thermowatt("button", "Cancel 12hr Override")
     on_card = tile(
         mode,
-        "12-hour 62 °C override: ON",
+        "Hot water override: ON",
         "mdi:water-boiler",
         "blue",
-        tap=press(cancel, "Cancel the 12-hour 62 °C override? Normal automatic control resumes."),
+        tap=press(cancel, "Cancel the active override? Normal automatic control resumes."),
         hide_state=True,
     )
     off_card = tile(
@@ -1035,7 +1035,7 @@ HOT_WATER_PANEL_TEMPLATE = (
 {% set fault = states('@@FAULT@@') %}
 {% set has_fault = fault not in ['none', 'None', '', 'unknown', 'unavailable'] %}
 @@METER_SETS@@
-{% set ctrl_names = {'automatic': 'Automatic', 'guest': '12 h override', 'holiday': 'Holiday', 'disabled': 'Off'} %}
+{% set ctrl_names = {'automatic': 'Automatic', 'guest': 'Override', 'holiday': 'Holiday', 'disabled': 'Off'} %}
 {% set tariff_names = {'off_peak': 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder'} %}
 {% set qual_names = {'verified': 'Commissioned', 'unverified': 'Not yet commissioned', 'missing': 'No circuit meter qualified'} %}
 {% set groups = [
@@ -1057,10 +1057,10 @@ HOT_WATER_PANEL_TEMPLATE = (
 {% set stats = [
   {'label': 'Heater', 'value': nice(mode_r) if mode_r not in bad else none, 'detail': (target ~ desired) if target else none},
   {'label': 'Tariff', 'value': tariff_names.get(tariff, nice(tariff)) if tariff not in bad else none, 'tone': 'warn' if tariff == 'peak' else ('ok' if tariff == 'off_peak' else 'idle')},
-  {'label': 'Solar boost', 'value': nice(boost) if boost not in bad else none},
+  {'label': 'Solar boost', 'value': ('Selected, element off' if boost == 'ACTIVE' and el_state == 'off' else nice(boost)) if boost not in bad else none},
   {'label': 'Next', 'value': nice(nxt) if nxt not in bad else none, 'detail': ('Next poll ' ~ hhmm(poll)) if poll not in bad else none}
 ] %}
-{% if ctrl == 'guest' and ends not in bad %}{% set left = ((as_datetime(ends, none) - now()).total_seconds() // 60) | int(0) if as_datetime(ends, none) is not none else none %}{% set stats = stats + [{'label': '12 h override ends', 'value': hhmm(ends), 'tone': 'warn', 'detail': ((((left // 60) | string) ~ ' h ' ~ ((left % 60) | string) ~ ' min left') if left is not none and left > 0 else none)}] %}{% endif %}
+{% if ctrl == 'guest' and ends not in bad %}{% set left = ((as_datetime(ends, none) - now()).total_seconds() // 60) | int(0) if as_datetime(ends, none) is not none else none %}{% set stats = stats + [{'label': 'Override ends', 'value': hhmm(ends), 'tone': 'warn', 'detail': ((((left // 60) | string) ~ ' h ' ~ ((left % 60) | string) ~ ' min left') if left is not none and left > 0 else none)}] %}{% endif %}
 {{ {
   'title': 'Hot water',
   'icon': 'mdi:water-boiler',
@@ -2233,6 +2233,25 @@ def chart_card(title, icon, lanes, ent, hours=24, window=None, note=None):
     return card
 
 
+def override_card(ent):
+    """The override card: controller readings and the integration's own override actions."""
+    names = {
+        "override": "Hot water override",
+        "mode": "Hot water operating mode",
+        "temperature": "Bottom temperature",
+        "status_age": "Status age",
+        "heater_mode": "Thermann mode",
+        "target": "Thermann target",
+        "desired": "Desired thermostat temperature",
+        "element": "Hot water measured element state",
+    }
+    return {
+        "type": "custom:thermowatt-override-card",
+        "entities": {key: ent.thermowatt("sensor", name) for key, name in names.items()},
+        **_timezone(ent),
+    }
+
+
 def controls_card(controls, title=None, icon=None, columns=1, note=None):
     card = {"type": CONTROLS_CARD, "controls": controls, "columns": columns}
     if title:
@@ -2660,11 +2679,11 @@ def build_views_designed(ent):
             [
                 native_control(automatic_toggle(ent)),
                 native_control(solar_boost_toggle(ent)),
-                native_control(override_toggle(ent)),
             ],
             title="Everyday controls",
             icon="mdi:tune-variant",
         ),
+        "override": override_card(ent),
         "plan": bare(hot_water_plan_panel(ent)),
         "boost": bare(
             hot_water_panel(
@@ -2728,14 +2747,14 @@ def build_views_designed(ent):
         {
             "wide": {
                 "columns": [
-                    ["status", "controls", "advanced"],
-                    ["plan", "boost", "settings"],
+                    ["status", "override"],
+                    ["plan", "boost", "controls", "advanced", "settings"],
                     ["chart", *meter_history, "diag"],
                 ]
             },
             "mid": {
                 "columns": [
-                    ["status", "controls", "boost", "advanced"],
+                    ["status", "override", "controls", "boost", "advanced"],
                     ["plan", "chart", *meter_history, "diag", "settings"],
                 ]
             },
@@ -2743,6 +2762,7 @@ def build_views_designed(ent):
                 "columns": [
                     [
                         "status",
+                        "override",
                         "controls",
                         "plan",
                         "boost",

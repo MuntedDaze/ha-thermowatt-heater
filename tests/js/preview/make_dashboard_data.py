@@ -95,6 +95,47 @@ def household_states(s, scenario, now):
     s["sensor.thermann_shadow_next_tariff_change"] = A(change.isoformat())
 
 
+def override_state(s, tw, scenario, now):
+    """The override sensor: an active free window at midday, a scheduled one at night, a missed one."""
+
+    def record(start, end, permission="free_window", reason="Free electricity offer"):
+        return {
+            "id": start.isoformat(),
+            "target_c": 70,
+            "permission": permission,
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "returns_to_normal_at": (end - timedelta(minutes=2)).isoformat(),
+            "reason": reason,
+            "applied": True,
+            "blocked": None,
+        }
+
+    start = now.replace(hour=11, minute=0)
+    tomorrow = start + timedelta(days=1)
+    state, attributes = "none", {"scheduled": [], "recent": [], "restore_pending": False}
+    if scenario == "midday":
+        state, attributes["active"] = "active", record(start, start + timedelta(hours=3))
+        attributes["scheduled"] = [
+            record(tomorrow, tomorrow + timedelta(hours=3), "paid_grid", "Visitors")
+        ]
+        s[tw("Hot water operating mode")] = A("guest")
+        s[tw("Thermann target")] = s[tw("Desired thermostat temperature")] = A("70")
+    elif scenario == "night":
+        state = "scheduled"
+        attributes["scheduled"] = [record(start, start + timedelta(hours=3))]
+    elif scenario == "faults":
+        attributes["recent"] = [
+            {
+                **record(start, start + timedelta(hours=3)),
+                "status": "missed",
+                "outcome": "home_assistant_was_not_running",
+                "ended_at": (start + timedelta(hours=3)).isoformat(),
+            }
+        ]
+    s[tw("Hot water override")] = A(state, **attributes)
+
+
 def build_states(ids, scenario):
     """entity id -> {state, attributes}. `ids` maps a Thermowatt display name to its entity id."""
     night = scenario == "night"
@@ -135,6 +176,7 @@ def build_states(ids, scenario):
     s[tw("Thermann target")] = A("45" if night else "62")
     s[tw("Desired thermostat temperature")] = A("45" if night else "62")
     s[tw("Hot water operating mode")] = A("automatic")
+    override_state(s, tw, scenario, now)
     s[tw("Current tariff")] = A("off_peak" if night or sun else "peak")
     s[tw("Solar boost status")] = A("Active" if element_on else "Waiting")
     s[tw("Solar boost reason")] = A(

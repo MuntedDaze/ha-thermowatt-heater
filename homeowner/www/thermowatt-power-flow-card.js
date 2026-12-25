@@ -5930,6 +5930,341 @@ class ThermowattControlsCard extends TwBase {
 }
 
 /* ------------------------------------------------------------------------------------------------
+ * <thermowatt-override-card>: hot water overrides (docs/OVERRIDES.md). It shows what the controller reports and
+ * calls only its three override actions; the controller's gates still decide what reaches the heater.
+ * ---------------------------------------------------------------------------------------------- */
+export const OVERRIDE_PERMISSIONS = {
+  free_window: { label: "Free electricity window", detail: "You confirm power is free for this period. Heats from any source and starts returning 2 minutes early, though that is not guaranteed. Tariff records are not changed." },
+  paid_grid: { label: "Paid grid heating allowed", detail: "You will pay for any grid power used, including at peak rates." },
+};
+export const OVERRIDE_HOURS = [1, 2, 3, 4, 6, 12, 24];
+const OVERRIDE_BLOCKED = {
+  owner_hold: "Hold is on",
+  cancel_holiday_mode_first: "Holiday mode is on",
+  automatic_control_is_off: "Automatic control is off",
+  acknowledge_the_controller_fault_first: "A controller fault needs acknowledgement",
+  another_override_is_active: "Another override is running",
+  waiting_for_new_heater_status: "Waiting for the heater's status",
+};
+const OVERRIDE_OUTCOMES = {
+  heater_target_never_confirmed: "the heater never confirmed the temperature",
+  home_assistant_was_not_running: "Home Assistant was not running",
+  too_little_time_left: "too little time was left to heat",
+  waiting_for_new_heater_status: "the heater had not reported its status",
+  ended_as_planned: "ended as planned",
+  cancelled_by_owner: "cancelled",
+  cancelled_before_start: "cancelled",
+  replaced: "replaced",
+};
+
+function zoneParts(ms, timeZone) {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms));
+  const get = (type) => parts.find((p) => p.type === type)?.value;
+  return { date: `${get("year")}-${get("month")}-${get("day")}`, time: `${get("hour")}:${get("minute")}` };
+}
+
+function overrideWhen(iso, now, timeZone) {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "—";
+  const then = zoneParts(ms, timeZone);
+  if (then.date === zoneParts(now, timeZone).date) return then.time;
+  const day = new Intl.DateTimeFormat("en-AU", { timeZone, weekday: "short", day: "numeric", month: "short" }).format(new Date(ms));
+  return `${day} ${then.time}`;
+}
+
+/** Everything the card shows, from the controller's own entities. Unknown stays unknown. */
+export function overrideView(hass, config, now = Date.now()) {
+  const entities = config.entities || {};
+  const stateOf = (key) => {
+    const s = hass?.states?.[entities[key]];
+    return s && !BAD_STATES.includes(String(s.state).toLowerCase()) ? s : null;
+  };
+  // "none" is this sensor's own idle state, so it is read directly: only these two mean it is missing.
+  const raw = hass?.states?.[entities.override];
+  const source = raw && !["unavailable", "unknown"].includes(raw.state) ? raw : null;
+  const attrs = source?.attributes || {};
+  const zone = attrs.time_zone || config.timezone || DEFAULT_TIMEZONE;
+  const number = (key) => {
+    const s = stateOf(key);
+    return s && Number.isFinite(Number(s.state)) ? Number(s.state) : null;
+  };
+  const words = (value) => String(value).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+  const control = stateOf("mode")?.state;
+  const temperature = number("temperature");
+  const age = number("status_age");
+  const requested = number("desired");
+  const confirmed = number("target");
+  const degrees = (v) => (v === null ? "—" : `${Math.round(v)} °C`);
+  const element = stateOf("element")?.state;
+  const rows = [
+    ["Controller", control ? { automatic: "Automatic", guest: "Override", holiday: "Holiday", disabled: "Off" }[control] || words(control) : "—"],
+    ["Heater mode", stateOf("heater_mode") ? words(stateOf("heater_mode").state) : "—"],
+    ["Requested temperature", degrees(requested)],
+    ["Confirmed on heater", degrees(confirmed)],
+    ["Element", element ? words(element) : "—"],
+    ["Water (bottom sensor)", temperature === null ? "—" : `${temperature.toFixed(1)} °C${age === null ? "" : ` · ${Math.round(age)} min ago`}`],
+  ];
+  const view = { available: Boolean(source), status: source ? source.state : null, rows, active: null, scheduled: [], last: null, warnings: [], timeZone: zone };
+  if (!source) return view;
+  const shape = (item) => ({
+    id: item.id,
+    target: item.target_c,
+    permission: item.permission,
+    title: `${item.target_c} °C · ${OVERRIDE_PERMISSIONS[item.permission]?.label || words(item.permission)}`,
+    window: `${overrideWhen(item.start, now, zone)} – ${overrideWhen(item.end, now, zone)}`,
+    reason: item.reason || "",
+    start: item.start,
+    end: item.end,
+    blocked: item.blocked ? OVERRIDE_BLOCKED[item.blocked] || words(item.blocked) : null,
+  });
+  const active = attrs.active;
+  if (active) {
+    const ends = Date.parse(active.returns_to_normal_at || active.end);
+    const heaterMode = stateOf("heater_mode")?.state;
+    const elsewhere =
+      heaterMode && heaterMode.toLowerCase() !== "manual"
+        ? `The heater is currently in ${words(heaterMode)} mode.`
+        : confirmed !== null && confirmed !== active.target_c
+          ? `The heater is currently set to ${degrees(confirmed)}.`
+          : "";
+    view.active = {
+      ...shape(active),
+      remaining: Number.isFinite(ends) ? fmtDuration(Math.max(0, (ends - now) / 1000)) : "—",
+      returns: overrideWhen(active.returns_to_normal_at || active.end, now, zone),
+      confirmed: active.applied === true,
+      note:
+        active.applied === true
+          ? elsewhere
+          : active.applied === false
+            ? "Not yet confirmed by the heater."
+            : "Heater confirmation unknown.",
+    };
+    if (active.permission === "paid_grid") view.warnings.push("Grid power may be used, including at peak rates.");
+    if (temperature !== null && temperature > active.target_c - 8)
+      view.warnings.push(`The element will not start until the water is below about ${active.target_c - 8} °C.`);
+    view.warnings.push(`The heater has no timer. If Home Assistant, the cloud or the command fails at the end, it stays at ${active.target_c} °C until control returns, which may need your action.`);
+  }
+  view.scheduled = (attrs.scheduled || []).map(shape);
+  if (attrs.restore_pending)
+    view.warnings.push(`An override has ended and the heater has not yet been returned to normal${attrs.restore_from_c ? ` (it may still be at ${attrs.restore_from_c} °C${attrs.restore_from_c < 70 ? " or higher" : ""})` : ""}.`);
+  const last = (attrs.recent || [])[0];
+  if (last && ["missed", "failed"].includes(last.status) && now - Date.parse(last.ended_at) < 864e5)
+    view.last = `${words(last.status)}: ${shape(last).window}, ${OVERRIDE_OUTCOMES[last.outcome] || OVERRIDE_BLOCKED[last.outcome] || words(last.outcome || "no reason recorded").toLowerCase()}.`;
+  return view;
+}
+
+/** The action for a completed form, or an explanation of what is missing. Times are local to the controller. */
+export function overrideRequest(form) {
+  if (![62, 70].includes(Number(form.target))) return { error: "Choose 62 or 70 °C." };
+  if (!OVERRIDE_PERMISSIONS[form.permission]) return { error: "Choose what the heater may use." };
+  if (form.permission === "paid_grid" && !form.accept) return { error: "Tick the box to accept paying for grid power." };
+  const data = { target_temperature: String(form.target), permission: form.permission };
+  if (form.reason && form.reason.trim()) data.reason = form.reason.trim().slice(0, 80);
+  if (!form.schedule) {
+    if (!(Number(form.hours) > 0)) return { error: "Choose how long." };
+    return { service: "start_override", data: { ...data, duration_hours: Number(form.hours) } };
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(form.date || "") || !/^\d{2}:\d{2}$/.test(form.start || "") || !/^\d{2}:\d{2}$/.test(form.end || ""))
+    return { error: "Enter a date, a start time and an end time." };
+  let endDate = form.endDate;
+  if (!endDate) {
+    if (form.start === form.end) return { error: "The end time must differ from the start time." };
+    endDate = form.date;
+    if (form.end < form.start) {
+      const next = new Date(`${form.date}T00:00:00Z`);
+      next.setUTCDate(next.getUTCDate() + 1);
+      endDate = next.toISOString().slice(0, 10);
+    }
+  }
+  if (`${endDate} ${form.end}` <= `${form.date} ${form.start}`) return { error: "The end must be after the start." };
+  data.start = `${form.date} ${form.start}`;
+  data.end = `${endDate} ${form.end}`;
+  if (form.id) data.override_id = form.id;
+  return { service: "schedule_override", data };
+}
+
+/** A default time for the form: moved on past an hour that the clock shows twice. */
+export function overrideDefault(ms, timeZone) {
+  const same = (a, b) => a.date === b.date && a.time === b.time;
+  let at = ms;
+  while ([at - HOUR_MS, at + HOUR_MS].some((other) => same(zoneParts(other, timeZone), zoneParts(at, timeZone)))) at += HOUR_MS;
+  return zoneParts(at, timeZone);
+}
+
+function overrideDialog(host, { schedule, existing, timeZone }) {
+  if (document.querySelector("[data-tw-override]")) return;
+  const now = Date.now();
+  const nextHour = Math.ceil(now / HOUR_MS) * HOUR_MS;
+  const from = existing ? zoneParts(Date.parse(existing.start), timeZone) : overrideDefault(nextHour, timeZone);
+  const to = existing ? zoneParts(Date.parse(existing.end), timeZone) : overrideDefault(nextHour + 3 * HOUR_MS, timeZone);
+  const holder = document.createElement("div");
+  holder.setAttribute("data-tw-override", "");
+  const root = holder.attachShadow({ mode: "open" });
+  const radio = (name, value, label, checked, detail) =>
+    `<label class="opt"><input type="radio" name="${name}" value="${value}"${checked ? " checked" : ""}><span><b>${escapeHtml(label)}</b>${detail ? `<small>${escapeHtml(detail)}</small>` : ""}</span></label>`;
+  const target = existing?.target || 62;
+  // Nothing is pre-selected: what the heater may use is always the owner's explicit choice.
+  const permission = existing?.permission || "";
+  const title = existing ? "Edit scheduled override" : schedule ? "Schedule an override" : "Start an override now";
+  root.innerHTML = `<style>
+    .back{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;font-family:var(--paper-font-body1_-_font-family,Roboto,system-ui,sans-serif)}
+    form{width:100%;max-width:480px;max-height:100%;overflow:auto;box-sizing:border-box;background:var(--card-background-color,#1c1c1c);color:var(--primary-text-color,#e1e1e1);border:1px solid var(--divider-color,#444);border-radius:16px;padding:18px 20px;display:flex;flex-direction:column;gap:12px}
+    h2{margin:0;font-size:18px}
+    fieldset{border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+    fieldset.row{flex-direction:row;flex-wrap:wrap}
+    legend{font-size:13px;color:var(--secondary-text-color,#9e9e9e);padding:0 0 6px}
+    label.opt{display:flex;gap:10px;align-items:flex-start;min-height:44px;padding:8px 12px;box-sizing:border-box;border-radius:12px;border:1px solid var(--divider-color,#444);cursor:pointer}
+    label.opt input{margin-top:3px}
+    label.opt:has(input:checked){border-color:var(--primary-color,#03a9f4);background:color-mix(in srgb,var(--primary-color,#03a9f4) 14%,transparent)}
+    small{display:block;font-size:13px;color:var(--secondary-text-color,#9e9e9e)}
+    .times{display:grid;grid-template-columns:1.4fr 1fr;gap:8px}
+    .times label,.reason{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--secondary-text-color,#9e9e9e)}
+    input[type=date],input[type=time],input[type=text]{font:inherit;font-size:16px;min-height:44px;box-sizing:border-box;width:100%;padding:0 8px;border-radius:10px;border:1px solid var(--divider-color,#444);background:transparent;color:inherit;color-scheme:light dark}
+    .error{margin:0;color:var(--error-color,#e53935);font-size:14px}
+    .btns{display:flex;gap:10px;justify-content:flex-end}
+    button{all:unset;box-sizing:border-box;cursor:pointer;min-height:44px;min-width:96px;padding:0 18px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;font-weight:600}
+    button.cancel{background:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 10%,transparent)}
+    button.ok{background:var(--primary-color,#03a9f4);color:var(--text-primary-color,#fff)}
+    button:focus-visible,label.opt:focus-within{outline:3px solid var(--primary-color,#03a9f4);outline-offset:2px}
+  </style><div class="back"><form role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}" novalidate>
+    <h2>${escapeHtml(title)}</h2>
+    <fieldset class="row"><legend>Temperature</legend>${radio("target", "62", "62 °C", target === 62, "Normal storage")}${radio("target", "70", "70 °C", target === 70, "Maximum boost")}</fieldset>
+    ${schedule
+      ? `<div class="times"><label>Start date<input type="date" name="date" value="${from.date}" min="${zoneParts(now, timeZone).date}"></label><label>Start time<input type="time" name="start" value="${from.time}"></label><label>End date<input type="date" name="endDate" value="${to.date}" min="${zoneParts(now, timeZone).date}"></label><label>End time<input type="time" name="end" value="${to.time}"></label></div>`
+      : `<fieldset class="row"><legend>Duration</legend>${OVERRIDE_HOURS.map((h) => radio("hours", h, `${h} h`, h === 2)).join("")}</fieldset>`}
+    <fieldset><legend>The heater may use</legend>${Object.entries(OVERRIDE_PERMISSIONS).map(([key, p]) => radio("permission", key, p.label, key === permission, p.detail)).join("")}</fieldset>
+    <label class="opt accept"><input type="checkbox" name="accept"><span><b>I accept grid charges, including peak</b></span></label>
+    <label class="reason">Reason (optional)<input type="text" name="reason" maxlength="80" value="${escapeHtml(existing?.reason || "")}"></label>
+    <p class="error" role="alert" hidden></p>
+    <div class="btns"><button type="button" class="cancel">Close</button><button type="submit" class="ok">${existing ? "Save" : schedule ? "Schedule" : "Start"}</button></div>
+  </form></div>`;
+  const form = root.querySelector("form");
+  const error = root.querySelector(".error");
+  const accept = root.querySelector(".accept");
+  const sync = (event) => {
+    accept.style.display = form.elements.permission.value === "paid_grid" ? "" : "none";
+    const { date, endDate } = form.elements;
+    if (event?.target === date && endDate && endDate.value < date.value) endDate.value = date.value;
+  };
+  const close = () => {
+    document.removeEventListener("keydown", onKey, true);
+    globalThis.window?.removeEventListener?.("location-changed", close);
+    holder.remove();
+  };
+  const onKey = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+    }
+  };
+  const fail = (text) => {
+    error.textContent = text;
+    error.hidden = false;
+  };
+  let busy = false;
+  form.addEventListener("change", sync);
+  root.querySelector("button.cancel").addEventListener("click", close);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const value = (name) => form.elements[name]?.value;
+    const request = overrideRequest({
+      schedule, id: existing?.id, target: value("target"), hours: value("hours"), date: value("date"), start: value("start"), endDate: value("endDate"), end: value("end"),
+      permission: value("permission"), accept: form.elements.accept.checked, reason: value("reason"),
+    });
+    if (request.error) return fail(request.error);
+    busy = true;
+    try {
+      await host._hass.callService("thermann_shadow", request.service, request.data);
+      close();
+    } catch (err) {
+      busy = false;
+      fail(err?.message || "The controller refused the request.");
+    }
+    return undefined;
+  });
+  document.addEventListener("keydown", onKey, true);
+  globalThis.window?.addEventListener?.("location-changed", close);
+  document.body.appendChild(holder);
+  sync();
+  root.querySelector("input:checked")?.focus();
+}
+
+class ThermowattOverrideCard extends TwBase {
+  setConfig(config) {
+    if (!config?.entities?.override) throw new Error("entities.override is required");
+    this._config = { timezone: DEFAULT_TIMEZONE, ...config };
+    this._key = null;
+  }
+
+  getCardSize() {
+    return 6;
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  async _click(event) {
+    const button = event.target.closest("button[data-do]");
+    if (!button || button.disabled) return;
+    const { do: action, id } = button.dataset;
+    const timeZone = this._view.timeZone;
+    if (action === "now") overrideDialog(this, { schedule: false, timeZone });
+    else if (action === "later") overrideDialog(this, { schedule: true, timeZone });
+    else if (action === "edit") {
+      const existing = this._view.scheduled.find((item) => item.id === id);
+      if (existing) overrideDialog(this, { schedule: true, existing, timeZone });
+    } else if (action === "cancel") {
+      const question = id ? "Cancel this scheduled override?" : "Cancel the active override? Normal automatic control resumes.";
+      if (!(await askConfirm(question, { confirmLabel: "Cancel override", cancelLabel: "Keep it" }))) return;
+      try {
+        await this._hass.callService("thermann_shadow", "cancel_override", id ? { override_id: id } : {});
+      } catch (err) {
+        this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message: err?.message || "The override was not cancelled." }, bubbles: true, composed: true }));
+      }
+    }
+  }
+
+  _render() {
+    if (!this._config || !this._hass) return;
+    const view = overrideView(this._hass, this._config);
+    const key = JSON.stringify(view);
+    if (!this._r) this._shadow().addEventListener("click", (event) => this._click(event));
+    this._view = view;
+    const e = escapeHtml;
+    const chip = !view.available ? ["Unavailable", "idle"] : view.status === "active" ? ["Active", "warn"] : view.status === "restoring" ? ["Returning to normal", "warn"] : view.status === "scheduled" ? ["Scheduled", "info"] : ["None", "idle"];
+    const kv = (k, v) => `<div class="kv"><span class="k">${e(k)}</span><span class="v">${e(v)}</span></div>`;
+    const a = view.active;
+    const active = a
+      ? `<div class="box"><b>${e(a.title)}</b>${a.reason ? `<span class="lab">${e(a.reason)}</span>` : ""}${kv("Window", a.window)}${kv("Remaining", a.remaining)}${kv("Returns to normal", a.returns)}${a.note ? `<span class="lab">${e(a.note)}</span>` : ""}<button class="mini" data-do="cancel">Cancel override</button></div>`
+      : "";
+    const scheduled = view.scheduled
+      .map((s) => `<div class="box"><b>${e(s.title)}</b><span class="lab">${e(s.window)}${s.reason ? ` · ${e(s.reason)}` : ""}</span>${s.blocked ? `<span class="lab warn">Waiting: ${e(s.blocked)}</span>` : ""}<div class="row"><button class="mini" data-do="edit" data-id="${e(s.id)}">Edit</button><button class="mini" data-do="cancel" data-id="${e(s.id)}">Cancel</button></div></div>`)
+      .join("");
+    const off = view.available ? "" : " disabled";
+    this._paint(key, `<style>:host{display:block}</style><ha-card><style>${COMPACT_CSS}
+      .box{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:12px;border:1px solid var(--divider-color,#3a3a3a)}
+      .row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+      .now{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px}
+      .now div{display:flex;flex-direction:column;min-width:0}
+      .now span{font-size:12.5px;color:var(--secondary-text-color,#9e9e9e)}
+      .now b{font-size:14.5px}
+      button.mini{all:unset;box-sizing:border-box;cursor:pointer;min-height:44px;padding:0 14px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:14.5px;font-weight:600;background:color-mix(in srgb,var(--primary-text-color) 9%,transparent)}
+      button.mini.main{background:color-mix(in srgb,var(--primary-color) 22%,transparent)}
+      button.mini:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}
+      button.mini[disabled]{cursor:default;opacity:.5}
+      .warn{color:var(--tw-warn)}
+    </style><div class="head">${iconHtml("mdi:water-boiler")}<div class="title">Hot water override</div><span class="chip${toneClass(chip[1])}">${e(chip[0])}</span></div>
+    ${view.available ? "" : `<p class="note">Override details are unavailable. They need Thermann Controller 0.19.0 or later.</p>`}
+    <div class="now">${view.rows.map(([k, v]) => `<div><span>${e(k)}</span><b>${e(v)}</b></div>`).join("")}</div>${active}${scheduled}
+    ${view.warnings.map((w) => `<p class="note warn">${e(w)}</p>`).join("")}${view.last ? `<p class="note">${e(view.last)}</p>` : ""}
+    <div class="row"><button class="mini main" data-do="now"${off}>Start now</button><button class="mini" data-do="later"${off}>Schedule</button></div></ha-card>`);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------
  * <thermowatt-bathroom-card>: one bathroom, used compact on Home and in full (with aligned history) on Bathrooms.
  * ---------------------------------------------------------------------------------------------- */
 const fmtDurationShort = (seconds) => {
@@ -6500,6 +6835,7 @@ if (typeof customElements !== "undefined") {
     ["thermowatt-chart-card", ThermowattChartCard, "Thermowatt chart", "Compact aligned history lanes (read only)"],
     ["thermowatt-page", ThermowattPage, "Thermowatt page", "Responsive page container for the Thermowatt cards"],
     ["thermowatt-controls-card", ThermowattControlsCard, "Thermowatt controls", "Buttons for existing authorised controller actions, with confirmation"],
+    ["thermowatt-override-card", ThermowattOverrideCard, "Thermowatt hot water override", "Active and scheduled hot water overrides, with the controller's own actions"],
     ["thermowatt-bathroom-card", ThermowattBathroomCard, "Thermowatt bathroom", "One bathroom: readings, status, fan and towel controls, history"],
     ["thermowatt-doors-card", ThermowattDoorsCard, "Thermowatt doors", "Door contacts, seven-day timeline and event log (read only)"],
     ["thermowatt-weather-card", ThermowattWeatherCard, "Thermowatt weather", "Compact current weather and daily forecast"],

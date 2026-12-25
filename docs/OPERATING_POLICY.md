@@ -55,8 +55,8 @@ documents, fixtures or tests:
 | Target | Use |
 |---|---|
 | **Manual 45 °C** | Overnight baseline every day, and weekends until the comfort window opens |
-| **Manual 62 °C** | Normal weekday storage; weekend comfort window; 12-hour Override |
-| **Manual 70 °C** | Optional, only when genuinely measured surplus solar qualifies and it is economical |
+| **Manual 62 °C** | Normal weekday storage; weekend comfort window; hot water override |
+| **Manual 70 °C** | Optional, only when genuinely measured surplus solar qualifies and it is economical, or inside an owner's override |
 | **OFF** | Peak periods (unless verified solar-only heating), holiday, protective withdrawal |
 
 The heater's **native thermostat** runs the element and its ~8 °C hysteresis
@@ -121,8 +121,11 @@ and by the weekend deadline fallback.
 ### 1.8 Owner control
 
 An app change seen by the controller pauses automation until **Resume**.
-Hold, Holiday (OFF for the dates, at most 60 days) and the 12-hour Override
-(Manual 62) take precedence over the policy. Manual owner control of the heater
+Hold, Holiday (OFF for the dates, at most 60 days) and a hot water override
+take precedence over the policy. An override is immediate or scheduled, targets 62 or 70 °C, lasts 30 minutes to
+24 hours and names what the heater may use: a free electricity window, or paid grid heating including peak
+(the 12 h button is this kind). Surplus solar stays the job of the automatic boost. The heater has no device
+timer, so an override may not stop on time: see [OVERRIDES.md](OVERRIDES.md). Manual owner control of the heater
 through the Thermann app is never blocked.
 
 ### 1.9 Notifications
@@ -169,7 +172,7 @@ protections untouched.
 
 ---
 
-## 2. Implementation (Controller 0.18.5, app 1.5.1)
+## 2. Implementation (Controller 0.19.0, app 1.5.1)
 
 Paths are relative to the repository root.
 
@@ -179,7 +182,9 @@ Paths are relative to the repository root.
 
 | Behaviour | Function |
 |---|---|
-| Precedence: owner override → holiday → 12-h Override → policy → command-slot reservation before peak | `SimplePolicy.decide` |
+| Precedence: owner override → holiday → active override → policy → command-slot reservation before peak | `SimplePolicy.decide` |
+| Restore after an override | `SimplePolicy._normal_policy` |
+| Override records, validation and local times | `overrides.py` |
 | Peak lockout and solar-only peak rules | `_policy`, peak branch |
 | Weekday required 62 (deadline planning, cheapest window, latest start) | `_policy`, deadline branch |
 | Overnight / opportunity (45, or qualified 70) | `_policy`, final branch |
@@ -244,7 +249,9 @@ before a POST, one pre-command refresh otherwise. Planner probe freshness 75 min
 ### 2.8 Budgets and confirmation
 
 Optional starts limited by *Maximum commands per day*; essential commands may go
-6 further; OFF never blocked. *Cloud request budget per day* with a 10-request
+6 further; OFF never blocked. The command that lowers the heater after an
+override is exempt from the command limit and request budget, so the daily limits cannot strand a high
+temperature (an outage, a fault lock or a failed command still can). *Cloud request budget per day* with a 10-request
 exit reserve for optional starts. App confirms with reads at 60 s and 300 s.
 
 ### 2.9 Alerts

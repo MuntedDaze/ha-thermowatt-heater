@@ -223,7 +223,7 @@ views:
 
         {% set ends = states(''sensor.thermann_shadow_guest_mode_ends'') %}
 
-        {% set ctrl_names = {''automatic'': ''Automatic'', ''guest'': ''12 h override'', ''holiday'':
+        {% set ctrl_names = {''automatic'': ''Automatic'', ''guest'': ''Override'', ''holiday'':
         ''Holiday'', ''disabled'': ''Off''} %}
 
         {% set tariff_names = {''off_peak'': ''Off-peak'', ''peak'': ''Peak'', ''shoulder'': ''Shoulder''}
@@ -1027,7 +1027,7 @@ views:
 
         {% set ends = states(''sensor.thermann_shadow_guest_mode_ends'') %}
 
-        {% set ctrl_names = {''automatic'': ''Automatic'', ''guest'': ''12 h override'', ''holiday'':
+        {% set ctrl_names = {''automatic'': ''Automatic'', ''guest'': ''Override'', ''holiday'':
         ''Holiday'', ''disabled'': ''Off''} %}
 
         {% set tariff_names = {''off_peak'': ''Off-peak'', ''peak'': ''Peak'', ''shoulder'': ''Shoulder''}
@@ -1312,7 +1312,7 @@ views:
       card:
         type: tile
         entity: sensor.thermann_shadow_hot_water_operating_mode
-        name: '12-hour 62 °C override: ON'
+        name: 'Hot water override: ON'
         icon: mdi:water-boiler
         color: blue
         hide_state: true
@@ -1322,14 +1322,14 @@ views:
           target:
             entity_id: button.thermann_shadow_cancel_guest_mode
           confirmation:
-            text: Cancel the 12-hour 62 °C override? Normal automatic control resumes.
+            text: Cancel the active override? Normal automatic control resumes.
         icon_tap_action:
           action: perform-action
           perform_action: button.press
           target:
             entity_id: button.thermann_shadow_cancel_guest_mode
           confirmation:
-            text: Cancel the 12-hour 62 °C override? Normal automatic control resumes.
+            text: Cancel the active override? Normal automatic control resumes.
         hold_action:
           action: none
         vertical: false

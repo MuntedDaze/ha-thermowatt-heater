@@ -197,6 +197,7 @@ SUPPORTED = {
     "custom:thermowatt-redirect-card",
     "custom:thermowatt-daily-meter-card",
     "custom:thermowatt-attention-strip",
+    "custom:thermowatt-override-card",
     "logbook",
 }
 
@@ -355,7 +356,9 @@ def test_thermowatt_entities_are_real_entity_names(home):
     for eid, name in ent.thermowatt_names.items():
         # peak times are named from their setting key (settings.py builds the display name)
         assert f'"{name}"' in source or f'"{name.lower().replace(" ", "_")}"' in source, (eid, name)
-    assert {START, CANCEL, HOLD, RESUME, MODE, CONTROL} <= set(ent.used)
+    # the custom dashboard starts and cancels overrides from the override card;
+    # the two buttons still exist and the fallback dashboard still shows them
+    assert {HOLD, RESUME, MODE, CONTROL} <= set(ent.used)
 
 
 def test_tapo_entities_exist_in_the_published_contract(home, native, generic):
@@ -652,7 +655,7 @@ def test_override_expiry_shows_only_while_an_override_is_active():
     active = hot_water_text(
         **{MODE: "guest", "sensor.thermann_shadow_guest_mode_ends": "2026-11-23T02:10:00+11:00"}
     )
-    assert "**Control** 12 h override" in active and "**Override ends** 02:10" in active
+    assert "**Control** Override" in active and "**Override ends** 02:10" in active
 
 
 def test_missing_values_show_a_dash_never_a_guess():
@@ -1554,7 +1557,7 @@ def test_hot_water_panel_is_large_type_plain_english(home):
     assert by_label["Solar boost"]["value"] == "Idle"
     assert by_label["Next"]["value"] == "Wait for off peak"
     assert by_label["Next"]["detail"] == "Next poll 14:30"
-    assert "12 h override ends" not in by_label  # never "Unknown" during normal automatic operation
+    assert "Override ends" not in by_label  # never "Unknown" during normal automatic operation
     assert "Tank bottom" not in json.dumps(m)
     assert "_" not in json.dumps(m)  # no internal identifiers
     assert m["columns"] == 2
@@ -1666,8 +1669,8 @@ def test_hot_water_panel_reported_and_desired_targets_and_override_expiry(home):
             "sensor.thermann_shadow_guest_mode_ends": "2026-11-23T02:10:00+11:00",
         },
     )
-    assert active["badge"] == {"text": "12 h override", "tone": "warn"}
-    assert {s["label"]: s for s in active["stats"]}["12 h override ends"]["value"] == "02:10"
+    assert active["badge"] == {"text": "Override", "tone": "warn"}
+    assert {s["label"]: s for s in active["stats"]}["Override ends"]["value"] == "02:10"
     later = panel_json(
         card,
         {
@@ -1677,9 +1680,7 @@ def test_hot_water_panel_reported_and_desired_targets_and_override_expiry(home):
         },
         datetime(2026, 11, 22, 23, 40, tzinfo=HOBART),
     )
-    assert {s["label"]: s for s in later["stats"]}["12 h override ends"][
-        "detail"
-    ] == "2 h 30 min left"
+    assert {s["label"]: s for s in later["stats"]}["Override ends"]["detail"] == "2 h 30 min left"
     peak = panel_json(card, {**HW_STATES, "sensor.thermann_shadow_current_tariff": "peak"})
     assert {s["label"]: s for s in peak["stats"]}["Tariff"]["tone"] == "warn"
 
@@ -2293,7 +2294,10 @@ def test_custom_controls_are_rule_for_rule_the_native_tiles(home, native):
     }
     native_hw = {t for t in _native_taps(view(native[0], "hot-water")) if "settings" not in t[0]}
     native_system = _native_taps(view(native[0], "system"))
-    assert native_hw <= custom and native_system <= custom
+    # replaced on the custom page by the override card, which asks its own questions
+    replaced = {t for t in native_hw if t[1] in {START, CANCEL}}
+    assert {t[1] for t in replaced} == {START, CANCEL}
+    assert native_hw - replaced <= custom and native_system <= custom
     # the only extra custom actions are the optional evening-light schedules (with their confirmation)
     extra = custom - native_hw - native_system
     assert {t[1] for t in extra} == {
@@ -2315,3 +2319,27 @@ def test_custom_controls_are_rule_for_rule_the_native_tiles(home, native):
     for rules_holder in walk(page(home[0], "hot-water")):
         for rule in rules_holder.get("rules", []):
             assert rule["when"] and rule["label"]
+
+
+def test_custom_hot_water_page_uses_the_override_card_and_home_does_not(generic):
+    data, _ = generic
+    cards = [
+        c
+        for c in walk(view(data, "hot-water"))
+        if c.get("type") == "custom:thermowatt-override-card"
+    ]
+    assert len({json.dumps(c, sort_keys=True) for c in cards}) == 1
+    card = cards[0]
+    assert set(card["entities"]) == {
+        "override",
+        "mode",
+        "temperature",
+        "status_age",
+        "heater_mode",
+        "target",
+        "desired",
+        "element",
+    }
+    assert card["entities"]["override"] == "sensor.thermann_shadow_hot_water_override"
+    home = [c.get("type") for c in walk(view(data, "home"))]
+    assert "custom:thermowatt-override-card" not in home
