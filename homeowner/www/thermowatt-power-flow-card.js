@@ -2131,7 +2131,6 @@ const HOME_CSS = `
   .grid[data-tight] .tg{gap:2px}
   .grid[data-narrow]{--tw-wx-pad:3px 12px;--tw-wx-gap:2px;--tw-wx-now:28px;--tw-wx-day:18px;--tw-wx-day-pad:1px 2px}
   .grid[data-narrow] .tr{gap:5px}
-  .grid[data-narrow] ha-card.pg{gap:2px}
   .grid[data-narrow] .th{min-height:18px}
   .grid[data-tight] ha-card.pg{padding-block:calc(var(--u)*.3);gap:calc(var(--u)*.25)}
   .grid[data-tight] .tg button.tile{min-height:48px;padding-block:3px;row-gap:0}
@@ -2191,12 +2190,12 @@ const HOME_CSS = `
   button.tile:not(.static):active{filter:brightness(1.18)}
   .empty{font-size:max(12.5px,calc(var(--u)*1.05));color:var(--secondary-text-color)}
   .grid[data-mode=one] .tr{grid-template-columns:repeat(2,minmax(0,1fr))}
-  /* a narrow tile gives its width to the words: the state is already in the colour and the text */
-  @container (max-width:225px){.tile ha-icon{display:none}.tile .n{grid-column:1/-1}.tg button.tile{padding-inline:6px}.tg[data-group=doors] .tile .s{grid-column:1/-1}}
   .grid:not([data-mode=fit]) ha-card.pg{flex:none}
   @container (max-width:370px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
   @container (max-width:460px){.h,.th{flex-wrap:wrap;row-gap:2px}.h .t,.th .t{flex:1 0 auto}.hint{white-space:normal}}
   @container (max-width:230px){.tg[data-group=doors] .tile{grid-template-columns:auto minmax(0,1fr)}.tg[data-group=doors] .tile .s{grid-column:2}}
+  /* a narrow tile gives its width to the words: the state is already in the colour and the text */
+  @container (max-width:225px){.tile ha-icon{display:none}.tile .n{grid-column:1/-1}.tg button.tile{padding-inline:6px}.tg[data-group=doors] .tile .s{grid-column:1/-1}}
   /* four split buttons need about 140 px each for their names; below that the bathrooms sit two by two */
   @container (max-width:560px){.tr.four{grid-template-columns:repeat(2,minmax(0,1fr))}}
   /* long light names need the width of half the card */
