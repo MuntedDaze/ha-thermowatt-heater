@@ -126,7 +126,12 @@ async function main() {
       await clear();
       await go("lights", "lights-doors");
       await go("doors", "lights-doors");
-      await expect(page.locator("thermowatt-doors-card button")).toHaveCount(0);
+      // monitoring only: the one button there opens the alert settings, and opening them commands nothing
+      await expect(page.locator("thermowatt-doors-card button:not([data-alerts])")).toHaveCount(0);
+      await page.locator("thermowatt-doors-card [data-alerts]").click();
+      await expect(page.locator("[data-tw-sheet] [role=dialog]")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.locator("[data-tw-sheet]")).toHaveCount(0);
       expect(await calls()).toEqual([]);
 
       if (name === "desktop" || name === "phone") {

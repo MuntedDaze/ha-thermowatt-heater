@@ -265,10 +265,10 @@ test("bathroom tiles follow the observed relay and only use the controller's tim
   // a requested run that the relay has not started is never shown as running
   assert.deepEqual([tiles({ "switch.fm": st("on") })["Main Bathroom:fan"].look, tiles({ "switch.fm": st("on") })["Main Bathroom:fan"].sub], ["off", "Requested"]);
   const timed = tiles({ "binary_sensor.f": st("on"), "switch.fm": st("on", { remaining_seconds: 701 }) })["Main Bathroom:fan"];
-  assert.deepEqual([timed.look, timed.sub, timed.action.service], ["on", "12m left", "turn_off"]);
+  assert.deepEqual([timed.look, timed.sub, timed.action.service], ["on", "Manual · 12m left", "turn_off"]);
   assert.equal(tiles({ "binary_sensor.f": st("on", { control_origin: "automatic" }), "sensor.fs": st("shower_active") })["Main Bathroom:fan"].sub, "Auto · shower");
   const heating = tiles({ "binary_sensor.w": st("on"), "sensor.wr": st("1h 13m", { remaining_seconds: 4380 }), "switch.wm": st("on") })["Main Bathroom:towel"];
-  assert.deepEqual([heating.look, heating.sub, heating.action], ["on", "1h 13m left", { domain: "switch", service: "turn_off", entity_id: "switch.wm" }]);
+  assert.deepEqual([heating.look, heating.sub, heating.action], ["on", "Manual · 1h 13m left", { domain: "switch", service: "turn_off", entity_id: "switch.wm" }]);
   const waiting = tiles({ "sensor.ws": st("waiting_off_peak"), "switch.wm": st("on") })["Main Bathroom:towel"];
   assert.deepEqual([waiting.look, waiting.sub], ["wait", "Queued · off-peak"]);
   const queued = tiles({ "sensor.ws": st("waiting_off_peak"), "sensor.wr": st("4h 0m", { remaining_seconds: 14400, waiting_for_off_peak: true }) })["Main Bathroom:towel"];

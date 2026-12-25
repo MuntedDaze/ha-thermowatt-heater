@@ -12,7 +12,7 @@ reports), long (long names, many lights, no history).
 
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -35,6 +35,64 @@ NOWS = {
 
 def A(state, **attrs):
     return {"state": state, "attributes": attrs}
+
+
+def household_states(s, scenario, now):
+    """The household automation package's helpers and timers (synthetic values), and the tariff sensors."""
+    evening = scenario == "deferred"
+    for key, state in (
+        ("lamps_auto", "on"),
+        ("outside_auto", "on"),
+        ("toilet_auto", "on"),
+        ("toilet_night_on", "on"),
+        ("door_alert", "on"),
+        ("door_alert_ring", "on"),
+    ):
+        s[f"input_boolean.household_{key}"] = A(state)
+    for key, state, low, high, step in (
+        ("lamps_on_offset", -60, -180, 180, 5),
+        ("lamps_off_offset", 0, -180, 180, 5),
+        ("outside_off_delay", 2, 1, 30, 1),
+        ("outside_override_minutes", 30, 0, 240, 5),
+        ("toilet_off_delay", 2, 1, 30, 1),
+        ("toilet_override_minutes", 10, 0, 240, 5),
+        ("door_alert_delay", 10, 1, 120, 1),
+    ):
+        s[f"input_number.household_{key}"] = A(str(float(state)), min=low, max=high, step=step)
+    s["input_select.household_outside_hours_mode"] = A(
+        "Sunset to sunrise", options=["Sunset to sunrise", "Set times"]
+    )
+    for key, state in (
+        ("outside_start", "18:00:00"),
+        ("outside_end", "06:00:00"),
+        ("door_alert_start", "21:00:00"),
+        ("door_alert_end", "08:00:00"),
+    ):
+        s[f"input_datetime.household_{key}"] = A(state)
+    s["input_text.household_door_alert_phone"] = A("notify.persistent_notification")
+    dark = scenario in ("night", "deferred", "faults", "unknown")
+    s["binary_sensor.household_lamp_hours"] = A("on" if dark and scenario != "night" else "off")
+    s["binary_sensor.household_outside_light_hours"] = A("on" if dark else "off")
+
+    def timer(name, seconds):
+        if not seconds:
+            s[f"timer.household_{name}"] = A("idle")
+        else:
+            s[f"timer.household_{name}"] = A(
+                "active", finishes_at=(now + timedelta(seconds=seconds)).isoformat()
+            )
+
+    timer("outside_off", 95 if evening else 0)
+    timer("outside_override", 0)
+    timer("toilet_off", 0)
+    timer("toilet_override", 480 if evening else 0)
+    peak = scenario in ("deferred", "faults", "unknown")
+    change = now.replace(hour=21, minute=0) if peak else now.replace(hour=16, minute=0)
+    if change <= now:
+        change += timedelta(days=1)
+    s["sensor.thermann_shadow_current_tariff"] = A("peak" if peak else "off_peak")
+    s["sensor.thermann_shadow_current_import_price"] = A("0.361878" if peak else "0.1702")
+    s["sensor.thermann_shadow_next_tariff_change"] = A(change.isoformat())
 
 
 def build_states(ids, scenario):
@@ -62,7 +120,13 @@ def build_states(ids, scenario):
     s["sensor.home_solar_used_directly_today"] = A(
         "9.8" if sun else "0.0", unit_of_measurement="kWh"
     )
-    s["sun.sun"] = A("above_horizon" if sun else "below_horizon")
+    now = NOWS[scenario]
+    s["sun.sun"] = A(
+        "above_horizon" if sun else "below_horizon",
+        next_setting=(now.replace(hour=20, minute=35) + timedelta(days=now.hour >= 21)).isoformat(),
+        next_rising=(now.replace(hour=5, minute=30) + timedelta(days=now.hour >= 6)).isoformat(),
+    )
+    household_states(s, scenario, now)
     # hot water
     element_on = scenario == "midday"
     s[tw("Bottom temperature")] = A("43.0" if night else "58.4", unit_of_measurement="°C")
@@ -213,13 +277,13 @@ def build_states(ids, scenario):
     # lights switched by relays: switches the owner has labelled as lights
     if scenario in ("midday", "faults", "deferred"):
         for key, name, on in (
-            ("toilet_light", "Toilet", False),
+            ("toilet_main_light", "Toilet", False),
             ("garage_outside_lights", "Garage outside", True),
             ("front_door_light", "Front door outside", scenario != "faults"),
         ):
             state = (
                 "unavailable"
-                if scenario == "faults" and key == "toilet_light"
+                if scenario == "faults" and key == "toilet_main_light"
                 else "on"
                 if on
                 else "off"

@@ -1517,6 +1517,27 @@ def never_lights(mapping):
     return list(dict.fromkeys(out))
 
 
+def household_block(ent):
+    """Which devices follow which rule of the household automation package (for the settings popups).
+
+    Explicit on purpose: nothing is inferred from names. Empty when the mapping does not say.
+    """
+    cfg = ent.mapping.get("household_automation") or {}
+    out = {}
+    for key in ("lamps", "outside"):
+        ids = [str(x) for x in cfg.get(key) or []]
+        if ids:
+            out[key] = ids
+    if cfg.get("toilet"):
+        out["toilet"] = str(cfg["toilet"])
+    if cfg.get("doors"):
+        out["doors"] = True
+    for entity in [*out.get("lamps", []), *out.get("outside", []), out.get("toilet")]:
+        if entity:
+            ent.used[entity] = "home_mapping"
+    return out
+
+
 def lights_card(ent, columns=12):
     """The household list when the mapping gives one (nothing else is shown), else discovery at run time.
 
@@ -1542,6 +1563,8 @@ def lights_card(ent, columns=12):
         card["exclude"] = exclude
     if never:
         card["never"] = never
+    if household_block(ent):
+        card["household"] = household_block(ent)
     names = {str(k): str(v) for k, v in (cfg.get("names") or {}).items()}
     if names:
         card["names"] = names
@@ -1557,17 +1580,18 @@ TILE_BATHROOM_KEYS = (
     "towel_heating",
     "towel_remaining",
     "towel_switch",
+    "fan_status",
+    "towel_status",
+    "fan_duration",
+    "towel_duration",
+    "towel_cancel",
 )
 
 
 def tile_bathroom(ent, name, index):
-    """What one bathroom's two Home tiles read, and the two timed overrides they may call."""
+    """What one bathroom's two Home tiles and their settings popups read and may call."""
     full = bathroom_card_config(ent, name, index, compact=True)
-    return {
-        **{key: full[key] for key in TILE_BATHROOM_KEYS},
-        "fan_status": ent.tapo("sensor", name, "Fan Status"),
-        "towel_status": ent.tapo("sensor", name, "Towel Rail Status"),
-    }
+    return {key: full[key] for key in TILE_BATHROOM_KEYS}
 
 
 def home_page_card(ent):
@@ -1599,7 +1623,16 @@ def home_page_card(ent):
         },
         # view paths are relative to this dashboard, so the same configuration works under any dashboard URL
         "health": {"template": attention_template(ent), "path": "system"},
+        # read only, exactly as the hot water controller publishes them
+        "status": {
+            "tariff": ent.thermowatt("sensor", "Current tariff"),
+            "price": ent.thermowatt("sensor", "Current import price"),
+            "next_change": ent.thermowatt("sensor", "Next tariff change"),
+            "tank": ent.thermowatt("sensor", "Bottom temperature"),
+        },
     }
+    if household_block(ent):
+        card["tiles"]["household"] = household_block(ent)
     house = _house_sources(mapping) or {}
     prices = price_config(ent)
     if house.get("import") and house.get("export") and (prices["rates"] or "live_rates" in prices):
@@ -2234,6 +2267,9 @@ def bathroom_card_config(ent, name, index, compact=False):
         "background": ent.tapo("sensor", name, "Background Humidity"),
         "fan_duration": ent.tapo("number", name, "Manual Fan Duration"),
         "towel_duration": ent.tapo("number", name, "Towel Drying Duration"),
+        "fan_status": ent.tapo("sensor", name, "Fan Status"),
+        "towel_status": ent.tapo("sensor", name, "Towel Rail Status"),
+        "towel_cancel": ent.tapo("button", name, "Towel Rail Cancel Drying Schedule"),
         **_timezone(ent),
     }
     if compact:
@@ -2309,6 +2345,9 @@ def doors_card_config(ent):
     }
     ent.used[ent.tapo("sensor", "Garage Door Status")] = "tapo_smart_controller"
     ent.used[ent.tapo("sensor", "Front Door Lock Status")] = "tapo_smart_controller"
+    card["garage_status"] = ent.tapo("sensor", "Garage Door Status")
+    if household_block(ent):
+        card["household"] = household_block(ent)
     for key, field in (("garage_contact", "garage_contact"), ("front_contact", "front_contact")):
         node = (mapping.get("doors") or {}).get(key) or {}
         if node.get("entity"):

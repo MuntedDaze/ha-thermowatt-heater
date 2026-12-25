@@ -266,7 +266,14 @@ def test_home_is_one_tablet_fitted_card_in_a_panel_view(home):
     assert cost["live_rates"] == device_card(data)["live_rates"]
     # monitoring detail belongs to the dedicated pages, not the everyday page
     assert not {"hot_water", "bathrooms", "lights"} & set(card)
-    text = json.dumps({k: v for k, v in card.items() if k != "health"})
+    # the tank temperature appears in one place only: a line of the status strip
+    assert set(card["status"]) == {"tariff", "price", "next_change", "tank"}
+    text = json.dumps({k: v for k, v in card.items() if k not in ("health", "status")})
+    # the towel popup's "cancel drying" is the only controller button Home knows about
+    for name in ("main_bathroom", "ensuite"):
+        cancel = f"button.tapo_smart_controller_{name}_towel_rail_cancel_drying_schedule"
+        assert text.count(cancel) == 1
+        text = text.replace(cancel, "")
     for detail in ("humidity", "temperature", "bottom_temperature", "next_cloud_poll", "button."):
         assert detail not in text, detail
     # large display cards: no graphs, entity lists or markdown crowd the main screen
@@ -452,6 +459,10 @@ def test_dashboard_never_commands_a_physical_relay_or_the_original_devices(home)
         "switch.main_towel_rail",
         "switch.ensuite_fan",
         "switch.ensuite_towel_rail",
+        # relay-switched lights named for the settings popups; no dashboard action targets them either
+        "switch.front_door_light",
+        "switch.garage_outside_lights",
+        "switch.toilet_main_light",
     }
     for action in actions(data):
         assert action.get("target", {}).get("entity_id") not in originals

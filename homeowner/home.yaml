@@ -35,6 +35,16 @@ views:
         - switch.main_towel_rail
         - switch.ensuite_fan
         - switch.ensuite_towel_rail
+        household:
+          lamps:
+          - light.dining_room_light
+          - light.living_room_light
+          - light.bubble_lamp
+          outside:
+          - switch.front_door_light
+          - switch.garage_outside_lights
+          toilet: switch.toilet_main_light
+          doors: true
       bathrooms:
       - name: Main Bathroom
         fan_running: binary_sensor.tapo_smart_controller_main_bathroom_fan_running
@@ -44,6 +54,9 @@ views:
         towel_switch: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
         fan_status: sensor.tapo_smart_controller_main_bathroom_fan_status
         towel_status: sensor.tapo_smart_controller_main_bathroom_towel_rail_status
+        fan_duration: number.tapo_smart_controller_main_bathroom_manual_fan_duration
+        towel_duration: number.tapo_smart_controller_main_bathroom_towel_drying_duration
+        towel_cancel: button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule
       - name: Ensuite
         fan_running: binary_sensor.tapo_smart_controller_ensuite_fan_running
         fan_switch: switch.tapo_smart_controller_ensuite_fan_manual_override
@@ -52,11 +65,24 @@ views:
         towel_switch: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
         fan_status: sensor.tapo_smart_controller_ensuite_fan_status
         towel_status: sensor.tapo_smart_controller_ensuite_towel_rail_status
+        fan_duration: number.tapo_smart_controller_ensuite_manual_fan_duration
+        towel_duration: number.tapo_smart_controller_ensuite_towel_drying_duration
+        towel_cancel: button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule
       doors:
         garage_position: sensor.tapo_smart_controller_garage_door_position
         garage_status: sensor.tapo_smart_controller_garage_door_status
         front_open: binary_sensor.tapo_smart_controller_front_door_open
         path: lights-doors
+      household:
+        lamps:
+        - light.dining_room_light
+        - light.living_room_light
+        - light.bubble_lamp
+        outside:
+        - switch.front_door_light
+        - switch.garage_outside_lights
+        toilet: switch.toilet_main_light
+        doors: true
     health:
       template: "{% set bad = ['unknown', 'unavailable', 'none', ''] %}\n{% macro nice(v) -%}{{ v\
         \ | replace('_', ' ') | capitalize }}{%- endmacro %}\n{% macro hhmm(v) -%}{% set d = as_datetime(v,\
@@ -137,6 +163,11 @@ views:
         \ | selectattr('tone', 'equalto', 'bad') | list) else 'warn')}]}] %}{{ {'items': attention}\
         \ | tojson }}\n"
       path: system
+    status:
+      tariff: sensor.thermann_shadow_current_tariff
+      price: sensor.thermann_shadow_current_import_price
+      next_change: sensor.thermann_shadow_next_tariff_change
+      tank: sensor.thermann_shadow_bottom_temperature
     cost:
       import: sensor.goodwe_inverter_meter_total_energy_import
       export: sensor.goodwe_inverter_meter_total_energy_export
@@ -1635,6 +1666,9 @@ views:
         background: sensor.tapo_smart_controller_main_bathroom_background_humidity
         fan_duration: number.tapo_smart_controller_main_bathroom_manual_fan_duration
         towel_duration: number.tapo_smart_controller_main_bathroom_towel_drying_duration
+        fan_status: sensor.tapo_smart_controller_main_bathroom_fan_status
+        towel_status: sensor.tapo_smart_controller_main_bathroom_towel_rail_status
+        towel_cancel: button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule
         timezone: Australia/Hobart
         history:
           hours: 24
@@ -1688,6 +1722,9 @@ views:
         background: sensor.tapo_smart_controller_ensuite_background_humidity
         fan_duration: number.tapo_smart_controller_ensuite_manual_fan_duration
         towel_duration: number.tapo_smart_controller_ensuite_towel_drying_duration
+        fan_status: sensor.tapo_smart_controller_ensuite_fan_status
+        towel_status: sensor.tapo_smart_controller_ensuite_towel_rail_status
+        towel_cancel: button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule
         timezone: Australia/Hobart
         history:
           hours: 24
@@ -1776,6 +1813,16 @@ views:
         - switch.main_towel_rail
         - switch.ensuite_fan
         - switch.ensuite_towel_rail
+        household:
+          lamps:
+          - light.dining_room_light
+          - light.living_room_light
+          - light.bubble_lamp
+          outside:
+          - switch.front_door_light
+          - switch.garage_outside_lights
+          toilet: switch.toilet_main_light
+          doors: true
         diagnostics: true
         title: Lights
         all_off: true
@@ -1784,6 +1831,17 @@ views:
         garage_position: sensor.tapo_smart_controller_garage_door_position
         front_open: binary_sensor.tapo_smart_controller_front_door_open
         timezone: Australia/Hobart
+        garage_status: sensor.tapo_smart_controller_garage_door_status
+        household:
+          lamps:
+          - light.dining_room_light
+          - light.living_room_light
+          - light.bubble_lamp
+          outside:
+          - switch.front_door_light
+          - switch.garage_outside_lights
+          toilet: switch.toilet_main_light
+          doors: true
         garage_contact: binary_sensor.garage_door
         front_contact: binary_sensor.front_door_door
       schedule:

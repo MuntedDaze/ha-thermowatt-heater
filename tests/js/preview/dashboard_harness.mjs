@@ -78,6 +78,22 @@ function houseFlows(h, scenario) {
 }
 
 // ---------------------------------------------------------------------------------------------- fake hass
+/** Enough of the services the dashboard calls for a settings popup to show its effect in the harness. */
+function applyCall(states, domain, service, payload = {}) {
+  for (const id of [payload.entity_id].flat().filter(Boolean)) {
+    const s = states[id];
+    if (!s) continue;
+    const next = (state, attributes = {}) => (states[id] = { ...s, state, attributes: { ...s.attributes, ...attributes } });
+    if (domain === "timer" && service === "cancel") next("idle", { finishes_at: undefined });
+    else if (service === "turn_on") next("on", payload.brightness_pct ? { brightness: Math.round(payload.brightness_pct * 2.55) } : {});
+    else if (service === "turn_off") next("off");
+    else if (service === "toggle") next(s.state === "on" ? "off" : "on");
+    else if (service === "set_value") next(String(payload.value));
+    else if (service === "select_option") next(payload.option);
+    else if (service === "set_datetime") next(payload.time);
+  }
+}
+
 export function buildHass(data, { onCall, missingImport = true } = {}) {
   const now = Date.parse(data.now);
   const states = {};
@@ -205,9 +221,11 @@ export function buildHass(data, { onCall, missingImport = true } = {}) {
     entities,
     devices,
     calls,
+    services: { notify: { persistent_notification: {}, mobile_app_example_phone: {} } },
     callService(domain, service, payload) {
       calls.push({ domain, service, payload });
       if (onCall) onCall({ domain, service, payload });
+      applyCall(states, domain, service, payload);
       touch();
       return Promise.resolve();
     },

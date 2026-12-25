@@ -522,7 +522,10 @@ test("the Home page changes nothing by itself: every action goes through runActi
   assert.ok(page.length > 1000);
   assert.ok(!page.includes("callService(") && !page.includes("sendDashboardService("), "no direct service call");
   assert.equal(page.split("runAction(").length - 1, 1);
-  for (const forbidden of ["callWS(", "fetch(", "setInterval", "towel_rail_manual_override"]) assert.ok(!page.includes(forbidden), forbidden);
+  for (const forbidden of ["callWS(", "fetch(", "towel_rail_manual_override"]) assert.ok(!page.includes(forbidden), forbidden);
+  // the one timer only redraws the tiles (countdowns); it can never act
+  assert.deepEqual(page.match(/setInterval\(\(\) => \{[^}]*\}/g)?.map((t) => t.replace(/\s+/g, " ")), ["setInterval(() => { if (this._built && this._hass) this._updateTiles(); }"]);
+  assert.equal(page.split("setInterval").length - 1, 1);
 });
 
 test("a confirmation cannot submit twice or after the control changes or disconnects", async () => {

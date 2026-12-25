@@ -1,0 +1,38 @@
+# Home page device settings popups
+
+How the settings popups in `homeowner/www/thermowatt-power-flow-card.js` behave. Code and tests are the
+authority (`tests/js/device_settings.test.mjs`).
+
+## Interaction
+
+| Where | Tap | Hold (0.5 s) or settings button |
+|---|---|---|
+| Home light, fan and towel tiles | The quick action, as before | Popup |
+| Home door tiles | Opens Lights & Doors, as before | Popup |
+| Lights & Doors, Bathrooms | Existing controls | Popup from the settings button |
+
+Moving more than 10 px cancels a hold. A hold never also taps. Escape, Back, the close button and a tap outside close
+the popup without leaving the page. One popup is open at a time, and a confirmation sits above it.
+
+## Where each setting lives
+
+The popup stores nothing. It reads and writes the entity that owns the setting.
+
+| Device | Source |
+|---|---|
+| Lamps, outside lights, toilet light | `household_*` helpers and timers of the household automation package |
+| Fans, towel rails | The Tapo Smart Controller's own entities; thresholds are linked to, not copied |
+| Door left open alert | `household_door_alert*` helpers |
+| Brightness, colour temperature, colour | The light entity, only if it reports support |
+
+Which lights follow which rule is listed under `household_automation` in `home_mapping.yaml`. Nothing is inferred
+from names. Without the package, the popup keeps the power controls and says that automatic settings need it.
+
+## Rules
+
+- Opening a popup sends no service call.
+- Unavailable is shown as unavailable, never as off, and its control is disabled.
+- No popup can open, close or lock a door.
+- A confirmed action is re-checked after the answer: if the control is no longer offered, nothing is sent.
+- Countdowns come from Home Assistant timers and controller attributes. They are display only.
+- "Manual" on a lamp means its state differs from what its schedule says it should be.

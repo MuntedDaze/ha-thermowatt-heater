@@ -42,6 +42,14 @@ lights:
   never: [switch.garage]            # the garage door pulse relay
   exclude: []
   exclude_label: hide_from_dashboard
+# The household automation package (in the Tapo Smart Controller repository, household/packages). This only says
+# which light follows which of its rules, so the settings popups show the right helpers. Remove it if the package
+# is not installed: the popups then offer power and brightness only.
+household_automation:
+  lamps: [light.dining_room_light, light.living_room_light, light.bubble_lamp]
+  outside: [switch.front_door_light, switch.garage_outside_lights]
+  toilet: switch.toilet_main_light
+  doors: true
 # Bathrooms: `name` is the display name used by the Tapo Smart Controller (its entity IDs derive from it).
 # `original` are the ORIGINAL device entities the controller reads. Their recorded history is used for the
 # charts, so history is not limited to the v0.3.x installation date.

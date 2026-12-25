@@ -32,6 +32,9 @@ views:
         towel_switch: switch.tapo_smart_controller_main_bathroom_towel_rail_manual_override
         fan_status: sensor.tapo_smart_controller_main_bathroom_fan_status
         towel_status: sensor.tapo_smart_controller_main_bathroom_towel_rail_status
+        fan_duration: number.tapo_smart_controller_main_bathroom_manual_fan_duration
+        towel_duration: number.tapo_smart_controller_main_bathroom_towel_drying_duration
+        towel_cancel: button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule
       - name: Ensuite
         fan_running: binary_sensor.tapo_smart_controller_ensuite_fan_running
         fan_switch: switch.tapo_smart_controller_ensuite_fan_manual_override
@@ -40,6 +43,9 @@ views:
         towel_switch: switch.tapo_smart_controller_ensuite_towel_rail_manual_override
         fan_status: sensor.tapo_smart_controller_ensuite_fan_status
         towel_status: sensor.tapo_smart_controller_ensuite_towel_rail_status
+        fan_duration: number.tapo_smart_controller_ensuite_manual_fan_duration
+        towel_duration: number.tapo_smart_controller_ensuite_towel_drying_duration
+        towel_cancel: button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule
       doors:
         garage_position: sensor.tapo_smart_controller_garage_door_position
         garage_status: sensor.tapo_smart_controller_garage_door_status
@@ -99,6 +105,11 @@ views:
 
         '
       path: system
+    status:
+      tariff: sensor.thermann_shadow_current_tariff
+      price: sensor.thermann_shadow_current_import_price
+      next_change: sensor.thermann_shadow_next_tariff_change
+      tank: sensor.thermann_shadow_bottom_temperature
 - title: Energy
   path: energy
   type: panel
@@ -694,6 +705,9 @@ views:
         background: sensor.tapo_smart_controller_main_bathroom_background_humidity
         fan_duration: number.tapo_smart_controller_main_bathroom_manual_fan_duration
         towel_duration: number.tapo_smart_controller_main_bathroom_towel_drying_duration
+        fan_status: sensor.tapo_smart_controller_main_bathroom_fan_status
+        towel_status: sensor.tapo_smart_controller_main_bathroom_towel_rail_status
+        towel_cancel: button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule
         history:
           hours: 24
           lanes:
@@ -746,6 +760,9 @@ views:
         background: sensor.tapo_smart_controller_ensuite_background_humidity
         fan_duration: number.tapo_smart_controller_ensuite_manual_fan_duration
         towel_duration: number.tapo_smart_controller_ensuite_towel_drying_duration
+        fan_status: sensor.tapo_smart_controller_ensuite_fan_status
+        towel_status: sensor.tapo_smart_controller_ensuite_towel_rail_status
+        towel_cancel: button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule
         history:
           hours: 24
           lanes:
@@ -830,6 +847,7 @@ views:
         type: custom:thermowatt-doors-card
         garage_position: sensor.tapo_smart_controller_garage_door_position
         front_open: binary_sensor.tapo_smart_controller_front_door_open
+        garage_status: sensor.tapo_smart_controller_garage_door_status
       schedule:
         type: custom:thermowatt-controls-card
         controls:
