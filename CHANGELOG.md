@@ -1,5 +1,39 @@
 # Changelog
 
+## Controller 0.19.0: hot water overrides (not released)
+
+- Immediate and scheduled overrides to 62 or 70 °C for 30 minutes to 24 hours, each with an explicit heating
+  permission: free electricity window or paid grid heating. Automatic solar boosting is unchanged. New actions
+  `thermann_shadow.start_override`, `schedule_override` and `cancel_override`, and a *Hot water override* sensor.
+- Overrides survive restarts; expired or missed windows are never started late. The command that lowers the heater
+  afterwards is not blocked by the command limit or request budget, the return stays owed until the heater confirms
+  it, and a delayed return raises a notification that stays until resolved.
+- Hot water page: an override card replaces the 12-hour tile and shows controller mode, heater mode, requested and
+  confirmed temperature and element state separately. The 12-hour buttons keep their entity IDs and behaviour.
+- Limitation: the heater has no device-side timer, so it cannot end an override by itself. An outage or failed
+  command at the end can leave it at the override temperature, in some cases until you act.
+
+## Dashboard: everyday Home page and energy costs (not released)
+
+- Home keeps the power flow, today's energy, seven-day weather and system strip, and adds grid money (today's import
+  cost, export credit and net; yesterday's net), household light tiles, bathroom fan and towel-rail tiles and door
+  status. Hot water details, humidity and temperature, sliders and graphs stay on their own pages.
+- Energy page: cost table for today, yesterday, this week, last week, this month and last month, with historical
+  dated prices, missing hours, the current hour, supply charge and estimated total.
+- Tariff: confirmed Aurora Tariff 93 prices and supply charge from 4 November 2026 (earlier days marked estimated);
+  Energy page shows the tariff, opens the controller's own price settings and records dated changes (administrators,
+  kept in Home Assistant's shared storage). A price changed on the controller applies from today until recorded.
+- Lights come from an explicit household list, plus relay switches labelled `show_as_light`; camera infrared and
+  illuminator lights, fan, towel-rail and garage relays never appear.
+- The power-flow diagram on Home grows to fill its card instead of staying one fixed height.
+- Light names follow Home Assistant (and so the Tapo app); the three fixed bulb names are gone.
+- Device settings popups (lamps, outside lights, toilet, fans, towel rails, door-left-open alert) from a settings
+  button or a long press; a tap still does the quick action. They write to the existing helpers and controller
+  entities and store nothing themselves. Doors stay monitoring only.
+- Large screens scale the whole Home page; short tablet screens compact it so it does not scroll.
+- The controller's settings and EMHASS are not changed.
+- No controller, automation, integration, camera or heater-cloud change. Cost figures read recorder statistics only.
+
 ## Controller 0.18.5 (app 1.5.1 unchanged)
 
 - **Shared energy selector & dashboard parity:** Preserve the shared

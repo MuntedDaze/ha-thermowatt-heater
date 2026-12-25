@@ -231,12 +231,15 @@ function liveKwh(state, dayStart) {
   return Number.isFinite(value) && value >= 0 && Object.hasOwn(ENERGY_UNITS, unit) ? value * ENERGY_UNITS[unit] : null;
 }
 
-export async function loadTodayEnergy(hass, today, timeZone = DEFAULT_TIMEZONE, now = Date.now()) {
-  const dayStart = startOfLocalDay(now, timeZone);
-  const result = { solar: liveKwh((hass.states || {})[today.solar], dayStart), import: null, export: null };
+/**
+ * Kilowatt-hour buckets of the house's cumulative import / export statistics from local time `from` to now: whole hours
+ * from the hourly statistics, the last few hours from the 5-minute statistics. null = no usable statistic.
+ */
+export async function loadHouseBuckets(hass, sources, from, now = Date.now()) {
+  const out = { import: null, export: null };
   const hourEnd = Math.floor(now / HOUR_MS) * HOUR_MS;
-  const ids = ["import", "export"].map((k) => today[k]).filter(Boolean);
-  if (!ids.length) return result;
+  const ids = ["import", "export"].map((k) => sources[k]).filter(Boolean);
+  if (!ids.length) return out;
   const metadata = await withTimeout(hass.callWS({ type: "recorder/get_statistics_metadata", statistic_ids: ids }));
   const factors = {};
   for (const m of Array.isArray(metadata) ? metadata : []) {
@@ -244,26 +247,38 @@ export async function loadTodayEnergy(hass, today, timeZone = DEFAULT_TIMEZONE, 
     if (Object.hasOwn(ENERGY_UNITS, unit) && m.has_sum !== false) factors[m.statistic_id] = ENERGY_UNITS[unit];
   }
   const usable = ids.filter((id) => factors[id] !== undefined);
-  if (!usable.length) return result;
-  const ask = (from, to, period) =>
+  if (!usable.length) return out;
+  const ask = (start, end, period) =>
     withTimeout(
       hass.callWS({
         type: "recorder/statistics_during_period",
-        start_time: new Date(from).toISOString(),
-        end_time: new Date(to).toISOString(),
+        start_time: new Date(start).toISOString(),
+        end_time: new Date(end).toISOString(),
         statistic_ids: usable,
         period,
         types: ["change"],
         units: { energy: "kWh" },
       })
     );
-  const hourly = hourEnd > dayStart ? await ask(dayStart - HOUR_MS, hourEnd, "hour") : {};
-  const fine = await ask(Math.max(dayStart - HOUR_MS, hourEnd - 3 * HOUR_MS), now, "5minute");
+  const hourly = hourEnd > from ? await ask(from - HOUR_MS, hourEnd, "hour") : {};
+  const fine = await ask(Math.max(from - HOUR_MS, hourEnd - 3 * HOUR_MS), now, "5minute");
   for (const key of ["import", "export"]) {
-    const id = today[key];
+    const id = sources[key];
     if (!id || factors[id] === undefined) continue;
     const source = { kind: "energy", factor: 1 };
-    const buckets = mergeBuckets(toBuckets((hourly || {})[id], source, true), toBuckets((fine || {})[id], source, true));
+    out[key] = Object.freeze(mergeBuckets(toBuckets((hourly || {})[id], source, true), toBuckets((fine || {})[id], source, true)));
+  }
+  return out;
+}
+
+export async function loadTodayEnergy(hass, today, timeZone = DEFAULT_TIMEZONE, now = Date.now()) {
+  const dayStart = startOfLocalDay(now, timeZone);
+  const result = { solar: liveKwh((hass.states || {})[today.solar], dayStart), import: null, export: null };
+  const hourEnd = Math.floor(now / HOUR_MS) * HOUR_MS;
+  const house = await loadHouseBuckets(hass, today, dayStart, now);
+  for (const key of ["import", "export"]) {
+    const buckets = house[key];
+    if (!buckets) continue;
     const total = sumKwh(buckets, dayStart, now);
     const cov = coverage(buckets, dayStart, now, now);
     const fineThrough = Math.floor(now / 300e3) * 300e3;
@@ -272,6 +287,205 @@ export async function loadTodayEnergy(hass, today, timeZone = DEFAULT_TIMEZONE, 
     result[key] = total ? { kwh: total.kwh, incomplete: cov.present !== cov.expected || !runningComplete } : null;
   }
   return result;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Tariff changes recorded by the owner. Current prices and the peak schedule are set on the controller; it has
+ * no start date or daily supply charge, so dated changes are kept in Home Assistant's shared frontend storage
+ * (administrators write, every dashboard user reads). They extend the dated list in the dashboard mapping;
+ * a record replaces a listed entry with the same date. Nothing here changes a controller setting.
+ * ---------------------------------------------------------------------------------------------- */
+export const TARIFF_STORE_KEY = "thermowatt_tariff";
+let tariffRevision = 0; // cards reload their statistics when a change is saved in this browser
+
+const TARIFF_FIELDS = [["peak", "Peak import, $ per kWh", 5], ["offpeak", "Off-peak import, $ per kWh", 5], ["feed_in", "Solar feed-in, $ per kWh", 5], ["supply", "Supply charge, $ per day", 20]];
+
+/** A recorded tariff change, or null when any part of it is unusable. */
+export function tariffRecord(raw) {
+  const date = String((raw && raw.effective_from) || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`)) || new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) !== date) return null;
+  const out = { effective_from: date };
+  for (const [key, , max] of TARIFF_FIELDS) {
+    const text = String(raw[key] ?? "").trim();
+    const value = text === "" ? NaN : Number(text);
+    if (!Number.isFinite(value) || value < 0 || value > max) return null;
+    out[key] = value;
+  }
+  return out;
+}
+
+async function storedTariffEntries(hass) {
+  const reply = await hass.callWS({ type: "frontend/get_system_data", key: TARIFF_STORE_KEY });
+  const value = reply ? reply.value : undefined;
+  if (value === null || value === undefined) return [];
+  if (!Array.isArray(value.records)) throw new Error("the stored tariff records have an unexpected format");
+  return value.records;
+}
+
+/** The price configuration with the recorded changes added. */
+export function withTariffRecords(config, records) {
+  if (!records.length) return config;
+  const dates = new Set(records.map((r) => r.effective_from));
+  const merge = (list, make) => [...(list || []).filter((e) => !dates.has(String(e.effective_from))), ...records.map(make)];
+  return {
+    ...config,
+    rates: merge(config.rates, (r) => ({ effective_from: r.effective_from, offpeak: r.offpeak, peak: r.peak })),
+    export_rates: merge(config.export_rates, (r) => ({ effective_from: r.effective_from, offpeak: r.feed_in, peak: r.feed_in })),
+    daily_supply_charge: merge(config.daily_supply_charge, (r) => ({ effective_from: r.effective_from, per_day: r.supply })),
+  };
+}
+
+export async function withRecordedTariff(hass, config) {
+  if (!config.tariff_store) return { config, records: [], error: false };
+  try {
+    const records = (await storedTariffEntries(hass)).map(tariffRecord).filter(Boolean);
+    return { config: withTariffRecords(config, records), records, error: false };
+  } catch {
+    return { config, records: [], error: true };
+  }
+}
+
+let tariffWrites = Promise.resolve();
+
+/**
+ * Add, replace (same date) or remove one record. A failed or unrecognised read throws, so history is never
+ * overwritten; changes from this browser are written one after another.
+ */
+export function saveTariffRecord(hass, date, record) {
+  const write = tariffWrites.then(() => writeTariffRecord(hass, date, record));
+  tariffWrites = write.catch(() => {});
+  return write;
+}
+
+async function writeTariffRecord(hass, date, record) {
+  const kept = (await storedTariffEntries(hass)).filter((entry) => entry && entry.effective_from !== date);
+  const records = (record ? [...kept, record] : kept).sort((a, b) => String(a.effective_from).localeCompare(String(b.effective_from)));
+  await hass.callWS({ type: "frontend/set_system_data", key: TARIFF_STORE_KEY, value: { version: 1, records } });
+  tariffRevision += 1;
+}
+
+/** The controller's current tariff settings as one string: cards reload as soon as any of them changes. */
+export function liveSignature(hass, config) {
+  const live = config && config.live_rates;
+  if (!live) return "";
+  const states = (hass && hass.states) || {};
+  return [live.offpeak, live.peak, live.feed_in, ...Object.keys(live.requires || {})].map((id) => String(states[id]?.state ?? "")).join("|");
+}
+
+/** The controller's price now, or the fallback when it cannot be read. */
+export function livePrice(hass, id, fallback) {
+  const text = String((id && hass?.states?.[id]?.state) ?? "").trim();
+  const value = text === "" ? NaN : Number(text);
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+/** Every dated price in force over time, oldest first: what the Energy page's tariff table shows. */
+export function tariffHistory(config) {
+  const lists = [config.rates, config.export_rates, config.daily_supply_charge].map((list) => (list || []).map((e) => ({ ...e, date: e.effective_from ? String(e.effective_from) : "" })));
+  const dates = [...new Set(lists.flatMap((list) => list.map((e) => e.date)))].sort();
+  const at = (list, date) => list.filter((e) => e.date <= date && e.date === list.filter((x) => x.date <= date).map((x) => x.date).sort().pop())[0];
+  return dates.map((date) => {
+    const [rate, feed, supply] = lists.map((list) => at(list, date));
+    return { date, peak: rate ? Number(rate.peak) : null, offpeak: rate ? Number(rate.offpeak) : null, feed_in: feed ? Number(feed.peak) : null, supply: supply ? Number(supply.per_day) : null };
+  });
+}
+
+/** The peak windows in words, with the clock times during daylight saving when the tariff runs on standard time. */
+export function scheduleText(tariff) {
+  const windows = (tariff && tariff.peak_windows) || [];
+  const later = (time) => `${String((Number(time.slice(0, 2)) + 1) % 24).padStart(2, "0")}${time.slice(2)}`;
+  const list = (shift) => windows.map((w) => `${shift(w.start)}–${shift(w.end)}`).join(" and ");
+  const weekdays = windows.every((w) => (w.days || []).join() === "0,1,2,3,4");
+  const head = `Peak ${weekdays ? "Monday to Friday " : ""}${list((t) => t)}`;
+  const clock = tariff && tariff.clock === "local" ? " local time" : ` standard time (in daylight saving: ${list(later)} on the clock)`;
+  return `${head}${clock}. All other times${weekdays ? " and weekends" : ""} are off-peak.`;
+}
+
+/** Ask for one tariff change. Resolves to a validated record, or null. */
+export function askTariff(initial) {
+  if (confirmationOpen || typeof document === "undefined" || !document.body || !document.body.appendChild) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const host = document.createElement("div");
+    host.setAttribute("data-tw-tariff", "");
+    const root = host.attachShadow({ mode: "open" });
+    const field = (key, label, type) => `<label>${label}<input name="${key}" type="${type}" ${type === "number" ? 'step="any" min="0" inputmode="decimal"' : ""} value="${escapeHtml(String(initial[key] ?? ""))}" required></label>`;
+    root.innerHTML = `<style>
+      .back{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:12px;font-family:var(--paper-font-body1_-_font-family,Roboto,system-ui,sans-serif)}
+      form{max-width:460px;width:100%;box-sizing:border-box;max-height:100%;overflow:auto;background:var(--card-background-color,#1c1c1c);color:var(--primary-text-color,#e1e1e1);border-radius:16px;padding:16px 20px;border:1px solid var(--divider-color,#444);display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px}
+      h2,p,.wide,.btns{grid-column:1/-1;margin:0}
+      h2{font-size:18px;font-weight:600}
+      p{font-size:13.5px;line-height:1.4;color:var(--secondary-text-color,#aaa)}
+      p[role=alert]{color:var(--error-color,#e53935)}
+      label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--secondary-text-color,#aaa)}
+      input{min-width:0;min-height:44px;box-sizing:border-box;padding:0 10px;border-radius:10px;border:1px solid var(--divider-color,#555);background:transparent;color:var(--primary-text-color,#e1e1e1);font-size:16px;color-scheme:dark light}
+      .btns{display:flex;gap:10px;justify-content:flex-end}
+      button{all:unset;box-sizing:border-box;cursor:pointer;min-height:44px;min-width:96px;padding:0 18px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;font-size:15.5px;font-weight:600;background:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 10%,transparent)}
+      button[type=submit]{background:var(--primary-color,#03a9f4);color:var(--text-primary-color,#fff)}
+      button:focus-visible,input:focus-visible{outline:3px solid var(--primary-color,#03a9f4);outline-offset:2px}
+    </style><div class="back"><form role="dialog" aria-modal="true" aria-label="Record a tariff change" novalidate>
+      <h2>Record a tariff change</h2>
+      <p>The prices from this date until the next recorded change. Earlier periods keep their prices. A record with the same date is replaced.</p>
+      <label class="wide">First day these prices applied<input name="effective_from" type="date" value="${escapeHtml(String(initial.effective_from || ""))}" required></label>
+      ${TARIFF_FIELDS.map(([key, label]) => field(key, label, "number")).join("")}
+      <p>Prices include GST (solar feed-in has none). This records costs only: set the current import and feed-in prices on the controller too, and in EMHASS.</p>
+      <p role="alert" hidden></p>
+      <div class="btns"><button type="button" data-answer="no">Cancel</button><button type="submit">Save</button></div>
+    </form></div>`;
+    let done = false;
+    const finish = (answer) => {
+      if (done) return;
+      done = true;
+      confirmationOpen = false;
+      document.removeEventListener("keydown", onKey, true);
+      globalThis.window?.removeEventListener?.("location-changed", onNavigation);
+      host.remove();
+      resolve(answer);
+    };
+    const onNavigation = () => finish(null);
+    const onKey = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        finish(null);
+      }
+    };
+    root.addEventListener("click", (event) => {
+      if (event.target && event.target.closest && event.target.closest("button[data-answer]")) finish(null);
+    });
+    root.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const form = root.querySelector("form");
+      const record = tariffRecord(Object.fromEntries([["effective_from"], ...TARIFF_FIELDS].map(([key]) => [key, form.elements[key].value])));
+      if (record) return finish(record);
+      const alert = root.querySelector("[role=alert]");
+      alert.textContent = `Fill in the date and all four amounts: zero or more, up to ${TARIFF_FIELDS.map(([, label, max]) => `$${max} (${label.split(",")[0].toLowerCase()})`).join(", ")}.`;
+      alert.hidden = false;
+    });
+    document.addEventListener("keydown", onKey, true);
+    globalThis.window?.addEventListener?.("location-changed", onNavigation);
+    document.body.appendChild(host);
+    confirmationOpen = true;
+    const first = root.querySelector && root.querySelector("input");
+    if (first && first.focus) first.focus();
+    host.__tw = { finish, root }; // for tests
+  });
+}
+
+/**
+ * Today's and yesterday's import cost, export credit and net for the Home page, from the same statistics, buckets,
+ * rates and `periodCost` as the Energy page.
+ */
+export async function loadHouseCost(hass, config, now = Date.now()) {
+  const timeZone = config.timezone || DEFAULT_TIMEZONE;
+  const dayStart = startOfLocalDay(now, timeZone);
+  const yesterday = shiftDay(now, -1, timeZone);
+  const tariff = await withRecordedTariff(hass, config);
+  const rates = resolveRates(hass.states || {}, tariff.config, now, timeZone);
+  const house = await loadHouseBuckets(hass, config, yesterday, now);
+  const period = (from, to) =>
+    periodCost({ importBuckets: house.import, exportBuckets: house.export, from, to, now, tariff: config.tariff, rates: rates.rates, exportRates: rates.exportRates, timeZone });
+  const tomorrow = shiftDay(now, 1, timeZone);
+  const supply = supplyCharge(tariff.config.daily_supply_charge, dayStart, tomorrow, now, timeZone);
+  return { today: period(dayStart, tomorrow), yesterday: period(yesterday, dayStart), rates, supply, tariffError: tariff.error, generatedAt: now, dayStart };
 }
 
 /** Solar used directly today: the package figure, only while the package says its daily meters are complete. */
@@ -345,8 +559,8 @@ class ThermowattPowerFlowCard extends Base {
       ? `ha-card{padding:calc(var(--u,11px)*1.15) calc(var(--u,11px)*1.3);gap:calc(var(--u,11px)*.6)}
         .head{min-height:0;gap:calc(var(--u,11px)*.65)}.head ha-icon{--mdc-icon-size:calc(var(--u,11px)*1.9)}
         .title{font-size:max(13.5px,calc(var(--u,11px)*1.12))}.chip{font-size:max(13.5px,calc(var(--u,11px)*1.14));padding:calc(var(--u,11px)*.2) calc(var(--u,11px)*.75)}
-        .flow{flex:none;min-height:0;max-width:none;margin:0;display:flex;align-items:center;justify-content:center}
-        .flow svg{width:auto;max-width:100%;height:calc(var(--u,11px)*17.5)}
+        .flow{flex:1 1 0;min-height:calc(var(--u,11px)*var(--tw-flow-min,17.5));max-width:none;margin:0;position:relative}
+        .flow svg{position:absolute;inset:0;width:100%;height:100%}
         .flow svg text{font-size:17px}.flow svg text:nth-of-type(n+1):not([font-weight]){font-size:16px}
         .kpis{margin-top:0;gap:calc(var(--u,11px)*.45)}
         .kpi{padding:calc(var(--u,11px)*.52) calc(var(--u,11px)*.5);gap:calc(var(--u,11px)*.28);border-radius:calc(var(--u,11px)*1.05)}
@@ -354,7 +568,7 @@ class ThermowattPowerFlowCard extends Base {
         .kpi .val{font-size:clamp(14px,4.1cqw,20px);margin-top:auto;line-height:1.15;white-space:nowrap}
         .kpi .unit{font-size:max(10.5px,.58em);margin-left:.14em}
         @container (max-width:360px){.kpis.k4 .kpi .val{font-size:clamp(18px,6cqw,24px)}}
-        @media (max-width:759px){.flow svg{width:100%;height:auto;max-height:calc(var(--u,11px)*24)}}`
+        @media (max-width:759px){.flow{flex:1 0 auto;min-height:0}.flow svg{position:static;width:100%;height:auto;max-height:calc(var(--u,11px)*24)}}`
       : "";
     this._root.innerHTML =
       `<ha-card><style>${UI_CSS}
@@ -726,7 +940,46 @@ export function prettyEntityName(entityId) {
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : String(entityId);
 }
 
+/** Integrations whose "light" entities belong to a camera (infrared, illuminator, floodlight), not to the household. */
+const CAMERA_PLATFORMS = new Set(["dahua", "onvif", "reolink", "amcrest", "hikvision", "frigate", "unifiprotect", "generic", "ffmpeg", "mjpeg", "tapo_control", "ezviz", "imou", "foscam"]);
+const CAMERA_TEXT = /infra[\s_-]?red|illuminator|camera|night[\s_-]?vision|(^|[\s_.])ir[\s_-]?(light|led|lamp)\b/i;
+const cameraDeviceCache = new WeakMap();
+
+/** Whether an entity is part of the camera / security system: such lights are never shown or switched by the dashboard. */
+// switches of these integrations are controls (fan and towel requests, heater settings), never a household light
+const CONTROL_PLATFORMS = new Set(["tapo_smart_controller", "thermann_shadow"]);
+
+/** A relay that must never be treated as a light: named in `never` (fans, towel rails, garage) or a controller switch. */
+export function isNeverLight(hass, entityId, never = []) {
+  if (never.includes(entityId)) return true;
+  const entry = (hass.entities || {})[entityId] || {};
+  return entityId.startsWith("switch.") && CONTROL_PLATFORMS.has(entry.platform || entry.pl);
+}
+
+export function isCameraEntity(hass, entityId) {
+  const registry = hass.entities || {};
+  const entry = registry[entityId] || {};
+  if (CAMERA_PLATFORMS.has(entry.platform || entry.pl)) return true;
+  const device = entry.device_id || entry.di;
+  if (device) {
+    let cameras = cameraDeviceCache.get(registry);
+    if (!cameras) {
+      cameras = new Set();
+      for (const [id, other] of Object.entries(registry)) if (id.startsWith("camera.")) cameras.add(other.device_id || other.di);
+      cameraDeviceCache.set(registry, cameras);
+    }
+    if (cameras.has(device)) return true;
+  }
+  const state = (hass.states || {})[entityId];
+  return CAMERA_TEXT.test(`${entityId.split(".")[1]} ${(state && state.attributes && state.attributes.friendly_name) || ""}`);
+}
+
+/**
+ * The lights to show. `discover: false` = exactly the household list in `config.lights` (a light or a relay switch),
+ * plus switches the owner labelled `show_as_light`; anything else is listed as not shown.
+ */
 export function discoverLights(hass, config) {
+  const listedOnly = config.discover === false;
   const exclude = new Set((config.exclude || []).map(String));
   const label = config.exclude_label ? String(config.exclude_label) : "";
   const names = config.names || {};
@@ -743,9 +996,14 @@ export function discoverLights(hass, config) {
     seen.add(entityId);
     excluded.push({ entityId, name, reason });
   };
-  const consider = (entityId, pinnedName) => {
+  const never = (config.never || []).map(String);
+  const relayLabelled = (id) => ["switch", "input_boolean"].includes(id.split(".")[0]) && Boolean(showLabel) && labelsOf(registry[id] || {}).includes(showLabel);
+  const consider = (entityId, pinnedName, pinned = false) => {
     if (seen.has(entityId)) return;
-    const state = states[entityId];
+    if (isCameraEntity(hass, entityId) || isNeverLight(hass, entityId, never)) return void seen.add(entityId); // not household lighting: not even listed
+    // listed in the mapping or labelled by the owner: an explicit light keeps its place when unavailable
+    const listed = listedOnly && (pinned || relayLabelled(entityId));
+    const state = states[entityId] || (listed ? { state: "unavailable", attributes: {} } : undefined);
     const entry = registry[entityId] || {};
     const attrs = (state && state.attributes) || {};
     const name = names[entityId] || pinnedName || attrs.friendly_name || prettyEntityName(entityId);
@@ -759,7 +1017,7 @@ export function discoverLights(hass, config) {
     const duplicate = deviceId ? `${deviceId}|${String(name).toLowerCase()}` : null;
     if (duplicate && seenDevice.has(duplicate)) return skip(entityId, name, "A duplicate of a light already shown (same device and name)");
     if (state.state === "unavailable" || state.state === "unknown") {
-      if (!config.show_unavailable) {
+      if (!config.show_unavailable && !listed) { // a listed light keeps its place and says it is unavailable
         unavailable += 1;
         skip(entityId, name, `Currently ${state.state}`);
         return;
@@ -769,22 +1027,25 @@ export function discoverLights(hass, config) {
     if (duplicate) seenDevice.add(duplicate);
     out.push({ entityId, name, state, domain: entityId.split(".")[0] });
   };
-  for (const l of config.lights || []) consider(l.entity, l.name); // pinned first, in the configured order
+  for (const l of config.lights || []) consider(l.entity, l.name, true); // pinned first, in the configured order
   // A switch (a smart plug or relay that powers a lamp) is shown as a light only when the owner gives it the
   // `show_as_light` label: Home Assistant cannot tell a lamp plug from a heater plug, so it is never guessed.
-  const labelled = showLabel
-    ? Object.keys(states).filter((id) => !id.startsWith("light.") && ["switch", "input_boolean"].includes(id.split(".")[0]) && labelsOf(registry[id] || {}).includes(showLabel))
-    : [];
+  const labelled = Object.keys(states).filter((id) => relayLabelled(id) && !isNeverLight(hass, id, never));
   const rest = [...Object.keys(states).filter((id) => id.startsWith("light.")), ...labelled].filter((id) => !seen.has(id));
   const shownName = (id) => String(names[id] || (states[id].attributes || {}).friendly_name || prettyEntityName(id));
   rest.sort((a, b) => shownName(a).localeCompare(shownName(b), undefined, { numeric: true }));
-  for (const id of rest) consider(id, null);
+  for (const id of rest) {
+    if (listedOnly && !labelled.includes(id)) {
+      if (!isCameraEntity(hass, id)) skip(id, shownName(id), "Not in the household light list (add it to the dashboard mapping to show it)");
+      seen.add(id);
+    } else consider(id, null);
+  }
   // Switches that LOOK like lamps but carry no label: never shown automatically, listed as a hint.
   const lampLike = /light|lamp|lantern|downlight|porch|garden|deck|patio|spot/i;
   const settingLike = /auto[-_ ]?(update|off)|power[-_ ]protection|led[-_ ]|night[-_ ]mode|enabled$/i;
   const candidates = [];
   for (const id of Object.keys(states)) {
-    if (!id.startsWith("switch.") || seen.has(id)) continue;
+    if (!id.startsWith("switch.") || seen.has(id) || isCameraEntity(hass, id) || isNeverLight(hass, id, never)) continue;
     // A plug's own settings (TP-Link "Auto-update enabled", "Auto-off"...) are not lamps, whatever the plug is called.
     const entry = registry[id] || {};
     if (entry.entity_category || entry.ec || entry.hidden || entry.hb) continue;
@@ -813,7 +1074,7 @@ export function isDimmable(state) {
 class ThermowattLightsCard extends BaseUi {
   setConfig(config) {
     this._config = { title: "Lights", discover: true, exclude_label: "hide_from_dashboard", show_as_light_label: "show_as_light", ...config };
-    for (const l of this._config.lights || []) if (!l || typeof l.entity !== "string" || !l.entity.startsWith("light.")) throw new Error("every pinned light needs a light entity");
+    for (const l of this._config.lights || []) if (!l || typeof l.entity !== "string" || !/^(light|switch|input_boolean)\./.test(l.entity)) throw new Error("every listed light needs a light or switch entity");
     this._key = null;
   }
 
@@ -826,6 +1087,14 @@ class ThermowattLightsCard extends BaseUi {
     return 3;
   }
 
+  _settings(entityId) {
+    const lights = discoverLights(this._hass, this._config).lights;
+    const light = lights.find((l) => l.entityId === entityId);
+    if (!light) return;
+    const names = Object.fromEntries(lights.map((l) => [l.entityId, l.name]));
+    openSheet(this, { kind: "light", entityId, name: light.name, names, household: this._config.household });
+  }
+
   _render() {
     if (!this._config || !this._hass) return;
     const found = discoverLights(this._hass, this._config);
@@ -835,6 +1104,7 @@ class ThermowattLightsCard extends BaseUi {
     this._key = key;
     if (!this._root) {
       this._root = this.attachShadow({ mode: "open" });
+      bindLongPress(this._root, ".lt-top .lt-n", (name) => this._settings(name.closest(".lt-top").querySelector("button[data-cog]").dataset.cog));
       this._root.addEventListener("click", (event) => {
         const all = event.target.closest("button[data-alloff]");
         if (all && all.dataset && all.dataset.alloff !== undefined) {
@@ -845,6 +1115,8 @@ class ThermowattLightsCard extends BaseUi {
           for (const [domain, ids] of byDomain) sendDashboardService(this, this._hass, domain === "light" ? "light" : "homeassistant", "turn_off", { entity_id: ids });
           return;
         }
+        const cog = event.target.closest("button[data-cog]");
+        if (cog?.dataset.cog) return void this._settings(cog.dataset.cog);
         const tile = event.target.closest("button[data-toggle]");
         if (!tile || tile.disabled) return;
         const id = tile.dataset.toggle;
@@ -883,7 +1155,7 @@ class ThermowattLightsCard extends BaseUi {
       body +=
         `<div class="light${isOn ? " on" : ""}${usable ? "" : " off-line"}">` +
         `<div class="lt-top">${iconHtml(isOn ? "mdi:lightbulb-on" : "mdi:lightbulb-outline")}<span class="lt-n" title="${escapeHtml(l.name)}">${escapeHtml(l.name)}</span><span class="lt-s">${escapeHtml(readout)}</span>` +
-        `<button class="pwr" role="switch" aria-checked="${isOn ? "true" : "false"}" data-toggle="${escapeHtml(l.entityId)}"${usable ? "" : " disabled"} aria-label="${escapeHtml(l.name)}: ${escapeHtml(ariaState)}"></button></div>` +
+        `<button class="pwr" role="switch" aria-checked="${isOn ? "true" : "false"}" data-toggle="${escapeHtml(l.entityId)}"${usable ? "" : " disabled"} aria-label="${escapeHtml(l.name)}: ${escapeHtml(ariaState)}"></button><button class="cog" data-cog="${escapeHtml(l.entityId)}" aria-label="Settings: ${escapeHtml(l.name)}">${iconHtml("mdi:tune-variant")}</button></div>` +
         sliderSlot +
         "</div>";
     }
@@ -905,7 +1177,11 @@ class ThermowattLightsCard extends BaseUi {
       .light{display:flex;flex-direction:column;justify-content:center;gap:6px;padding:10px 14px;border-radius:14px;background:color-mix(in srgb,var(--primary-text-color) 6%,transparent);min-width:0}
       .light.on{background:color-mix(in srgb,var(--state-light-active-color,#ffc107) 20%,transparent)}
       .light.off-line{opacity:.55}
-      .lt-top{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;column-gap:10px;align-items:center;min-height:28px}
+      .lt-top{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto auto;column-gap:10px;align-items:center;min-height:28px}
+      .pwr::after{content:"";position:absolute;inset:-11px -2px}
+      .cog{all:unset;box-sizing:border-box;cursor:pointer;width:48px;height:48px;margin:-10px -8px -10px 0;display:flex;align-items:center;justify-content:center;border-radius:12px}
+      .cog:focus-visible{outline:2px solid var(--primary-color)}.cog ha-icon,.light.on .cog ha-icon{--mdc-icon-size:20px;color:var(--secondary-text-color)}
+      .lt-n{user-select:none;-webkit-user-select:none}
       .lt-top ha-icon{--mdc-icon-size:24px;color:var(--secondary-text-color);flex:none}
       .light.on .lt-top ha-icon{color:var(--state-light-active-color,#ffc107)}
       .lt-n{font-size:16px;font-weight:600;line-height:1.2;color:var(--primary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -961,12 +1237,11 @@ class ThermowattLightsCard extends BaseUi {
 /* ------------------------------------------------------------------------------------------------
  * <thermowatt-home-page>: the everyday Home page for a tablet in landscape (the primary display), as ONE card in a
  * Home Assistant "panel" view. It measures the space the browser really gives it (window height below its own top
- * edge, never the tablet's physical resolution) and lays six cards out to fit WITHOUT scrolling: energy | hot water |
- * weather and doors over bathroom 1 | bathroom 2 | lights. Type scales with the measured height inside a readable
- * range. Below 760 px wide (a phone) it is a single natural-height column. States are read only; the one control it
- * adds is the existing timed manual fan override of each bathroom (switch.turn_on / switch.turn_off on the Tapo
- * Smart Controller's own manual-override switch): it only adds demand, never interrupts automatic extraction, and
- * never touches the towel rail (status only here). Hot-water overrides are NOT offered here.
+ * edge, never the tablet's physical resolution) and fits WITHOUT scrolling: energy flow and grid money on the left,
+ * weather and household tiles on the right, system health underneath. Below 640 px (a phone) it is one column.
+ * Controls: a light tile toggles that light; a bathroom tile uses the Tapo Smart Controller's own timed manual
+ * override (fan run, towel drying) and never a relay or an original device. Doors are monitoring only. Everything
+ * goes through `runAction`.
  * ---------------------------------------------------------------------------------------------- */
 const BAD_STATES = ["unknown", "unavailable", "none", ""];
 const stateOf = (hass, entityId) => hass?.states?.[entityId];
@@ -978,105 +1253,6 @@ const niceText = (value) => {
   const text = String(value).replace(/_/g, " ").trim();
   return text ? text.charAt(0).toUpperCase() + text.slice(1).toLowerCase() : "";
 };
-const clockText = (value, timeZone) => {
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? new Date(ms).toLocaleTimeString("en-AU", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : null;
-};
-
-/** Solar boost for the Home page: Off when the setting is off, else Active / Waiting from the controller's status. */
-export function solarBoostLabel(status, enabledState) {
-  if (String(enabledState || "").toLowerCase() === "off") return { text: "Off", tone: "idle" };
-  switch (String(status || "").trim().toLowerCase()) {
-    case "active":
-      return { text: "Active", tone: "ok" };
-    case "waiting":
-    case "waiting to restart":
-    case "cooldown":
-      return { text: "Waiting", tone: "info" };
-    case "off unconfirmed":
-    case "stopping":
-      return { text: "Stopping", tone: "warn" };
-    default:
-      return { text: "—", tone: "idle" };
-  }
-}
-
-const TARIFF_TEXT = { off_peak: "Off-peak", peak: "Peak", shoulder: "Shoulder" };
-const NEXT_ACTION_TEXT = {
-  parked: "Heater off",
-  baseline_45: "Hold 45 °C",
-  normal_storage_62: "Heat to 62 °C",
-  storage_70: "Solar boost 70 °C",
-};
-
-/** Everything the hot-water card shows, in plain English. A missing value is a dash, never a guess. */
-export function hotWaterModel(hass, c, timeZone = "Australia/Hobart") {
-  const read = (key) => validState(hass, c[key]);
-  const temp = read("temperature");
-  const tempValue = temp && Number.isFinite(Number(temp.state)) ? Number(temp.state) : null;
-  const target = read("target");
-  const targetValue = target && Number.isFinite(Number(target.state)) ? Math.round(Number(target.state)) : null;
-  const mode = read("mode");
-  const auto = stateOf(hass, c.automatic);
-  const operating = read("operating");
-  const tariff = read("tariff");
-  const enabled = stateOf(hass, c.boost_enabled);
-  const boost = solarBoostLabel(read("boost") && read("boost").state, enabled && enabled.state);
-  const nextAction = read("next_action");
-  const autoState = auto ? auto.state : null;
-  // Measured element (dedicated circuit meter), shown only when the meter is mapped.
-  // Distinguishes a healthy but uncommissioned Shelly from an unavailable commissioned meter; unavailable is never idle or zero.
-  const elementSensor = c.element_state ? stateOf(hass, c.element_state) : null;
-  const qualitySensor = c.meter_quality ? stateOf(hass, c.meter_quality) : null;
-  const powerSensor = c.element_power ? stateOf(hass, c.element_power) : null;
-  const watts = readWatts(powerSensor);
-  const todayKwh = c.energy_today ? liveKwh(stateOf(hass, c.energy_today), startOfLocalDay(Date.now(), timeZone)) : null;
-  const elementValue = elementSensor ? String(elementSensor.state).toLowerCase() : null;
-  const qualityValue = qualitySensor ? String(qualitySensor.state).toLowerCase() : null;
-  const uncommissioned = qualityValue === "missing" || qualityValue === "unverified";
-  const element = !c.element_state
-    ? null
-    : elementValue === "on"
-      ? { text: watts === null ? "Heating" : `Heating ${fmtPowerKw(watts / 1000)}`, tone: "ok" }
-      : elementValue === "off"
-        ? { text: watts === null ? "Idle" : `Idle ${fmtPowerKw(watts / 1000)}`, tone: "idle" }
-        : uncommissioned && watts !== null
-          ? { text: `${fmtPowerKw(watts / 1000)} (unqualified)`, tone: "idle" }
-          : { text: "Meter unavailable", tone: "warn" };
-  const boostShort = c.boost_reason ? ((stateOf(hass, c.boost_reason) || {}).attributes || {}).short || null : null;
-  const ageState = c.age ? validState(hass, c.age) : null;
-  const ageMin = ageState && Number.isFinite(Number(ageState.state)) ? Math.round(Number(ageState.state)) : null;
-  const holdState = c.control_state ? String((stateOf(hass, c.control_state) || {}).state || "").toLowerCase() : "";
-  const control =
-    holdState === "fault_locked"
-      ? { text: "Fault: acknowledge", tone: "bad" }
-      : holdState === "owner_override"
-        ? { text: "On hold", tone: "warn" }
-        : operating && operating.state === "guest"
-      ? { text: "12 h override", tone: "warn" }
-      : autoState === "on"
-        ? { text: "Automatic on", tone: "ok" }
-        : autoState === "off"
-          ? { text: "Automatic off", tone: "warn" }
-          : { text: "Status unknown", tone: "idle" };
-  return {
-    temperature: tempValue === null ? null : tempValue.toFixed(1),
-    element,
-    energyToday: todayKwh === null ? null : fmtKwh(todayKwh),
-    ageText: ageMin === null ? null : `updated ${ageMin} min ago${ageMin > 45 ? " (stale)" : ""}`,
-    stale: ageMin !== null && ageMin > 45,
-    boostShort,
-    mode: mode ? niceText(mode.state) : null,
-    target: targetValue,
-    control,
-    tariff: tariff ? { text: TARIFF_TEXT[tariff.state] || niceText(tariff.state), tone: tariff.state === "peak" ? "warn" : tariff.state === "off_peak" ? "ok" : "idle" } : { text: "—", tone: "idle" },
-    boost,
-    lastPoll: read("last_poll") ? clockText(read("last_poll").state, timeZone) : null,
-    nextPoll: read("next_poll") ? clockText(read("next_poll").state, timeZone) : null,
-    nextAction: nextAction ? NEXT_ACTION_TEXT[nextAction.state] || niceText(nextAction.state) : null,
-  };
-}
-
 /** The manual-fan button for one bathroom: run, cancel (with the minutes left) or inert. */
 export function fanButton(manualState, remainingSeconds, configuredMinutes, fanState) {
   const manual = String(manualState || "").toLowerCase();
@@ -1122,71 +1298,937 @@ export function bathroomModel(hass, b) {
   };
 }
 
+/* ------------------------------------------------------------------------------------------------
+ * Household control tiles. A tile shows the CONFIRMED state (the light itself, or the controller's observed relay),
+ * never the tap that was just made. Looks: on | off | ok (closed) | wait | na (unavailable or unknown) | bad (fault).
+ * ---------------------------------------------------------------------------------------------- */
+const isGood = (s) => Boolean(s) && !BAD_STATES.includes(String(s.state).toLowerCase());
+const attrsOf = (s) => (s && s.attributes) || {};
+const secondsLeft = (value) => (Number.isFinite(Number(value)) && Number(value) > 0 ? `${fmtDurationShort(Math.max(60, Number(value)))} left` : null);
+
+function lightTile(hass, light, household) {
+  const mode = lightMode(hass, household, light.entityId);
+  const on = light.state.state === "on";
+  const off = light.state.state === "off";
+  const pct = on && light.domain === "light" && isDimmable(light.state) ? brightnessPct(light.state) : null;
+  return {
+    id: light.entityId,
+    name: light.name,
+    look: on ? "on" : off ? "off" : "na",
+    // full brightness goes without saying once there is something more useful to say
+    sub: [on ? (pct === null || (mode && pct === 100) ? "On" : `On · ${pct}%`) : off ? "Off" : "Unavailable", mode?.text].filter(Boolean).join(" · "),
+    mode: mode?.kind || null,
+    icon: on ? "mdi:lightbulb" : off ? "mdi:lightbulb-outline" : "mdi:lightbulb-question-outline",
+    action: on || off ? { domain: light.domain === "light" ? "light" : "homeassistant", service: "toggle", entity_id: light.entityId } : null,
+    hint: on ? "Tap to turn off" : off ? "Tap to turn on" : "",
+  };
+}
+
+const FAN_ADD_CONFIRM = "The fan is already running by itself. Add a timed run as well? This does not switch the automatic fan off.";
+/** A fault is shown, never commanded: a tap only opens the Bathrooms page. */
+const faultTile = (tile, sub, icon) => ({ ...tile, action: null, nav: "bathrooms", hint: "Tap for the Bathrooms page", look: "bad", sub, icon });
+
+/** The bathroom fan: the observed relay, and the controller's own timed manual override as the only action. */
+function fanTile(hass, b, name) {
+  const running = stateOf(hass, b.fan_running);
+  const manual = stateOf(hass, b.fan_switch);
+  const status = isGood(stateOf(hass, b.fan_status)) ? String(stateOf(hass, b.fan_status).state) : "";
+  const tile = { id: `${b.name}:fan`, name: `${name} fan`, action: null, hint: "" };
+  const requested = isGood(manual) && manual.state === "on";
+  if (status === "fault_relay" || status === "fault_sensor") return faultTile(tile, status === "fault_relay" ? "Relay fault" : "Sensor fault", "mdi:fan-alert");
+  if (isGood(running) && isGood(manual)) {
+    tile.action = { domain: "switch", service: requested ? "turn_off" : "turn_on", entity_id: b.fan_switch };
+    tile.hint = requested ? "Tap to cancel the timed run" : "Tap for a timed run";
+    if (!requested && running.state === "on") {
+      tile.action = { ...tile.action, confirm: FAN_ADD_CONFIRM, confirm_label: "Start timed run" };
+      tile.hint = "Already running by itself. Tap to add a timed run";
+    }
+  }
+  if (!isGood(running)) return { ...tile, look: "na", sub: "Unavailable", icon: "mdi:fan-remove" };
+  if (running.state === "on") {
+    const left = requested ? secondsLeft(attrsOf(manual).remaining_seconds) : null;
+    const origin = attrsOf(running).control_origin;
+    const why = status === "shower_active" ? "Auto · shower" : status === "stabilizing" || status === "cooldown" ? "Auto · drying" : origin === "wall_switch" ? "Wall switch" : origin === "automatic" ? "Auto" : "On";
+    return { ...tile, look: "on", sub: requested ? ["Manual", left].filter(Boolean).join(" · ") : why, mode: requested ? "manual" : null, icon: "mdi:fan" };
+  }
+  return { ...tile, look: "off", sub: requested ? "Requested" : status === "max_runtime_stopped" ? "Stopped: max run" : "Off", icon: "mdi:fan-off" };
+}
+
+/** The towel rail: observed heating, the controller's waiting reason, and its own drying cycle as the only action. */
+function towelTile(hass, b, name) {
+  const heating = stateOf(hass, b.towel_heating);
+  const manual = stateOf(hass, b.towel_switch);
+  const remaining = stateOf(hass, b.towel_remaining);
+  const status = isGood(stateOf(hass, b.towel_status)) ? String(stateOf(hass, b.towel_status).state) : "";
+  const tile = { id: `${b.name}:towel`, name: `${name} towel rail`, action: null, hint: "" };
+  const requested = isGood(manual) && manual.state === "on";
+  if (status === "fault_relay" || (isGood(heating) && attrsOf(heating).relay_mismatch)) return faultTile(tile, status === "fault_relay" ? "Relay fault" : "Check the relay", "mdi:alert");
+  if (isGood(heating) && isGood(manual)) {
+    tile.action = requested
+      ? { domain: "switch", service: "turn_off", entity_id: b.towel_switch }
+      : { domain: "switch", service: "turn_on", entity_id: b.towel_switch, confirm: TOWEL_CONFIRM, confirm_label: "Request drying" };
+    tile.hint = requested ? "Tap to cancel drying" : "Tap to request drying (off-peak only)";
+  }
+  if (!isGood(heating)) return { ...tile, look: "na", sub: "Unavailable", icon: "mdi:radiator-disabled" };
+  const seconds = Number(isGood(remaining) ? attrsOf(remaining).remaining_seconds : attrsOf(heating).remaining_seconds);
+  if (heating.state === "on") {
+    // "Auto" tells a tap apart: it requests a drying cycle, while a requested rail's tap cancels it
+    const time = Number.isFinite(seconds) && seconds > 0 ? fmtDurationShort(Math.max(60, seconds)) : null;
+    const sub = requested ? (time ? `Manual · ${time} left` : "Manual · heating") : time ? `Auto · ${time}` : "Auto · heating";
+    return { ...tile, look: "on", sub, mode: requested ? "manual" : null, icon: "mdi:radiator" };
+  }
+  const waiting = status.startsWith("waiting") || Boolean(attrsOf(heating).waiting_for_off_peak || (isGood(remaining) && attrsOf(remaining).waiting_for_off_peak));
+  if (waiting || requested) {
+    const time = Number.isFinite(seconds) && seconds > 0 ? fmtDurationShort(Math.max(60, seconds)) : null;
+    const blocked = status === "waiting_device_unavailable" ? "rail offline" : status === "waiting_tariff_unknown" ? "tariff unknown" : null;
+    const why = blocked || time || (waiting ? "off-peak" : null);
+    return { ...tile, look: "wait", sub: why ? `Queued · ${why}` : "Requested", icon: "mdi:clock-outline", hint: `${waiting && !blocked ? "Waits for off-peak. " : ""}${tile.hint}` };
+  }
+  return { ...tile, look: "off", sub: "Off", icon: "mdi:radiator-off" };
+}
+
+/** Doors are monitoring only: "Closed" is never presented as "Locked", and there is no action of any kind. */
+function doorTiles(hass, doors) {
+  const garage = stateOf(hass, doors.garage_position);
+  const garageStatus = isGood(stateOf(hass, doors.garage_status)) ? String(stateOf(hass, doors.garage_status).state) : "";
+  const front = stateOf(hass, doors.front_open);
+  const position = isGood(garage) ? garage.state : "";
+  const garageTile = garageStatus.startsWith("fault")
+    ? { look: "bad", sub: "Fault", icon: "mdi:garage-alert" }
+    : position === "Closed"
+      ? { look: "ok", sub: "Closed", icon: "mdi:garage" }
+      : position === "Not closed"
+        ? { look: "on", sub: "Not closed", icon: "mdi:garage-open" }
+        : { look: "na", sub: "Unknown", icon: "mdi:garage-alert" };
+  const state = isGood(front) ? front.state : "";
+  const frontTile =
+    state === "off" ? { look: "ok", sub: "Closed", icon: "mdi:door-closed" } : state === "on" ? { look: "on", sub: "Open", icon: "mdi:door-open" } : { look: "na", sub: "Unknown", icon: "mdi:door" };
+  return [
+    { id: "door:garage", name: "Garage door", action: null, hint: "Monitoring only", ...garageTile },
+    { id: "door:front", name: "Front door", action: null, hint: "Monitoring only", ...frontTile },
+  ];
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Device settings popup: one component for every device, opened from the Home tiles and the detail pages.
+ * It is a view over what Home Assistant already has: the household automation package's helpers and timers,
+ * and the Tapo Smart Controller's own switches, numbers and button. It stores nothing and runs no rules; a
+ * control exists only when its entity exists, and an unavailable one is shown, disabled, never guessed.
+ * ---------------------------------------------------------------------------------------------- */
+const hh = (name) => {
+  const [domain, key] = name.split(".");
+  return `${domain}.household_${key}`;
+};
+export const HOUSEHOLD = Object.fromEntries(
+  Object.entries({
+    lamps_auto: "input_boolean.lamps_auto",
+    lamps_on_offset: "input_number.lamps_on_offset",
+    lamps_off_offset: "input_number.lamps_off_offset",
+    lamp_hours: "binary_sensor.lamp_hours",
+    outside_auto: "input_boolean.outside_auto",
+    outside_mode: "input_select.outside_hours_mode",
+    outside_start: "input_datetime.outside_start",
+    outside_end: "input_datetime.outside_end",
+    outside_hours: "binary_sensor.outside_light_hours",
+    outside_off_delay: "input_number.outside_off_delay",
+    outside_pause_minutes: "input_number.outside_override_minutes",
+    outside_off_timer: "timer.outside_off",
+    outside_pause_timer: "timer.outside_override",
+    toilet_auto: "input_boolean.toilet_auto",
+    toilet_night_on: "input_boolean.toilet_night_on",
+    toilet_off_delay: "input_number.toilet_off_delay",
+    toilet_pause_minutes: "input_number.toilet_override_minutes",
+    toilet_off_timer: "timer.toilet_off",
+    toilet_pause_timer: "timer.toilet_override",
+    door_alert: "input_boolean.door_alert",
+    door_alert_ring: "input_boolean.door_alert_ring",
+    door_alert_delay: "input_number.door_alert_delay",
+    door_alert_start: "input_datetime.door_alert_start",
+    door_alert_end: "input_datetime.door_alert_end",
+    door_alert_send_to: "input_text.door_alert_phone",
+  }).map(([key, id]) => [key, hh(id)])
+);
+const CONTROLLER_OPTIONS_PATH = "/config/integrations/integration/tapo_smart_controller";
+
+/** Which of the household rules a light follows: lamp, outside, toilet, or none. */
+export function householdKind(household, entityId) {
+  if (!household) return null;
+  if ((household.lamps || []).includes(entityId)) return "lamp";
+  if ((household.outside || []).includes(entityId)) return "outside";
+  return household.toilet === entityId ? "toilet" : null;
+}
+
+/** Seconds left on a running Home Assistant timer, else null. */
+export function timerLeft(state, now = Date.now()) {
+  if (!state || state.state !== "active") return null;
+  const end = Date.parse(state.attributes?.finishes_at);
+  return Number.isFinite(end) ? Math.max(0, Math.round((end - now) / 1000)) : null;
+}
+
+export function countdownText(seconds) {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
+  return `${Math.floor(seconds / 3600)}h ${String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")}m`;
+}
+const shortLeft = (seconds) => (seconds < 60 ? `${seconds}s` : `${Math.ceil(seconds / 60)}m`);
+
+/** A household clock time, "19:45", in the household's time zone. */
+export function clockAt(ms, timeZone = DEFAULT_TIMEZONE) {
+  return new Date(ms).toLocaleTimeString("en-AU", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+}
+
+/** When the lamps next go on and off: the same sum as the package's "lamp hours" sensor, for display only. */
+export function lampSchedule(hass, now = Date.now()) {
+  const sun = stateOf(hass, "sun.sun");
+  const next = (eventAttr, offsetId) => {
+    const event = Date.parse(sun?.attributes?.[eventAttr]);
+    const offset = Number(validState(hass, offsetId)?.state);
+    if (!Number.isFinite(event) || !Number.isFinite(offset)) return null;
+    const at = event + offset * 60e3;
+    return [at - 86400e3, at, at + 86400e3].find((t) => t > now) ?? null;
+  };
+  return { on: next("next_setting", HOUSEHOLD.lamps_on_offset), off: next("next_rising", HOUSEHOLD.lamps_off_offset) };
+}
+
+/** Whether a household light is following its rule, was taken over by hand, or is counting down. */
+export function lightMode(hass, household, entityId, now = Date.now()) {
+  const kind = householdKind(household, entityId);
+  if (!kind) return null;
+  const is = (id, value) => stateOf(hass, id)?.state === value;
+  const light = stateOf(hass, entityId)?.state;
+  if (light !== "on" && light !== "off") return null;
+  if (kind === "lamp") {
+    const hours = stateOf(hass, HOUSEHOLD.lamp_hours)?.state;
+    if (!is(HOUSEHOLD.lamps_auto, "on") || (hours !== "on" && hours !== "off")) return null;
+    return hours === light ? { kind: "auto", text: "Auto" } : { kind: "manual", text: "Manual" };
+  }
+  if (!is(HOUSEHOLD[`${kind}_auto`], "on")) return null;
+  const paused = timerLeft(stateOf(hass, HOUSEHOLD[`${kind}_pause_timer`]), now);
+  if (paused !== null) return { kind: "manual", text: `Manual ${shortLeft(paused)}` };
+  const off = timerLeft(stateOf(hass, HOUSEHOLD[`${kind}_off_timer`]), now);
+  if (off !== null && light === "on") return { kind: "timed", text: `Off in ${shortLeft(off)}` };
+  if (kind === "outside") return is(HOUSEHOLD.outside_hours, "on") ? { kind: "auto", text: "Auto" } : null;
+  return { kind: "auto", text: "Auto" };
+}
+
+const unusable = (state) => !state || BAD_STATES.includes(String(state.state).toLowerCase());
+const call = (domain, service, data, extra = {}) => ({ domain, service, data, ...extra });
+
+/** Rows over helper entities: each is null (left out) when Home Assistant has no such entity. */
+function helperRows(hass) {
+  const row = (entityId, build) => {
+    const state = stateOf(hass, entityId);
+    return state ? { id: entityId, disabled: unusable(state), ...build(state) } : null;
+  };
+  return {
+    toggle: (id, label, hint) => row(id, (s) => ({ type: "switch", label, hint, on: s.state === "on", set: (on) => call("input_boolean", on ? "turn_on" : "turn_off", { entity_id: id }) })),
+    number: (id, label, describe, domain = "input_number") => row(id, (s) => {
+      const value = unusable(s) ? null : Number(s.state);
+      const step = Number(s.attributes?.step) || 1;
+      return { type: "stepper", label, value, step, min: Number(s.attributes?.min ?? 0), max: Number(s.attributes?.max ?? 100),
+        text: value === null ? "Unavailable" : describe(value), describe, set: (v) => call(domain, "set_value", { entity_id: id, value: v }) };
+    }),
+    time: (id, label) => row(id, (s) => ({ type: "time", label, value: unusable(s) ? "" : String(s.state).slice(0, 5), set: (v) => call("input_datetime", "set_datetime", { entity_id: id, time: `${v}:00` }) })),
+    select: (id, label, options) => row(id, (s) => {
+      const text = id.startsWith("input_text.");
+      // a text helper nobody has filled in reads "unknown" (or empty): a setting to choose, not a missing one
+      const unset = text && (s.state === "" || s.state === "unknown");
+      const bad = unusable(s) && !unset;
+      return { type: "select", label, disabled: bad, value: bad || unset ? "" : s.state, options: bad ? [["", "Unavailable"]] : options || (s.attributes?.options || []).map((o) => [o, o]), set: (v) => call(id.split(".")[0], text ? "set_value" : "select_option", text ? { entity_id: id, value: v } : { entity_id: id, option: v }) };
+    }),
+  };
+}
+
+const info = (id, label, value, tone) => (value ? { type: "info", id, label, value, tone } : null);
+const section = (title, rows, note) => ({ title, note, rows: rows.filter(Boolean) });
+const NOT_INSTALLED = "Automatic settings appear here once the household automation package is installed.";
+
+function lightSheet(hass, request, now, timeZone) {
+  const id = request.entityId;
+  const state = stateOf(hass, id);
+  const domain = id.split(".")[0];
+  const on = state?.state === "on";
+  const usable = on || state?.state === "off";
+  const service = domain === "light" || domain === "switch" ? domain : "homeassistant";
+  const rows = [{ type: "switch", id: "power", label: "Power", on, disabled: !usable, set: (next) => call(service, next ? "turn_on" : "turn_off", { entity_id: id }) }];
+  const attrs = state?.attributes || {};
+  const modes = attrs.supported_color_modes || [];
+  if (domain === "light" && usable && isDimmable(state)) {
+    const pct = on ? brightnessPct(state) ?? 100 : 100;
+    rows.push({ type: "slider", id: "brightness", label: "Brightness", value: pct, min: 1, max: 100, step: 1, unit: "%", set: (v) => call("light", "turn_on", { entity_id: id, brightness_pct: v }) });
+  }
+  if (domain === "light" && usable && modes.includes("color_temp")) {
+    const min = attrs.min_color_temp_kelvin || 2500;
+    const max = attrs.max_color_temp_kelvin || 6500;
+    rows.push({ type: "slider", id: "warmth", label: "Warm to cool", value: attrs.color_temp_kelvin || min, min, max, step: 100, unit: " K", set: (v) => call("light", "turn_on", { entity_id: id, color_temp_kelvin: v }) });
+  }
+  if (domain === "light" && usable && modes.some((m) => ["hs", "rgb", "rgbw", "rgbww", "xy"].includes(m))) {
+    const colours = [["Red", 0], ["Orange", 30], ["Yellow", 55], ["Green", 120], ["Cyan", 185], ["Blue", 230], ["Purple", 280], ["Pink", 325]];
+    rows.push({ type: "swatches", id: "colour", label: "Colour", options: colours.map(([label, hue]) => ({ label, hue })), set: (i) => call("light", "turn_on", { entity_id: id, hs_color: [colours[i][1], 90] }) });
+  }
+  const sections = [section("", rows)];
+  const household = request.household;
+  const kind = householdKind(household, id);
+  const h = helperRows(hass);
+  const together = (ids) => (ids || []).map((x) => request.names?.[x] || stateOf(hass, x)?.attributes?.friendly_name || x).join(", ");
+  if (kind === "lamp") {
+    const offsetText = (event) => (v) => (v === 0 ? `At ${event}` : `${Math.abs(v)} min ${v < 0 ? "before" : "after"} ${event}`);
+    const next = lampSchedule(hass, now);
+    const auto = stateOf(hass, HOUSEHOLD.lamps_auto);
+    const built = [
+      h.toggle(HOUSEHOLD.lamps_auto, "Automatic schedule"),
+      h.number(HOUSEHOLD.lamps_on_offset, "Turn on", offsetText("sunset")),
+      h.number(HOUSEHOLD.lamps_off_offset, "Turn off", offsetText("sunrise")),
+      auto?.state === "on" ? info("next-on", "Next on", next.on && clockAt(next.on, timeZone)) : null,
+      auto?.state === "on" ? info("next-off", "Next off", next.off && clockAt(next.off, timeZone)) : null,
+    ];
+    sections.push(section("Schedule", built, auto ? `Shared by all lamps: ${together(household.lamps)}. A lamp changed by hand stays that way until the next on or off time.` : NOT_INSTALLED));
+  } else if (kind === "outside" || kind === "toilet") {
+    const auto = stateOf(hass, HOUSEHOLD[`${kind}_auto`]);
+    const paused = timerLeft(stateOf(hass, HOUSEHOLD[`${kind}_pause_timer`]), now);
+    const off = timerLeft(stateOf(hass, HOUSEHOLD[`${kind}_off_timer`]), now);
+    const automatic = auto?.state === "on";
+    const status = !automatic ? [] : [
+      paused === null ? null : info("paused", "Manual override", `Automatic resumes in ${countdownText(paused)}`, "warn"),
+      paused === null ? null : { type: "button", id: "resume", label: "Resume automatic now", call: call("timer", "cancel", { entity_id: HOUSEHOLD[`${kind}_pause_timer`] }) },
+      // the outside lights share one timer: only a light that is on is "switching off"
+      off === null || !on || paused !== null ? null : info("off-in", "Switching off in", countdownText(off)),
+    ];
+    const minutes = (v) => `${v} min`;
+    const pause = (v) => (v === 0 ? "No pause" : `${v} min`);
+    const setTimes = stateOf(hass, HOUSEHOLD.outside_mode)?.state === "Set times";
+    const settings = kind === "outside"
+      ? [
+          h.toggle(HOUSEHOLD.outside_auto, "Automatic"),
+          h.select(HOUSEHOLD.outside_mode, "Works during"),
+          setTimes ? h.time(HOUSEHOLD.outside_start, "From") : null,
+          setTimes ? h.time(HOUSEHOLD.outside_end, "Until") : null,
+          h.number(HOUSEHOLD.outside_off_delay, "Turn off after all clear", minutes),
+          h.number(HOUSEHOLD.outside_pause_minutes, "Manual override lasts", pause),
+        ]
+      : [
+          h.toggle(HOUSEHOLD.toilet_auto, "Automatic"),
+          h.toggle(HOUSEHOLD.toilet_night_on, "Stay on overnight", "On from sunset to sunrise"),
+          h.number(HOUSEHOLD.toilet_off_delay, "Turn off after no motion", minutes),
+          h.number(HOUSEHOLD.toilet_pause_minutes, "Manual override lasts", pause),
+        ];
+    if (status.some(Boolean)) sections.push(section("Right now", status));
+    sections.push(section("Automatic", settings, auto ? (kind === "outside" ? `Shared by ${together(household.outside)}.` : "") : NOT_INSTALLED));
+  }
+  const pct = on && domain === "light" && isDimmable(state) ? brightnessPct(state) : null;
+  const mode = lightMode(hass, household, id, now);
+  return {
+    title: request.name,
+    status: { text: [on ? "On" : state?.state === "off" ? "Off" : "Unavailable", pct === null ? "" : `${pct}%`, mode?.text || ""].filter(Boolean).join(" · "), tone: on ? "on" : usable ? "off" : "na" },
+    sections,
+  };
+}
+
+/** A bathroom device. Its actions are the very ones its Home tile has, confirmations included. */
+function bathroomSheet(hass, request) {
+  const b = request.bathroom;
+  const towel = request.kind === "towel";
+  const tile = (towel ? towelTile : fanTile)(hass, b, String(b.name).replace(/\s*bathroom$/i, "") || String(b.name));
+  const observed = stateOf(hass, towel ? b.towel_heating : b.fan_running);
+  const manual = stateOf(hass, towel ? b.towel_switch : b.fan_switch);
+  const summary = !unusable(observed) ? observed.attributes?.summary : null;
+  const requested = !unusable(manual) && manual.state === "on";
+  const running = !unusable(observed) && observed.state === "on";
+  const remaining = towel ? stateOf(hass, b.towel_remaining) : manual;
+  const seconds = !unusable(remaining) ? Number(remaining.attributes?.remaining_seconds) : NaN;
+  const waiting = towel && Boolean(observed?.attributes?.waiting_for_off_peak || remaining?.attributes?.waiting_for_off_peak);
+  const action = tile.action;
+  const h = helperRows(hass);
+  const durationId = towel ? b.towel_duration : b.fan_duration;
+  // a button reads "unknown" until its first press: only "unavailable" or missing rules it out
+  const button = towel && b.towel_cancel ? stateOf(hass, b.towel_cancel) : null;
+  // not beside "Cancel drying", which already stops the request in hand
+  const cancelSchedule = Boolean(button) && button.state !== "unavailable" && action?.service !== "turn_off" && (waiting || seconds > 0);
+  const now = [
+    info("summary", "Status", summary || (unusable(observed) ? "Unavailable" : running ? "Running" : "Off"), unusable(observed) ? "na" : ""),
+    info("mode", "Control", unusable(manual) ? "Unknown" : requested ? "Manual request" : unusable(observed) ? "Unknown" : running && observed.attributes?.control_origin === "wall_switch" ? "Wall switch" : "Automatic"),
+    Number.isFinite(seconds) && seconds > 0 ? info("left", towel ? "Drying time left" : "Manual time left", `${countdownText(Math.round(seconds))}${waiting ? " · waits for off-peak" : ""}`) : null,
+    action
+      ? { type: "button", id: "action", label: action.service === "turn_off" ? (towel ? "Cancel drying" : "Cancel timed run") : towel ? "Request drying" : "Run fan now", call: call(action.domain, action.service, { entity_id: action.entity_id }, { confirm: action.confirm, confirm_label: action.confirm_label }) }
+      : null,
+    cancelSchedule
+      ? { type: "button", id: "cancel-schedule", label: "Cancel drying schedule", call: call("button", "press", { entity_id: b.towel_cancel }, { confirm: "Cancel the drying this towel rail has scheduled?", confirm_label: "Cancel drying" }) }
+      : null,
+  ];
+  const settings = [
+    durationId
+      ? h.number(durationId, towel ? "Drying length" : "Manual run length", towel ? (v) => `${v} h` : (v) => `${v} min`, "number")
+      : null,
+  ];
+  return {
+    title: tile.name,
+    status: { text: tile.sub, tone: tile.look === "on" ? "on" : tile.look === "na" ? "na" : tile.look === "bad" ? "bad" : "off" },
+    sections: [
+      section("", now),
+      section("Settings", settings, towel ? "Drying runs in off-peak times. The controller keeps its own safety limits." : "The fan also runs by itself after a shower."),
+      section("", [{ type: "link", id: "options", label: "All automatic settings (Tapo Smart Controller)", path: CONTROLLER_OPTIONS_PATH }]),
+    ],
+  };
+}
+
+function doorSheet(hass, request) {
+  const doors = doorTiles(hass, request.doors);
+  const one = request.door ? doors.find((t) => t.id === `door:${request.door}`) : null;
+  const tone = (looks) => (looks.every((look) => look === "ok") ? "ok" : looks.includes("on") ? "on" : "na");
+  const h = helperRows(hass);
+  const notify = Object.keys(hass.services?.notify || {}).filter((n) => n === "persistent_notification" || n.startsWith("mobile_app_"));
+  const current = stateOf(hass, HOUSEHOLD.door_alert_send_to)?.state || "";
+  const nameOf = (service) => {
+    const short = service.replace(/^notify\./, "");
+    return short === "persistent_notification" ? "Home Assistant notification" : `Phone: ${short.replace(/^mobile_app_/, "").replace(/_/g, " ")}`;
+  };
+  const targets = [...new Set([...notify.map((n) => `notify.${n}`), ...(current.startsWith("notify.") ? [current] : [])])];
+  const installed = Boolean(stateOf(hass, HOUSEHOLD.door_alert));
+  const rows = [
+    h.toggle(HOUSEHOLD.door_alert, "Alert when left open"),
+    h.time(HOUSEHOLD.door_alert_start, "From"),
+    h.time(HOUSEHOLD.door_alert_end, "Until"),
+    h.number(HOUSEHOLD.door_alert_delay, "Alert after open for", (v) => `${v} min`),
+    h.toggle(HOUSEHOLD.door_alert_ring, "Sound the hub alarm"),
+    // with nothing saved the box says so, rather than showing the first choice as if it were in use
+    h.select(HOUSEHOLD.door_alert_send_to, "Send to", [...(current.startsWith("notify.") ? [] : [["", "Not set"]]), ...targets.map((t) => [t, nameOf(t)])]),
+  ];
+  return {
+    title: one ? one.name : "Door alerts",
+    status: { text: one ? one.sub : doors.map((t) => `${t.name}: ${t.sub}`).join(" · "), tone: tone((one ? [one] : doors).map((t) => t.look)) },
+    sections: [
+      section("", [], "Monitoring only: there is no open, close or lock control here."),
+      section("Door left open alert", rows, installed ? "Shared by both doors. Tapo Smart Controller's own door alerts are separate." : NOT_INSTALLED),
+      section("", [
+        ...(one ? [{ type: "link", id: "history", label: "Door history", path: request.doors.path || "lights-doors" }] : []),
+        { type: "link", id: "options", label: "Controller door alerts (Tapo Smart Controller)", path: CONTROLLER_OPTIONS_PATH },
+      ]),
+    ],
+  };
+}
+
+/** What the popup shows for one request, from the live states alone. */
+export function sheetModel(hass, request, { now = Date.now(), timeZone = DEFAULT_TIMEZONE } = {}) {
+  if (request.kind === "door") return doorSheet(hass, request);
+  if (request.kind === "fan" || request.kind === "towel") return bathroomSheet(hass, request);
+  return lightSheet(hass, request, now, timeZone);
+}
+
+function sheetRow(row, pending) {
+  const off = row.disabled ? " disabled" : "";
+  const k = escapeHtml(row.id);
+  const lab = (extra = "") => `<span class="lab">${escapeHtml(row.label)}${extra}</span>`;
+  if (row.type === "switch") return `<div class="row">${lab(row.hint ? `<small>${escapeHtml(row.hint)}</small>` : "")}<button class="sw" role="switch" aria-checked="${row.on}" aria-label="${escapeHtml(row.label)}" data-k="${k}" data-do="switch"${off}><i></i><em>${row.disabled ? "Unavailable" : row.on ? "On" : "Off"}</em></button></div>`;
+  if (row.type === "stepper") {
+    const value = pending.has(row.id) ? pending.get(row.id).value : row.value;
+    const text = value === null ? "Unavailable" : row.describe(value);
+    return `<div class="row">${lab(`<small>${escapeHtml(text)}</small>`)}<span class="step"><button data-k="${k}" data-do="down" aria-label="Less: ${escapeHtml(row.label)}"${row.disabled || value <= row.min ? " disabled" : ""}>−</button><button data-k="${k}" data-do="up" aria-label="More: ${escapeHtml(row.label)}"${row.disabled || value >= row.max ? " disabled" : ""}>+</button></span></div>`;
+  }
+  if (row.type === "slider") return `<div class="row col">${lab(`<b>${row.value}${row.unit}</b>`)}<input type="range" min="${row.min}" max="${row.max}" step="${row.step}" value="${row.value}" data-k="${k}" data-do="slider" data-unit="${row.unit}" aria-label="${escapeHtml(row.label)}"${off}></div>`;
+  if (row.type === "swatches") return `<div class="row col">${lab()}<span class="sws">${row.options.map((o, i) => `<button class="dot" style="--h:${o.hue}" data-k="${k}" data-do="swatch" data-i="${i}" aria-label="${escapeHtml(o.label)}" title="${escapeHtml(o.label)}"></button>`).join("")}</span></div>`;
+  if (row.type === "select") return `<label class="row">${lab()}<select data-k="${k}" data-do="select"${off}>${row.options.map(([v, t]) => `<option value="${escapeHtml(v)}"${v === row.value ? " selected" : ""}>${escapeHtml(t)}</option>`).join("")}</select></label>`;
+  if (row.type === "time") return `<label class="row">${lab()}<input type="time" value="${escapeHtml(row.value)}" data-k="${k}" data-do="time"${off}></label>`;
+  if (row.type === "info") return `<div class="row info${row.tone ? ` i-${row.tone}` : ""}">${lab()}<b>${escapeHtml(row.value)}</b></div>`;
+  if (row.type === "button") return `<button class="row wide" data-k="${k}" data-do="button">${escapeHtml(row.label)}</button>`;
+  return `<button class="row wide link" data-k="${k}" data-do="link">${escapeHtml(row.label)} ›</button>`;
+}
+
+const shownSections = (model) => model.sections.filter((s) => s.rows.length || s.note);
+const sectionParts = (section, pending) => [
+  ...(section.title ? [{ key: "_title", html: `<h3>${escapeHtml(section.title)}</h3>` }] : []),
+  ...(section.note ? [{ key: "_note", html: `<p>${escapeHtml(section.note)}</p>` }] : []),
+  ...section.rows.map((row) => ({ key: row.id, html: sheetRow(row, pending) })),
+];
+
+export function sheetHtml(model, pending = new Map()) {
+  return shownSections(model)
+    .map((s) => `<section>${sectionParts(s, pending).map((part) => part.html).join("")}</section>`)
+    .join("");
+}
+
+/** Keyed update of one level of elements. What has not changed is not touched, so an open dropdown, a time
+ *  picker or a press in progress survives a countdown tick. */
+function patchList(parent, items) {
+  const wanted = new Set(items.map((item) => item.key));
+  for (const el of [...parent.children]) if (!wanted.has(el.dataset.key)) el.remove();
+  let at = parent.firstElementChild;
+  for (const item of items) {
+    let el = at?.dataset.key === item.key ? at : null;
+    if (el) at = el.nextElementSibling;
+    else {
+      el = item.make();
+      el.dataset.key = item.key;
+      parent.insertBefore(el, at);
+    }
+    item.paint(el);
+  }
+}
+
+function elementFrom(html) {
+  const holder = document.createElement("template");
+  holder.innerHTML = html;
+  return holder.content.firstElementChild;
+}
+
+const SHEET_CSS = `
+  *{box-sizing:border-box}
+  .back{position:fixed;inset:0;z-index:2147482000;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:16px;font-family:var(--paper-font-body1_-_font-family,Roboto,system-ui,sans-serif)}
+  .box{width:100%;max-width:460px;max-height:calc((100vh - 32px) / var(--z,1));zoom:var(--z,1);display:flex;flex-direction:column;background:var(--card-background-color,#1c1c1c);color:var(--primary-text-color,#e1e1e1);border:1px solid var(--divider-color,#444);border-radius:18px;box-shadow:0 12px 40px rgba(0,0,0,.55);overflow:hidden}
+  header{display:flex;align-items:center;gap:12px;padding:12px 12px 10px 18px;border-bottom:1px solid var(--divider-color,#333)}
+  header div{flex:1;min-width:0}h2{margin:0;font-size:19px;font-weight:600}
+  .state{display:inline-block;margin-top:4px;padding:2px 10px;border-radius:999px;font-size:13.5px;font-weight:600;border:1px solid var(--divider-color,#555)}
+  .s-on{background:#ffc107;border-color:#ffc107;color:#1d1500}.s-ok{border-color:#2e7d32;color:#6fcf73}.s-na{border-style:dashed;color:var(--secondary-text-color,#9e9e9e)}.s-bad{background:#b3261e;border-color:#ff8a80;color:#fff}
+  .body{overflow:auto;padding:4px 18px calc(18px + env(safe-area-inset-bottom));overscroll-behavior:contain;background:linear-gradient(transparent,var(--card-background-color,#1c1c1c) 70%) bottom/100% 36px no-repeat local,radial-gradient(farthest-side at 50% 100%,color-mix(in srgb,var(--primary-text-color,#e1e1e1) 30%,transparent),transparent) bottom/100% 16px no-repeat scroll}
+  section{padding:8px 0}section+section{border-top:1px solid var(--divider-color,#333)}
+  h3{margin:4px 0;font-size:12.5px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color,#9e9e9e)}
+  p{margin:2px 0 6px;font-size:13.5px;line-height:1.4;color:var(--secondary-text-color,#9e9e9e)}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:52px;padding:2px 0}
+  .row.col{flex-direction:column;align-items:stretch;gap:2px;padding:6px 0}.row.col .lab{display:flex;justify-content:space-between;gap:8px}
+  .lab{font-size:15.5px;min-width:0}.lab small{display:block;font-size:13px;color:var(--secondary-text-color,#9e9e9e)}
+  .info b{font-weight:600;text-align:right;font-variant-numeric:tabular-nums}.i-warn b{color:var(--warning-color,#fb8c00)}.i-na b{color:var(--secondary-text-color,#9e9e9e)}
+  button,select,input[type=time]{font:inherit;color:inherit}
+  button{cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+  button:disabled,input:disabled,select:disabled{opacity:.45;cursor:default}
+  .x{width:48px;height:48px;border:0;border-radius:12px;background:transparent;font-size:22px}
+  .sw{display:inline-flex;align-items:center;gap:8px;min-width:96px;min-height:48px;justify-content:flex-end;background:transparent;border:0;padding:0}
+  .sw i{order:2;position:relative;width:52px;height:30px;border-radius:999px;background:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 22%,transparent)}
+  .sw i::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#f0f0f0;transition:transform .15s}
+  .sw[aria-checked=true] i{background:#ffc107}.sw[aria-checked=true] i::after{transform:translateX(22px)}
+  .sw em{font-style:normal;font-size:13.5px;color:var(--secondary-text-color,#9e9e9e)}
+  .step{display:inline-flex;gap:8px}.step button{width:52px;height:48px;border-radius:12px;border:1px solid var(--divider-color,#555);background:transparent;font-size:24px}
+  select,input[type=time]{min-height:48px;min-width:150px;max-width:60%;padding:0 10px;border-radius:12px;border:1px solid var(--divider-color,#555);background:var(--card-background-color,#1c1c1c);color-scheme:dark light}
+  input[type=range]{width:100%;height:48px;accent-color:#ffc107}
+  .sws{display:flex;flex-wrap:wrap;gap:4px}.dot{width:48px;height:48px;border-radius:50%;border:6px solid var(--card-background-color,#1c1c1c);background:hsl(var(--h) 85% 55%)}
+  .wide{width:100%;justify-content:center;min-height:50px;margin-top:6px;border:1px solid var(--divider-color,#555);border-radius:12px;background:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 8%,transparent);font-weight:600}
+  .wide.link{justify-content:space-between;padding:0 14px;font-weight:500;text-align:left}
+  :focus-visible{outline:3px solid var(--primary-color,#03a9f4);outline-offset:2px}
+  @media (max-width:600px){.back{align-items:flex-end;padding:0}.box{max-width:none;border-radius:18px 18px 0 0;max-height:88vh}}
+`;
+
+let openedSheet = null;
+
+/** Open the settings popup over the dashboard. Escape, Android back, the backdrop and the close button leave it. */
+export function openSheet(card, request) {
+  if (openedSheet || typeof document === "undefined" || !document.body?.appendChild || !card?._hass) return null;
+  let previous = document.activeElement;
+  while (previous?.shadowRoot?.activeElement) previous = previous.shadowRoot.activeElement;
+  const host = document.createElement("div");
+  host.setAttribute("data-tw-sheet", "");
+  const root = host.attachShadow({ mode: "open" });
+  root.innerHTML = `<style>${SHEET_CSS}</style><div class="back"><div class="box" role="dialog" aria-modal="true" aria-labelledby="t"><header><div><h2 id="t"></h2><span class="state" role="status"></span></div><button class="x" data-do="close" aria-label="Close">✕</button></header><div class="body"></div></div></div>`;
+  const box = root.querySelector(".box");
+  if (card._zoom > 1) box.style.setProperty("--z", String(Math.min(2, card._zoom)));
+  const body = root.querySelector(".body");
+  const pending = new Map();
+  let model = null;
+  let dragging = false;
+  let downOnBackdrop = false;
+  let done = false;
+  const rowOf = (id) => model.sections.flatMap((s) => s.rows).find((r) => r.id === id);
+  const send = async (command, rowId) => {
+    if (!command) return;
+    if (command.confirm) {
+      if (!(await askConfirm(command.confirm, { confirmLabel: command.confirm_label || "Confirm" }))) return;
+      // the same control must still be offered: a change while the question was open cancels the press
+      if (done || !card.isConnected) return;
+      const now = sheetModel(card._hass, request, {}).sections.flatMap((s) => s.rows).find((r) => r.id === rowId)?.call;
+      if (!now || now.service !== command.service || now.data.entity_id !== command.data.entity_id) return;
+    }
+    if (done || !card.isConnected) return;
+    const sent = await sendDashboardService(card, card._hass, command.domain, command.service, command.data);
+    if (!sent && !done) {
+      pending.delete(rowId);
+      const stale = [...body.querySelectorAll("[data-key]")].find((el) => el.dataset.key === rowId);
+      if (stale) stale.twHtml = ""; // repaint even if in use; render() gives the focus back
+    }
+    render();
+  };
+  const render = () => {
+    if (done) return;
+    if (!card.isConnected) return close();
+    if (dragging) return;
+    model = sheetModel(card._hass, request, { timeZone: card._config?.timezone || DEFAULT_TIMEZONE });
+    for (const [id, p] of pending) if (rowOf(id)?.value === p.value || Date.now() - p.at > 4000) pending.delete(id);
+    const focused = root.activeElement;
+    const mark = focused?.dataset?.k ? [focused.dataset.k, focused.dataset.do, focused.dataset.i] : null;
+    const title = root.querySelector("#t");
+    if (title.textContent !== model.title) title.textContent = model.title;
+    const state = root.querySelector(".state");
+    if (state.textContent !== model.status.text) state.textContent = model.status.text;
+    state.className = `state s-${model.status.tone}`;
+    patchList(body, shownSections(model).map((section) => ({
+      key: `${section.title}#${section.rows[0]?.id || ""}`,
+      make: () => document.createElement("section"),
+      paint: (box) => patchList(box, sectionParts(section, pending).map(({ key, html }) => ({
+        key,
+        make: () => elementFrom(html),
+        paint: (el) => {
+          if (el.twHtml === undefined) return void (el.twHtml = html);
+          // a list or time picker in use is left alone until it loses focus
+          const held = root.activeElement;
+          if (el.twHtml === html || (el.twHtml !== "" && held && el.contains(held) && (held.tagName === "SELECT" || held.type === "time"))) return;
+          const next = elementFrom(html);
+          next.dataset.key = key;
+          next.twHtml = html;
+          el.replaceWith(next);
+        },
+      }))),
+    })));
+    if (mark && !root.activeElement) {
+      const same = [...body.querySelectorAll("[data-k]")].find((el) => el.dataset.k === mark[0] && el.dataset.do === mark[1] && el.dataset.i === mark[2] && !el.disabled);
+      (same || root.querySelector(".x"))?.focus({ preventScroll: true });
+    }
+  };
+  const release = () => (dragging = false);
+  const finish = () => {
+    if (done) return;
+    done = true;
+    openedSheet = null;
+    clearInterval(timer);
+    document.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("popstate", finish);
+    window.removeEventListener("location-changed", finish);
+    for (const type of ["pointerup", "pointercancel"]) window.removeEventListener(type, release);
+    host.remove();
+    previous?.focus?.({ preventScroll: true });
+  };
+  /** Close, give back the history entry, then (if asked) go somewhere. */
+  const close = (then) => {
+    const marked = Boolean(window.history.state?.twSheet);
+    finish();
+    if (!marked) return void then?.();
+    if (then) window.addEventListener("popstate", () => setTimeout(then, 0), { once: true });
+    window.history.back();
+  };
+  const onKey = (event) => {
+    if (confirmationOpen) return; // the confirmation on top of this popup handles its own keys
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    } else if (event.key === "Tab") {
+      const all = [...root.querySelectorAll("button,select,input")].filter((el) => !el.disabled);
+      const at = all.indexOf(root.activeElement);
+      event.preventDefault();
+      all[(at + (event.shiftKey ? -1 : 1) + all.length) % all.length]?.focus();
+    }
+  };
+  root.addEventListener("pointerdown", (event) => {
+    downOnBackdrop = Boolean(event.target.classList?.contains("back"));
+    if (event.target.dataset?.do === "slider") dragging = true;
+  });
+  for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, release);
+  root.addEventListener("click", (event) => {
+    if (event.target.classList?.contains("back")) return void (downOnBackdrop && close());
+    const el = event.target.closest("[data-do]");
+    if (!el || el.disabled) return;
+    const action = el.dataset.do;
+    if (action === "close") return close();
+    const row = rowOf(el.dataset.k);
+    if (!row) return;
+    if (action === "switch") send(row.set(!row.on), row.id);
+    else if (action === "up" || action === "down") {
+      const from = pending.has(row.id) ? pending.get(row.id).value : row.value;
+      const value = Math.min(row.max, Math.max(row.min, Math.round((from + (action === "up" ? row.step : -row.step)) * 100) / 100));
+      pending.set(row.id, { value, at: Date.now() });
+      render();
+      send(row.set(value), row.id);
+    } else if (action === "swatch") send(row.set(Number(el.dataset.i)), row.id);
+    else if (action === "button") send(row.call, row.id);
+    else if (action === "link") close(() => navigateTo(row.path));
+  });
+  root.addEventListener("input", (event) => {
+    if (event.target.dataset.do !== "slider") return;
+    const out = event.target.closest(".row")?.querySelector("b");
+    if (out) out.textContent = `${event.target.value}${event.target.dataset.unit}`;
+  });
+  root.addEventListener("change", (event) => {
+    const el = event.target;
+    const row = el.dataset?.k ? rowOf(el.dataset.k) : null;
+    if (!row || el.disabled) return;
+    dragging = false;
+    if (el.dataset.do === "slider") send(row.set(Number(el.value)), row.id);
+    else if (el.value) send(row.set(el.value), row.id);
+  });
+  document.addEventListener("keydown", onKey, true);
+  document.body.appendChild(host);
+  window.history.pushState({ ...(window.history.state || {}), twSheet: true }, "");
+  window.addEventListener("popstate", finish);
+  window.addEventListener("location-changed", finish);
+  const timer = setInterval(render, 500);
+  openedSheet = { close, root, render };
+  render();
+  root.querySelector(".x")?.focus({ preventScroll: true });
+  return openedSheet;
+}
+
+/** Holding a control for half a second opens its settings; the click that would follow is swallowed. */
+export function bindLongPress(root, selector, onLong) {
+  let timer = null;
+  let start = null;
+  let fired = null;
+  const cancel = () => {
+    clearTimeout(timer);
+    timer = null;
+  };
+  root.addEventListener("pointerdown", (event) => {
+    fired = null;
+    cancel();
+    const target = event.button ? null : event.target.closest(selector);
+    if (!target) return;
+    start = [event.clientX, event.clientY];
+    timer = setTimeout(() => {
+      fired = target;
+      onLong(target);
+    }, 500);
+  });
+  root.addEventListener("pointermove", (event) => {
+    if (timer && Math.hypot(event.clientX - start[0], event.clientY - start[1]) > 10) cancel();
+  });
+  for (const type of ["pointerup", "pointercancel", "pointerleave"]) root.addEventListener(type, cancel);
+  root.addEventListener("keydown", () => (fired = null), true);
+  root.addEventListener("click", (event) => {
+    if (fired && event.target.closest(selector) === fired) {
+      event.stopImmediatePropagation();
+      event.preventDefault();
+    }
+    fired = null;
+  }, true);
+  root.addEventListener("contextmenu", (event) => {
+    if (event.target.closest(selector)) event.preventDefault();
+  });
+}
+
+/** The fixed groups of Home tiles. Positions depend only on the configuration, never on states. */
+export function homeTiles(hass, config) {
+  const lights = discoverLights(hass, { exclude_label: "hide_from_dashboard", show_as_light_label: "show_as_light", ...(config.lights || {}) }).lights;
+  const bathrooms = (config.bathrooms || []).flatMap((b) => {
+    const name = String(b.name).replace(/\s*bathroom$/i, "") || String(b.name);
+    return [fanTile(hass, b, name), towelTile(hass, b, name)];
+  });
+  return [
+    { id: "lights", title: "Lights", tiles: lights.map((light) => lightTile(hass, light, config.household)) },
+    { id: "bathrooms", title: "Bathrooms", tiles: bathrooms },
+    { id: "doors", title: "Doors", tiles: config.doors ? doorTiles(hass, config.doors) : [] },
+  ];
+}
+
+/** The lighting schedule and overrides, in one short line for the Lights heading. */
+export function lightsHint(hass, household, tiles = [], now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  if (!household) return "";
+  const parts = [];
+  const manual = tiles.filter((t) => t.mode === "manual").length;
+  if (manual) parts.push(`${manual} manual`);
+  const auto = (id) => stateOf(hass, id)?.state;
+  if (auto(HOUSEHOLD.lamps_auto) === "on") {
+    const next = lampSchedule(hass, now);
+    if (next.on && next.off) parts.push(`Lamps ${clockAt(next.on, timeZone)}–${clockAt(next.off, timeZone)}`);
+  } else if (auto(HOUSEHOLD.lamps_auto) === "off") parts.push("Lamp schedule off");
+  if (auto(HOUSEHOLD.outside_auto) === "on") {
+    const start = validState(hass, HOUSEHOLD.outside_start)?.state;
+    const end = validState(hass, HOUSEHOLD.outside_end)?.state;
+    if (auto(HOUSEHOLD.outside_mode) === "Set times" && start && end) parts.push(`Outside ${String(start).slice(0, 5)}–${String(end).slice(0, 5)}`);
+    else if (auto(HOUSEHOLD.outside_mode) === "Sunset to sunrise") parts.push("Outside after dark");
+  } else if (auto(HOUSEHOLD.outside_auto) === "off") parts.push("Outside auto off");
+  return parts.join(" · ");
+}
+
+/** The door-left-open alert's window, for the Doors heading. */
+export function doorsHint(hass, household) {
+  const on = household?.doors ? stateOf(hass, HOUSEHOLD.door_alert)?.state : null;
+  if (on === "off") return "Door alert off";
+  const start = validState(hass, HOUSEHOLD.door_alert_start)?.state;
+  const end = validState(hass, HOUSEHOLD.door_alert_end)?.state;
+  return on === "on" && start && end ? `Alert ${String(start).slice(0, 5)}–${String(end).slice(0, 5)}` : "monitoring only";
+}
+
+/** Tariff period, price and next change exactly as the hot water controller publishes them, and the tank
+ * temperature. Nothing is worked out here; an old or missing reading is left out or said to be missing. */
+export function statusFacts(hass, status, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  if (!status) return [];
+  const facts = [];
+  const tariff = validState(hass, status.tariff)?.state;
+  if (status.tariff && stateOf(hass, status.tariff)) {
+    const price = Number(validState(hass, status.price)?.state);
+    const at = Date.parse(validState(hass, status.next_change)?.state);
+    let until = "";
+    if (Number.isFinite(at) && at > now) {
+      const day = localDateKey(at, timeZone) === localDateKey(now, timeZone) ? "" : `${new Date(at).toLocaleDateString("en-AU", { timeZone, weekday: "short" })} `;
+      until = ` until ${day}${clockAt(at, timeZone)}`;
+    }
+    const name = tariff === "peak" ? "Peak" : tariff === "off_peak" ? "Off-peak" : null;
+    facts.push({ id: "tariff", tone: tariff === "peak" ? "warn" : "idle", text: name ? `${name}${Number.isFinite(price) && price > 0 ? ` ${+(price * 100).toFixed(1)}c` : ""}${until}` : "Tariff unknown" });
+  }
+  if (status.tank && stateOf(hass, status.tank)) {
+    const value = Number(validState(hass, status.tank)?.state ?? NaN);
+    facts.push({ id: "tank", tone: "idle", text: Number.isFinite(value) ? `Tank ${Math.round(value)}°` : "Tank: no current reading" });
+  }
+  return facts;
+}
+
+/** The four money figures of the Home page. Money spent is negative; a value that cannot be known is a dash. */
+export function homeMoney(result) {
+  const today = result?.today;
+  const yesterday = result?.yesterday;
+  const part = (hours) => (hours > 0 ? ` · ${hours} h missing` : "");
+  const kwh = (value) => (value === null || value === undefined ? "no data" : `${value.toFixed(value < 10 ? 2 : 1)} kWh`);
+  const item = (id, label, value, assumed, sub) => ({ id, label, text: fmtSigned(value, assumed), cls: moneyClass(value), sub });
+  const total = today && today.net !== null && result.supply ? today.net - result.supply.total : null;
+  return {
+    total: total === null ? null : { text: fmtSigned(total, today.assumed || result.supply.assumed), cls: moneyClass(total) },
+    items: [
+      item("import", "Import cost", today && today.importCost !== null ? -today.importCost : null, today?.importAssumed, today ? `${kwh(today.importKwh)}${part(today.importMissing)}` : "loading"),
+      item("export", "Export credit", today ? today.exportCredit : null, today?.exportAssumed, today ? `${kwh(today.exportKwh)}${part(today.exportMissing)}` : "loading"),
+      item("net", "Net today", today ? today.net : null, today?.assumed, today ? `so far${part(today.missingHours)}` : "loading"),
+      item("yesterday", "Net yesterday", yesterday ? yesterday.net : null, yesterday?.assumed, yesterday ? (yesterday.missingHours > 0 ? `${yesterday.missingHours} h missing` : "full day") : "loading"),
+    ],
+    note: result?.rates?.reason
+      ? `Costs withheld: ${result.rates.reason}.`
+      : [
+          result?.rates?.exportReason ? `Export credit withheld: ${result.rates.exportReason.replace(/ \([^)]*\)$/, "")}.` : "",
+          result?.rates?.shortNote || "",
+          result?.tariffError ? "Recorded tariff changes could not be read." : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+  };
+}
+
+export const MONEY_STALE_MS = 15 * 60e3;
+
+/** What the money card shows now: a failed refresh is said, and old or previous-day figures are withdrawn. */
+export function moneyView(result, { failed = false, loadedAt = 0, now = Date.now(), timeZone = DEFAULT_TIMEZONE } = {}) {
+  if (!result) {
+    const model = homeMoney(null);
+    if (failed) model.note = "The energy statistics could not be read.";
+    return model;
+  }
+  const at = new Date(loadedAt).toLocaleTimeString("en-AU", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  if (now - loadedAt > MONEY_STALE_MS || (result.dayStart !== undefined && startOfLocalDay(now, timeZone) !== result.dayStart)) {
+    const model = homeMoney(null);
+    for (const item of model.items) item.sub = "not updated";
+    model.note = `Figures not updated since ${at}.`;
+    return model;
+  }
+  const model = homeMoney(result);
+  if (failed) model.note = `Latest refresh failed; figures from ${at}.`;
+  return model;
+}
+
 const HOME_CSS = `
   :host{display:block;--u:11px}
   *{box-sizing:border-box}
-  .grid{display:grid;gap:calc(var(--u)*.8);padding:calc(var(--u)*.6) calc(var(--u)*.7);align-content:start;
-    grid-template-columns:minmax(0,1.06fr) minmax(0,1fr) minmax(0,.94fr);grid-template-rows:auto auto auto;
-    grid-template-areas:"energy hot wx" "b0 b1 wx" "strip strip strip"}
-  .grid[data-mode=two]{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"energy hot" "b0 b1" "wx wx" "strip strip"}
-  .grid[data-mode=one]{grid-template-columns:minmax(0,1fr);grid-template-areas:"strip" "energy" "hot" "b0" "b1" "wx"}
-  #c-energy{grid-area:energy}#hotcell{grid-area:hot}#c-wx{grid-area:wx}#c-b0{grid-area:b0}#c-b1{grid-area:b1}#c-strip{grid-area:strip}
-  #c-wx{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:calc(var(--u)*.7)}
-  .grid[data-mode=fit] #c-wx{height:0;min-height:100%}
-  .grid[data-mode=two] #c-wx{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto}
-  .wxa{display:flex;flex-direction:column;gap:calc(var(--u)*.7);min-width:0}
-  #c-wx>thermowatt-lights-card{min-height:calc(var(--u)*9)}
-  .cell{min-width:0;min-height:0;display:flex;flex-direction:column;gap:calc(var(--u)*.7);overflow:hidden}
-  .cell>*{min-height:0}
-  .cell>thermowatt-power-flow-card,.cell>thermowatt-bathroom-card{flex:1}
-  ha-card.pg{flex:1;display:flex;flex-direction:column;gap:calc(var(--u)*.6);padding:calc(var(--u)*1.1) calc(var(--u)*1.3);overflow:hidden;container-type:inline-size;${PALETTE_CSS}
-    --tw-ok:var(--success-color,#43a047);--tw-warn:var(--warning-color,#fb8c00);--tw-bad:var(--error-color,#e53935);--tw-info:var(--primary-color,#03a9f4);--tw-idle:var(--secondary-text-color,#9e9e9e)}
-  ha-card.strip{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:calc(var(--u)*.4) calc(var(--u)*.6);min-width:0;overflow:hidden;padding:calc(var(--u)*.55) calc(var(--u)*1.05);cursor:pointer;
-    --tw-ok:var(--success-color,#43a047);--tw-warn:var(--warning-color,#fb8c00);--tw-bad:var(--error-color,#e53935);--tw-info:var(--primary-color,#03a9f4);--tw-idle:var(--secondary-text-color,#9e9e9e)}
-  .strip ha-icon{--mdc-icon-size:calc(var(--u)*1.8);color:var(--primary-color)}
-  .strip .k{flex:1 1 auto;min-width:0;font-size:max(13px,calc(var(--u)*1.1));font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--secondary-text-color)}
-  .h{display:flex;align-items:center;gap:calc(var(--u)*.6)}
-  .h ha-icon{--mdc-icon-size:calc(var(--u)*1.8);color:var(--primary-color);flex:none}
-  .t{flex:1;min-width:0;font-size:max(13px,calc(var(--u)*1.1));font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  button.nav{all:unset;cursor:pointer;flex:1;min-width:0;display:flex;align-items:center;gap:calc(var(--u)*.4);font-size:max(13px,calc(var(--u)*1.1));font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:max(30px,calc(var(--u)*2.4))}
-  button.nav:hover{color:var(--primary-text-color)}button.nav:focus-visible{outline:2px solid var(--primary-color);border-radius:6px}
-  .chip{display:inline-flex;align-items:center;padding:calc(var(--u)*.2) calc(var(--u)*.7);border-radius:999px;font-size:max(13px,calc(var(--u)*1.1));font-weight:500;white-space:nowrap;color:var(--tw-tone,var(--tw-idle));background:color-mix(in srgb,var(--tw-tone,var(--tw-idle)) 16%,transparent)}
-  .t-ok{--tw-tone:var(--tw-ok)}.t-warn{--tw-tone:var(--tw-warn)}.t-bad{--tw-tone:var(--tw-bad)}.t-info{--tw-tone:var(--tw-info)}.t-idle{--tw-tone:var(--tw-idle)}
-  .big{font-size:calc(var(--u)*3.7);font-weight:500;line-height:1;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--primary-text-color);white-space:nowrap}
-  .big .unit{font-size:.42em;font-weight:400;color:var(--secondary-text-color);margin-left:.15em;letter-spacing:0}
-  .lab{font-size:max(13px,calc(var(--u)*1.08));line-height:1.25;margin-top:calc(var(--u)*.22);color:var(--secondary-text-color)}
-  .lab.warn{color:var(--tw-warn)}
-  .top{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:calc(var(--u)*.8);align-items:start}
-  .top>div{min-width:0}
-  .facts{display:grid;gap:calc(var(--u)*.55) calc(var(--u)*.8);grid-template-columns:repeat(var(--n,2),minmax(0,1fr))}
-  .fact{min-width:0}
-  .fact .k{font-size:max(12.5px,calc(var(--u)*1.02));font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--secondary-text-color)}
-  .fact .v{font-size:max(16px,calc(var(--u)*1.42));font-weight:600;font-variant-numeric:tabular-nums;color:var(--primary-text-color);line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .fact .s{font-size:max(13px,calc(var(--u)*1.06));line-height:1.25;color:var(--secondary-text-color);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .fact.t-ok .v,.fact.t-warn .v,.fact.t-info .v,.fact.t-bad .v{color:var(--tw-tone)}
-  .foot{margin-top:auto;font-size:max(13px,calc(var(--u)*1.04));color:var(--secondary-text-color)}
-  button.ovr{all:unset;box-sizing:border-box;cursor:pointer;margin-top:auto;display:flex;align-items:center;justify-content:center;gap:calc(var(--u)*.55);min-height:max(44px,calc(var(--u)*3.6));padding:0 calc(var(--u)*1.1);border-radius:calc(var(--u)*1.1);font-size:max(15px,calc(var(--u)*1.32));font-weight:600;
-    background:color-mix(in srgb,var(--tw-tone,var(--primary-color)) 16%,transparent);color:var(--tw-tone,var(--primary-color))}
-  button.ovr ha-icon{--mdc-icon-size:calc(var(--u)*1.8)}
-  button.ovr[disabled]{cursor:default;background:color-mix(in srgb,var(--primary-text-color) 8%,transparent);color:var(--secondary-text-color)}
-  button.ovr:focus-visible{outline:2px solid var(--primary-color)}
-  .doorrow{display:flex;align-items:center;gap:calc(var(--u)*.5);flex-wrap:wrap}
-  @container (max-width:250px){.top{grid-template-columns:1fr;row-gap:calc(var(--u)*.5)}.big{font-size:calc(var(--u)*3.3)}}
-  .grid[data-mode=one]{padding-bottom:max(24px,env(safe-area-inset-bottom))}
-  .grid[data-mode=one] .big{font-size:40px}
-  .grid[data-mode=one] ha-card.pg,.grid[data-mode=two] ha-card.pg{flex:none}
+  .grid{display:grid;gap:calc(var(--u)*.7);padding:calc(var(--u)*.55) calc(var(--u)*.7);max-width:1480px;margin:0 auto;
+    grid-template-columns:minmax(0,1.04fr) minmax(0,1fr);grid-template-rows:1fr auto;grid-template-areas:"left right" "strip right"}
+  .grid[data-narrow]{grid-template-columns:minmax(0,.9fr) minmax(0,1fr)}
+  .col{display:flex;flex-direction:column;gap:calc(var(--u)*.7);min-width:0;min-height:0}
+  #left{grid-area:left}#right{grid-area:right}#c-strip{grid-area:strip}
+  .cell{min-width:0;min-height:0;display:flex;flex-direction:column}
+  #c-energy,#c-tiles{flex:1 1 auto}
+  .cell>thermowatt-power-flow-card{flex:1;min-height:0}
+  .grid[data-tight]{gap:calc(var(--u)*.5);padding-block:calc(var(--u)*.3);--tw-flow-min:14;--tw-wx-pad:5px 14px;--tw-wx-gap:3px;--tw-wx-now:32px;--tw-wx-day:20px;--tw-wx-day-pad:2px 2px}
+  .grid[data-tight] .col{gap:calc(var(--u)*.5)}
+  .grid[data-tight] .tg{gap:2px}
+  .grid[data-narrow]{--tw-wx-pad:3px 12px;--tw-wx-gap:2px;--tw-wx-now:28px;--tw-wx-day:18px;--tw-wx-day-pad:1px 2px}
+  .grid[data-narrow] .tr{gap:5px}
+  .grid[data-narrow] .th{min-height:18px}
+  .grid[data-tight] ha-card.pg{padding-block:calc(var(--u)*.3);gap:calc(var(--u)*.25)}
+  .grid[data-tight] .tg button.tile{min-height:48px;padding-block:3px;row-gap:0}
+  .grid:not([data-mode=fit]){grid-template-columns:minmax(0,1fr);grid-template-rows:none;grid-template-areas:none;padding-bottom:max(24px,env(safe-area-inset-bottom))}
+  .grid:not([data-mode=fit]) .col{display:contents}
+  .grid:not([data-mode=fit]) #c-strip{grid-area:auto;order:0}.grid:not([data-mode=fit]) #c-energy{order:1}.grid:not([data-mode=fit]) #c-cost{order:2}.grid:not([data-mode=fit]) #c-tiles{order:3}.grid:not([data-mode=fit]) #c-wx{order:4}
+  ha-card.pg{flex:1;display:flex;flex-direction:column;gap:calc(var(--u)*.55);padding:calc(var(--u)*.85) calc(var(--u)*1.1);overflow:hidden;container-type:inline-size;${PALETTE_CSS}}
+  ha-card.money{flex:none;cursor:pointer}
+  ha-card.money:focus-visible{outline:2px solid var(--primary-color)}
+  .h{display:flex;align-items:center;gap:calc(var(--u)*.6);min-width:0}
+  .h ha-icon{--mdc-icon-size:calc(var(--u)*1.7);color:var(--primary-color);flex:none}
+  .t{flex:1;min-width:0;font-size:max(12.5px,calc(var(--u)*1.05));font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .hint{font-size:max(12px,calc(var(--u)*.98));color:var(--secondary-text-color);white-space:nowrap}
+  .hint b{font-weight:600;color:var(--primary-text-color)}.hint b.neg{color:var(--error-color,#e53935)}.hint b.pos{color:var(--success-color,#43a047)}
+  .figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:calc(var(--u)*.6)}
+  .fig{min-width:0}
+  .fig .k{font-size:max(12px,calc(var(--u)*1));color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .fig .v{font-size:max(19px,calc(var(--u)*1.85));font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--primary-text-color);white-space:nowrap}
+  .fig .v.neg{color:var(--error-color,#e53935)}.fig .v.pos{color:var(--success-color,#43a047)}
+  .fig .s{font-size:max(11.5px,calc(var(--u)*.95));color:var(--secondary-text-color);line-height:1.25}
+  .warn{font-size:max(12px,calc(var(--u)*1));color:var(--warning-color,#fb8c00);line-height:1.3}
+  .tg{display:flex;flex-direction:column;gap:calc(var(--u)*.35);min-height:0;flex:1 1 auto}
+  .tg[data-group=doors]{flex:0 0 auto}
+  .tr{flex:1;display:grid;grid-template-columns:repeat(var(--cols,4),minmax(0,1fr));grid-auto-rows:1fr;gap:max(8px,calc(var(--u)*.65))}
+  .th{all:unset;cursor:pointer;display:flex;align-items:center;gap:calc(var(--u)*.6);min-height:max(22px,calc(var(--u)*1.7))}
+  .th:focus-visible{outline:2px solid var(--primary-color);border-radius:6px}
+  button.tile{all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-columns:auto minmax(0,1fr);align-content:space-between;align-items:center;column-gap:calc(var(--u)*.45);row-gap:calc(var(--u)*.25);
+    min-height:max(64px,calc(var(--u)*5));max-height:calc(var(--u)*10);padding:calc(var(--u)*.55) calc(var(--u)*.65);border-radius:calc(var(--u)*.95);border:2px solid #666b72;background:#0e0f11;color:#ececec;min-width:0;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+  .tile ha-icon{--mdc-icon-size:max(20px,calc(var(--u)*1.85));color:#8b9096}
+  .tile .n{font-size:max(13px,calc(var(--u)*1.08));font-weight:600;line-height:1.25;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+  .tile .s{grid-column:1/-1;font-size:max(12px,calc(var(--u)*1.02));font-variant-numeric:tabular-nums;line-height:1.2;overflow:hidden;color:#b4b8be}.tile .s span{white-space:nowrap}
+  .tile.on{background:#ffc107;border-color:#ffc107;color:#1d1500}.tile.on ha-icon,.tile.on .s{color:#1d1500}
+  .tile.ok{border-color:#2e7d32}.tile.ok ha-icon,.tile.ok .s{color:#6fcf73}
+  .tile.wait{border-color:#f2c024}.tile.wait ha-icon,.tile.wait .s{color:#f2c024}
+  .tile.na{background:color-mix(in srgb,var(--primary-text-color) 7%,transparent);border:2px dashed var(--secondary-text-color,#9e9e9e);color:var(--secondary-text-color)}
+  .tile.na ha-icon,.tile.na .s{color:var(--secondary-text-color)}
+  .tile.bad{background:#b3261e;border-color:#ff8a80;color:#fff}.tile.bad ha-icon,.tile.bad .s{color:#fff}
+  .tile.static{cursor:default}
+  /* a split button: the device on the left, its settings in their own 48 px segment; they never overlap */
+  .tw{display:flex;min-width:0;min-height:0;container-type:inline-size}
+  .tw>button.tile{flex:1;border-radius:calc(var(--u)*.95) 0 0 calc(var(--u)*.95);border-right-width:0;user-select:none;-webkit-user-select:none}
+  .cog{all:unset;box-sizing:border-box;flex:none;width:48px;min-height:48px;display:flex;align-items:center;justify-content:center;cursor:pointer;border:2px solid #666b72;border-radius:0 calc(var(--u)*.95) calc(var(--u)*.95) 0;background:#1b1d21;color:#c9cdd3;-webkit-tap-highlight-color:transparent}
+  .cog ha-icon{--mdc-icon-size:max(20px,calc(var(--u)*1.6));pointer-events:none}
+  .cog:focus-visible{outline:3px solid var(--primary-color);outline-offset:-4px}
+  .cog:active{filter:brightness(1.25)}
+  .tile.on+.cog{background:#e0a800;border-color:#ffc107;border-left:2px solid #1d1500;color:#1d1500}
+  .tile.ok+.cog{border-color:#2e7d32}.tile.wait+.cog{border-color:#f2c024}
+  .tile.na+.cog{background:color-mix(in srgb,var(--primary-text-color) 12%,transparent);border:2px dashed var(--secondary-text-color,#9e9e9e);color:var(--secondary-text-color)}
+  .tile.bad+.cog{background:#8f1e18;border-color:#ff8a80;color:#fff}
+  .tile.manual .s{font-weight:700}
+  .tile.manual .s::before{content:"✋";font-size:.9em;display:inline-block;margin-right:.3em}
+  .tile.on.manual .s::before{filter:brightness(0);opacity:.8}
+  .tg.many .tile{min-height:max(50px,calc(var(--u)*4.1));padding-block:calc(var(--u)*.45);row-gap:0}
+  .tg[data-group=doors] .tile{grid-template-columns:auto minmax(0,1fr) auto;align-content:center;min-height:max(48px,calc(var(--u)*3.6))}
+  .tg[data-group=doors] .tile .s{grid-column:auto;font-weight:600}
+  .tile:focus-visible{outline:3px solid var(--primary-color);outline-offset:1px}
+  button.tile:not(.static):active{filter:brightness(1.18)}
+  .empty{font-size:max(12.5px,calc(var(--u)*1.05));color:var(--secondary-text-color)}
+  .grid[data-mode=one] .tr{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid:not([data-mode=fit]) ha-card.pg{flex:none}
+  @container (max-width:370px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @container (max-width:460px){.h,.th{flex-wrap:wrap;row-gap:2px}.h .t,.th .t{flex:1 0 auto}.hint{white-space:normal}}
+  @container (max-width:230px){.tg[data-group=doors] .tile{grid-template-columns:auto minmax(0,1fr)}.tg[data-group=doors] .tile .s{grid-column:2}}
+  /* a narrow tile gives its width to the words: the state is already in the colour and the text */
+  @container (max-width:225px){.tile ha-icon{display:none}.tile .n{grid-column:1/-1}.tg button.tile{padding-inline:6px}.tg[data-group=doors] .tile .s{grid-column:1/-1}}
+  /* four split buttons need about 140 px each for their names; below that the bathrooms sit two by two */
+  @container (max-width:560px){.tr.four{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  /* long light names need the width of half the card */
+  @container (max-width:490px){.tg[data-group=lights] .tr{grid-template-columns:repeat(2,minmax(0,1fr))}}
 `;
 
 export function homeMode(width) {
-  return width >= 1000 ? "fit" : width >= 640 ? "two" : "one";
+  return width >= 860 ? "fit" : width >= 640 ? "two" : "one";
+}
+
+const MONEY_REFRESH_MS = 5 * 60e3;
+
+export const ZOOM_DESIGN_WIDTH = 1200;
+const ZOOM_MAX = 3;
+/** How much to enlarge the two-column page on a large screen: 1 unless both the width and the height have room. */
+export function homeZoom(width, available, needed) {
+  if (!(width > 0 && available > 0 && needed > 0)) return 1;
+  const zoom = Math.min(ZOOM_MAX, width / ZOOM_DESIGN_WIDTH, available / (needed * 1.02));
+  return zoom > 1.05 ? Math.floor(zoom * 100) / 100 : 1;
 }
 
 class ThermowattHomePage extends BaseUi {
   setConfig(config) {
-    if (!config || !config.flow || !config.hot_water) throw new Error("flow and hot_water are required");
-    this._config = { timezone: "Australia/Hobart", bathrooms: [], ...config };
+    if (!config || !config.flow || !config.tiles) throw new Error("flow and tiles are required");
+    if (config.cost) checkPrices(config.cost);
+    this._config = { timezone: "Australia/Hobart", ...config };
     this._built = false;
     this._keys = {};
+    this._money = null;
+    this._moneyAt = 0;
+    this._moneyLoadedAt = 0;
+    this._moneyError = false;
+    this._moneyLoading = false;
   }
 
   getCardSize() {
@@ -1203,9 +2245,14 @@ class ThermowattHomePage extends BaseUi {
       this._observer.observe(this);
     }
     if (this._built) requestAnimationFrame(() => this._fit());
+    // countdowns and clock-driven facts move on even when no entity changes
+    this._ticker = setInterval(() => {
+      if (this._built && this._hass) this._updateTiles();
+    }, 1000);
   }
 
   disconnectedCallback() {
+    clearInterval(this._ticker);
     window.removeEventListener("resize", this._onResize);
     if (this._observer) {
       this._observer.disconnect();
@@ -1226,25 +2273,54 @@ class ThermowattHomePage extends BaseUi {
     const width = this.clientWidth || window.innerWidth;
     const mode = homeMode(width);
     const grid = this._root.querySelector(".grid");
-    if (grid && grid.dataset.mode !== mode) grid.dataset.mode = mode;
+    if (!grid) return;
+    if (grid.dataset.mode !== mode) grid.dataset.mode = mode;
+    grid.style.minHeight = grid.style.width = grid.style.zoom = "";
+    delete grid.dataset.tight;
+    delete grid.dataset.narrow;
+    this._zoom = 1;
+    this.style.height = "auto";
     if (mode !== "fit") {
-      this.style.height = "auto";
       this.style.setProperty("--u", mode === "one" ? "13px" : "12px");
       return;
     }
     const rect = this.getBoundingClientRect();
     const available = Math.max(280, Math.floor(window.innerHeight - rect.top - 4));
-    this.style.height = "auto";
-    // type scales with the measured width, then shrinks (never below a readable size) until the page fits the height
-    const byWidth = rect.width > 0 ? rect.width / 84 : 14;
-    let u = Math.min(15, Math.max(9.6, byWidth));
-    for (let pass = 0; pass < 4 && grid; pass += 1) {
-      this.style.setProperty("--u", `${u.toFixed(2)}px`);
-      const needed = grid.getBoundingClientRect().height;
-      if (needed <= available + 1 || u <= 9.6) break;
-      u = Math.max(9.6, u * (available / needed) * 0.995);
+    // type scales with the layout width, then shrinks (never below a readable size) until the page fits the height
+    const fitType = (layoutWidth, room) => {
+      let u = Math.min(15, Math.max(9.6, layoutWidth > 0 ? Math.min(layoutWidth, 1480) / 84 : 14));
+      let needed = 0;
+      for (let pass = 0; pass < 5; pass += 1) {
+        this.style.setProperty("--u", `${u.toFixed(2)}px`);
+        needed = grid.getBoundingClientRect().height;
+        if (needed <= room + 1 || u <= 9.6) break;
+        u = Math.max(9.6, u * (room / needed) * 0.995);
+      }
+      return needed;
+    };
+    let room = available;
+    let needed = fitType(rect.width, room);
+    if (needed > room + 1) {
+      // a short screen: give up spacing around the weather and the diagram before anything has to scroll
+      grid.dataset.tight = "";
+      needed = fitType(rect.width, room);
+      if (needed > room + 1) {
+        // still too tall (a tablet with the sidebar open): the tiles take some width from the diagram
+        grid.dataset.narrow = "";
+        needed = fitType(rect.width, room);
+      }
+    } else if (rect.width > ZOOM_DESIGN_WIDTH) {
+      // a large screen: lay out as on a laptop, then enlarge the whole page (diagram, type and tiles together)
+      grid.style.width = `${ZOOM_DESIGN_WIDTH}px`;
+      const zoom = homeZoom(rect.width, available, fitType(ZOOM_DESIGN_WIDTH, Infinity));
+      grid.style.width = zoom > 1 ? `${Math.floor(rect.width / zoom)}px` : "";
+      room = Math.floor(available / zoom);
+      needed = fitType(rect.width / zoom, room);
+      if (zoom > 1) grid.style.zoom = String(zoom);
+      this._zoom = zoom;
     }
-    this.style.setProperty("--u", `${u.toFixed(2)}px`);
+    // a taller screen is used for bigger diagram and tiles, not left empty
+    if (needed < room) grid.style.minHeight = `${Math.min(room, Math.round(needed * 1.3))}px`;
   }
 
   _kid(tag, config, parent) {
@@ -1259,80 +2335,170 @@ class ThermowattHomePage extends BaseUi {
     const c = this._config;
     const root = this.shadowRoot || this.attachShadow({ mode: "open" }); // setConfig can run again on a live element
     this._root = root;
-    const baths = c.bathrooms || [];
     root.innerHTML = `<style>${HOME_CSS}</style><div class="grid" data-mode="fit">
-      <div class="cell" id="c-energy"></div>
-      <div class="cell" id="hotcell"><ha-card class="pg" id="hot"></ha-card></div>
-      <div class="cell" id="c-wx"><div class="wxa" id="wxa"></div></div>
-      ${baths.map((_, i) => `<div class="cell" id="c-b${Math.min(i, 1)}"></div>`).join("")}
+      <div class="col" id="left"><div class="cell" id="c-energy"></div><div class="cell" id="c-cost"></div></div>
+      <div class="col" id="right"><div class="cell" id="c-wx"></div><div class="cell" id="c-tiles"><ha-card class="pg" id="tiles"></ha-card></div></div>
       <div class="cell" id="c-strip"></div>
     </div>`;
+    this._keys = {};
     this._kids = [];
-    // the animated flow diagram, the lights, the weather and the bathrooms are the shared cards, embedded compact
-    this._flow = this._kid("thermowatt-power-flow-card", { ...c.flow, title: c.flow.title || "Energy now", compact: true }, root.getElementById("c-energy"));
-    this._kids.push(this._flow);
-    const wx = root.getElementById("wxa");
-    if (c.weather && c.weather.entity) this._kids.push(this._kid("thermowatt-weather-card", { timezone: c.timezone, ...c.weather }, wx));
-    else wx.insertAdjacentHTML("afterbegin", '<ha-card class="pg"><div class="lab">Weather is not configured.</div></ha-card>');
-    wx.insertAdjacentHTML("beforeend", '<ha-card class="strip" id="doors"></ha-card>');
-    this._lights = this._kid("thermowatt-lights-card", { ...(c.lights || { discover: true }), compact: true, title: "Lights" }, root.getElementById("c-wx"));
-    this._kids.push(this._lights);
-    baths.forEach((b, i) => this._kids.push(this._kid("thermowatt-bathroom-card", { ...b, compact: true, timezone: c.timezone }, root.getElementById(`c-b${Math.min(i, 1)}`))));
+    // the animated flow diagram, the weather and the system strip are the shared cards, embedded compact
+    this._kids.push(this._kid("thermowatt-power-flow-card", { ...c.flow, title: c.flow.title || "Energy now", compact: true }, root.getElementById("c-energy")));
+    const wx = root.getElementById("c-wx");
+    if (c.weather && c.weather.entity) this._kids.push(this._kid("thermowatt-weather-card", { timezone: c.timezone, days: 7, ...c.weather }, wx));
+    else wx.insertAdjacentHTML("afterbegin", '<ha-card class="pg"><div class="empty">Weather is not configured.</div></ha-card>');
+    if (c.cost) {
+      root.getElementById("c-cost").insertAdjacentHTML("beforeend", `<ha-card class="pg money" id="money" data-nav="${escapeHtml(c.cost.path || "energy")}" tabindex="0" role="link" aria-label="Grid money. Open the Energy page"></ha-card>`);
+    }
     if (c.health && c.health.template) this._kids.push(this._kid("thermowatt-attention-strip", { template: c.health.template, path: c.health.path }, root.getElementById("c-strip")));
     if (!this._wired) {
       this._wired = true;
+      bindLongPress(root, "button[data-tile]", (tile) => this._settings(tile.dataset.tile));
       root.addEventListener("click", (event) => {
-        const nav = event.target.closest("button[data-nav]");
+        const nav = event.target.closest("[data-nav]");
         if (nav) return navigateTo(nav.dataset.nav);
-        const doors = event.target.closest("#doors");
-        if (doors && this._config.nav && this._config.nav.doors) return navigateTo(this._config.nav.doors);
-        const override = event.target.closest("button[data-override]");
-        if (override && !override.disabled) {
-          const view = this._override;
-          if (view?.action) runAction(this._hass, view.action, { card: this, stillAllowed: () => this._override?.action === view.action });
-        }
+        const cog = event.target.closest("button[data-cog]");
+        if (cog) return this._settings(cog.dataset.cog);
+        const tile = event.target.closest("button[data-tile]");
+        if (tile) this._tap(tile.dataset.tile);
+      });
+      root.addEventListener("keydown", (event) => {
+        const nav = event.key === "Enter" && event.target.closest("ha-card[data-nav]");
+        if (nav) navigateTo(nav.dataset.nav);
       });
     }
     requestAnimationFrame(() => this._fit());
   }
 
-  _set(id, key, html) {
-    if (this._keys[id] === key) return;
-    this._keys[id] = key;
-    this._root.getElementById(id).innerHTML = html;
+  /** The popup for a tile: a light, a bathroom device or a door. */
+  _request(id) {
+    const tiles = this._config.tiles;
+    const tile = this._tiles?.get(id);
+    if (!tile) return null;
+    if (id.startsWith("door:")) return { kind: "door", door: id.slice(5), doors: tiles.doors, household: tiles.household };
+    const [name, kind] = id.split(":");
+    const bathroom = (tiles.bathrooms || []).find((b) => b.name === name);
+    if (bathroom && (kind === "fan" || kind === "towel")) return { kind, bathroom };
+    const names = Object.fromEntries([...this._tiles.values()].map((t) => [t.id, t.name]));
+    return { kind: "light", entityId: id, name: tile.name, names, household: tiles.household };
+  }
+
+  _settings(id) {
+    const request = this._request(id);
+    if (request) openSheet(this, request);
+  }
+
+  _tap(id) {
+    const tile = this._tiles?.get(id);
+    if (!tile) return;
+    if (id.startsWith("door:")) return void (this._config.tiles.doors?.path && navigateTo(this._config.tiles.doors.path));
+    if (tile.nav) return void navigateTo(tile.nav);
+    const action = tile.action;
+    if (!action) return;
+    // still the same control and direction after any confirmation: a state change in between cancels the tap
+    runAction(this._hass, action, {
+      card: this,
+      stillAllowed: () => {
+        const now = this._tiles.get(id)?.action;
+        return Boolean(now) && now.entity_id === action.entity_id && now.service === action.service;
+      },
+    });
+  }
+
+  _updateTiles() {
+    const facts = statusFacts(this._hass, this._config.status, Date.now(), this._config.timezone);
+    for (const kid of this._kids || []) kid.facts = facts;
+    const groups = homeTiles(this._hass, this._config.tiles);
+    this._tiles = new Map(groups.flatMap((g) => g.tiles.map((t) => [t.id, t])));
+    const card = this._root.getElementById("tiles");
+    const layout = JSON.stringify(groups.map((g) => [g.id, g.tiles.map((t) => t.id)]));
+    if (this._keys.layout !== layout) {
+      // the buttons are created once per configuration, so a state change never moves a tile or drops a tap
+      this._keys = { money: this._keys.money, layout };
+      card.innerHTML = groups
+        .map((g) => {
+          const n = g.tiles.length;
+          const cols = g.id === "doors" ? 2 : g.id !== "lights" ? 4 : n === 5 || n === 6 ? 3 : Math.min(4, Math.max(3, n));
+          const body = g.tiles.length
+            ? `<div class="tr${cols === 4 ? " four" : ""}" style="--cols:${cols}">${g.tiles.map((t) => `<div class="tw"><button type="button" class="tile" data-tile="${escapeHtml(t.id)}"></button><button type="button" class="cog" data-cog="${escapeHtml(t.id)}" aria-label="Settings: ${escapeHtml(t.name)}"><ha-icon icon="mdi:tune-variant"></ha-icon></button></div>`).join("")}</div>`
+            : '<div class="empty">None configured.</div>';
+          const path = g.id === "bathrooms" ? "bathrooms" : this._config.tiles.doors?.path || "lights-doors";
+          const head = `<button type="button" class="th" data-nav="${escapeHtml(path)}"><span class="t">${escapeHtml(g.title)}</span><span class="hint" data-hint="${g.id}">›</span></button>`;
+          return `<div class="tg${g.id === "lights" && n > 4 ? " many" : ""}" data-group="${g.id}">${head}${body}</div>`;
+        })
+        .join("");
+    }
+    const household = this._config.tiles.household;
+    const hints = {
+      lights: lightsHint(this._hass, household, groups[0].tiles, Date.now(), this._config.timezone),
+      doors: doorsHint(this._hass, household),
+    };
+    for (const el of card.querySelectorAll("[data-hint]")) {
+      const text = [hints[el.dataset.hint], "›"].filter(Boolean).join(" ");
+      if (el.textContent !== text) el.textContent = text;
+    }
+    const buttons = new Map([...card.querySelectorAll("button[data-tile]")].map((b) => [b.dataset.tile, b]));
+    for (const [id, t] of this._tiles) {
+      const key = JSON.stringify([t.name, t.look, t.sub, t.icon, Boolean(t.action), t.hint, t.mode]);
+      const button = buttons.get(id);
+      if (!button || this._keys[id] === key) continue;
+      this._keys[id] = key;
+      const inert = !t.action && !t.nav && !id.startsWith("door:");
+      button.className = `tile ${t.look}${inert ? " static" : ""}${t.mode === "manual" ? " manual" : ""}`;
+      button.setAttribute("aria-disabled", inert ? "true" : "false");
+      button.setAttribute("aria-label", `${t.name}: ${t.sub}${t.hint ? `. ${t.hint}` : ""}`);
+      button.innerHTML = `${iconHtml(t.icon)}<span class="n">${escapeHtml(t.name)}</span><span class="s">${t.sub.split(" · ").map((part) => `<span>${escapeHtml(part)}</span>`).join(" · ")}</span>`;
+    }
+  }
+
+  _paintMoney() {
+    const card = this._root.getElementById("money");
+    if (!card) return;
+    const model = moneyView(this._money, { failed: this._moneyError, loadedAt: this._moneyLoadedAt, timeZone: this._config.timezone });
+    const key = JSON.stringify(model);
+    if (this._keys.money === key) return;
+    this._keys.money = key;
+    card.innerHTML =
+      `<div class="h">${iconHtml("mdi:cash-multiple")}<div class="t">Grid money${model.total ? " · energy only" : ""}</div>${model.total ? `<span class="hint" data-money="total">Today with supply <b class="${model.total.cls}">${escapeHtml(model.total.text)}</b> ›</span>` : '<span class="hint">variable energy only ›</span>'}</div>` +
+      `<div class="figs">${model.items.map((i) => `<div class="fig" data-money="${i.id}"><div class="k">${escapeHtml(i.label)}</div><div class="v ${i.cls}">${escapeHtml(i.text)}</div><div class="s">${escapeHtml(i.sub)}</div></div>`).join("")}</div>` +
+      (model.note ? `<div class="warn">${escapeHtml(model.note)}</div>` : "");
+    this._fit();
+  }
+
+  /** Recorder statistics only (never the heater's cloud): at most every five minutes, and again after midnight. */
+  _loadMoney() {
+    const cost = this._config.cost;
+    if (!cost || this._moneyLoading || typeof this._hass.callWS !== "function") return;
+    const now = Date.now();
+    const newDay = this._money && startOfLocalDay(now, this._config.timezone) !== this._money.dayStart;
+    const live = liveSignature(this._hass, cost);
+    const changed = this._moneyRevision !== tariffRevision || this._moneyLive !== live;
+    if (!newDay && !changed && this._moneyAt && now - this._moneyAt < (this._moneyError ? 60e3 : MONEY_REFRESH_MS)) return;
+    this._moneyRevision = tariffRevision;
+    this._moneyLive = live;
+    if (newDay) this._money = null; // yesterday's figures are never shown as today's
+    this._moneyLoading = true;
+    loadHouseCost(this._hass, { timezone: this._config.timezone, ...cost }, now)
+      .then((result) => {
+        this._money = result;
+        this._moneyLoadedAt = Date.now();
+        this._moneyError = false;
+      })
+      .catch(() => {
+        this._moneyError = true;
+      })
+      .finally(() => {
+        this._moneyAt = Date.now();
+        this._moneyLoading = false;
+        this._paintMoney();
+      });
   }
 
   _update() {
-    const hass = this._hass;
-    const c = this._config;
-    for (const kid of this._kids) kid.hass = hass;
-    const hw = hotWaterModel(hass, c.hot_water, c.timezone);
-    const fact = (k, v, tone, sub) => `<div class="fact${toneClass(tone)}"><div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(v ?? "—")}</div>${sub ? `<div class="s">${escapeHtml(sub)}</div>` : ""}</div>`;
-    const heater = `${hw.mode ?? "—"}${hw.target === null ? "" : ` · ${hw.target} °C`}`;
-    const element = hw.element ? fact("Element", hw.element.text, hw.element.tone, hw.energyToday === null ? null : `Today ${hw.energyToday}`) : fact("Heater", heater, null, null);
-    // the 12-hour override: the same authorised controller action as the Hot water page, with its confirmation
-    const ovr = c.hot_water.override ? controlView(hass, c.hot_water.override) : null;
-    this._override = ovr;
-    const ovrLabel = !ovr ? null : ovr.value === "ON" ? "12 h override on · tap to cancel" : ovr.value === "OFF" ? "12 h 62 °C override" : `12 h override: ${ovr.value || "unavailable"}`;
-    const ovrButton = ovr ? `<button class="ovr${toneClass(ovr.value === "ON" ? "warn" : "info")}" data-override${ovr.action ? "" : " disabled"}>${iconHtml("mdi:water-boiler")}${escapeHtml(ovrLabel)}</button>` : "";
-    this._set(
-      "hot",
-      JSON.stringify([hw, ovr && [ovr.value, Boolean(ovr.action)], c.nav && c.nav.hot_water]),
-      `<div class="h">${iconHtml("mdi:water-boiler")}${c.nav && c.nav.hot_water ? `<button class="nav" data-nav="${escapeHtml(c.nav.hot_water)}" aria-label="Open Hot water">Hot water ›</button>` : '<div class="t">Hot water</div>'}<span class="chip${toneClass(hw.control.tone)}">${escapeHtml(hw.control.text)}</span></div>
-       <div class="top"><div><div class="big">${escapeHtml(hw.temperature ?? "—")}${hw.temperature === null ? "" : '<span class="unit">°C</span>'}</div><div class="lab${hw.stale ? " warn" : ""}">Bottom tank${hw.ageText ? ` · ${escapeHtml(hw.ageText)}` : ""}</div></div>
-       <div class="facts" style="--n:1">${element}</div></div>
-       <div class="facts" style="--n:2">${fact("Heater", heater, null, null)}${fact("Tariff", hw.tariff.text, hw.tariff.tone)}${fact("Solar boost", hw.boost.text, hw.boost.tone, hw.boostShort)}${fact("Next", hw.nextAction, null, hw.nextPoll ? `poll ${hw.nextPoll}` : null)}</div>${ovrButton}`
-    );
-    const doors = c.doors || {};
-    const garage = validState(hass, doors.garage_position);
-    const front = stateOf(hass, doors.front_open);
-    const garageText = garage && garage.state === "Closed" ? { v: "closed", t: "ok" } : garage && garage.state === "Not closed" ? { v: "not closed", t: "warn" } : { v: "unknown", t: "idle" };
-    const frontText = front && front.state === "off" ? { v: "closed", t: "ok" } : front && front.state === "on" ? { v: "open", t: "warn" } : { v: "unknown", t: "idle" };
-    this._set(
-      "doors",
-      JSON.stringify([garageText, frontText]),
-      `${iconHtml("mdi:shield-home")}<span class="k">Doors</span><span class="chip${toneClass(garageText.t)}">Garage ${garageText.v}</span><span class="chip${toneClass(frontText.t)}">Front ${frontText.v}</span>`
-    );
+    for (const kid of this._kids) kid.hass = this._hass;
+    this._updateTiles();
+    this._loadMoney();
+    this._paintMoney();
   }
 }
 
@@ -1499,7 +2665,7 @@ export function ratesAt(ms, rates, timeZone = DEFAULT_TIMEZONE) {
   let chosen = null;
   for (const r of ordered) if (dateOf(r) === "" || dateOf(r) <= day) chosen = r;
   if (!chosen) return { ...ordered[0], assumed: true }; // before the earliest dated price
-  return { ...chosen, assumed: dateOf(chosen) === "" };
+  return { ...chosen, assumed: dateOf(chosen) === "" || Boolean(chosen.unconfirmed) };
 }
 
 const ENERGY_UNITS = { kwh: 1, wh: 0.001, mwh: 1000 };
@@ -2295,6 +3461,36 @@ const escapeHtml = (text) =>
   String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 const DE_CSS = `
+  table.cost{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  table.cost th,table.cost td{padding:7px 4px;text-align:right;border-top:1px solid var(--divider-color,#3a3a3a);white-space:nowrap}
+  table.cost thead th{border-top:0;font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--secondary-text-color);white-space:normal}
+  table.cost th[scope=row]{text-align:left;font-weight:500;font-size:14px;color:var(--primary-text-color)}
+  table.cost small{display:block;font-size:12px;font-weight:400;color:var(--secondary-text-color)}
+  table.cost small.part{display:inline-block}
+  .tariff{border-top:1px solid var(--divider-color,#3a3a3a);margin-top:12px;padding-top:4px}
+  .tprices{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
+  .tprice{all:unset;box-sizing:border-box;display:flex;flex-direction:column;min-height:48px;padding:6px 10px;border-radius:10px;background:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 7%,transparent);font-size:12px;color:var(--secondary-text-color)}
+  .tprice b{font-size:16px;color:var(--primary-text-color);font-variant-numeric:tabular-nums}
+  button.tprice,.tbtn,.tremove{cursor:pointer}
+  .tbtns{display:flex;flex-wrap:wrap;gap:8px}
+  .tbtn{all:unset;box-sizing:border-box;cursor:pointer;min-height:44px;padding:0 16px;border-radius:12px;display:inline-flex;align-items:center;font-size:14px;font-weight:600;background:color-mix(in srgb,var(--primary-color,#03a9f4) 22%,transparent);color:var(--primary-text-color)}
+  .tremove{all:unset;cursor:pointer;min-height:44px;padding:0 8px;color:var(--error-color,#e53935);font-size:13px}
+  button.tprice:focus-visible,.tbtn:focus-visible,.tremove:focus-visible{outline:3px solid var(--primary-color,#03a9f4);outline-offset:2px}
+  table.cost.thist td,table.cost.thist th{font-size:13px}
+  .scroll:has(> table.cost){container-type:inline-size}
+  @container (max-width:520px){
+    table.cost,table.cost tbody{display:block}
+    table.cost thead{display:none}
+    table.cost tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:6px;padding:8px 0;border-top:1px solid var(--divider-color,#3a3a3a)}
+    table.cost th,table.cost td{border-top:0;padding:3px 0;text-align:left;white-space:normal}
+    table.cost th[scope=row],table.cost td.none{grid-column:1/-1}
+    table.cost td[data-label]::before{content:attr(data-label);display:block;font-size:11.5px;color:var(--secondary-text-color)}
+  }
+  table.cost tr.sel th[scope=row]{color:var(--primary-color)}
+  table.cost td.none{text-align:left;color:var(--secondary-text-color);font-size:13px;white-space:normal}
+  table.cost .money{font-size:15.5px;font-weight:600;color:var(--primary-text-color)}
+  .money.neg{color:var(--error-color,#e53935)}.money.pos{color:var(--success-color,#43a047)}
+  table.cost .money.neg{color:var(--error-color,#e53935)}table.cost .money.pos{color:var(--success-color,#43a047)}
   .toggle{display:flex;gap:6px}
   .toggle button{all:unset;cursor:pointer;font-size:14px;padding:5px 14px;border:1px solid var(--divider-color,#555);border-radius:999px;color:var(--primary-text-color)}
   .toggle button.on{background:var(--primary-color);color:var(--text-primary-color,#fff);border-color:var(--primary-color)}
@@ -2676,6 +3872,12 @@ export function periodBounds(key, now, tz = DEFAULT_TIMEZONE, custom = null) {
       return { from: shiftDay(now, -1, tz), to: dayStart, label: "Yesterday", live: false };
     case "week":
       return { from: shiftDay(now, -6, tz), to: dayEnd, label: "7 days", live: true };
+    case "thisweek": // calendar weeks start on Monday
+      return { from: shiftDay(now, -zonedParts(now, tz).weekday, tz), to: dayEnd, label: "This week", live: true };
+    case "lastweek": {
+      const monday = -zonedParts(now, tz).weekday;
+      return { from: shiftDay(now, monday - 7, tz), to: shiftDay(now, monday, tz), label: "Last week", live: false };
+    }
     case "month":
       return { from: monthStart, to: shiftMonth(now, 1, tz), label: monthLabel(now, tz).split(" ")[0], live: true };
     case "lastmonth":
@@ -2703,32 +3905,145 @@ const hoursBetween = (from, to) => {
   return list;
 };
 
-/** Energy import cost, export credit and net variable cost for the hours a balance really covers. Never a bill. */
-export function houseCost({ balance, buckets, ctx, exportRates, tz }) {
-  if (!balance || balance.status !== "ok") return null;
-  const hours = balance.usedHours || hoursBetween(balance.from, balance.end);
-  const part = (id) => {
-    const rec = recordedHours(buckets.get(id));
-    return hours.filter((h) => rec.present.has(h)).map((h) => ({ start: h, end: h + HOUR_MS, kwh: rec.present.get(h) }));
+/**
+ * The prices to value energy with. `rates` / `export_rates` are the dated price lists from the dashboard mapping.
+ * `live_rates` names the controller's own tariff settings: they are used only while every `requires` state matches
+ * (tariff verified, expected mode, clock and peak times), and they count as confirmed from TODAY only, so earlier days
+ * are marked as assumed (≈) unless the mapping lists dated prices. A missing price is never replaced or zeroed.
+ */
+export function resolveRates(states, config, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  const list = (value) => (Array.isArray(value) && value.length ? value : null);
+  const dated = list(config.rates);
+  const datedExport = list(config.export_rates);
+  const live = config.live_rates;
+  if (!live) {
+    return {
+      rates: dated,
+      exportRates: datedExport,
+      reason: dated ? null : "no import price is configured",
+      exportReason: datedExport ? null : "no feed-in price is configured",
+      notes: [],
+    };
+  }
+  const price = (id) => {
+    const state = id ? states[id] : null;
+    const value = state && String(state.state).trim() !== "" ? Number(state.state) : NaN;
+    return Number.isFinite(value) && value >= 0 ? value : null;
   };
-  const imp = accumulate(part("house:import"), { from: -Infinity, to: Infinity, ...ctx });
-  const exp = exportRates ? accumulate(part("house:export"), { from: -Infinity, to: Infinity, tariff: ctx.tariff, rates: exportRates, timeZone: tz }) : null;
-  const net = imp && exp && imp.cost !== null && exp.cost !== null ? imp.cost - exp.cost : null;
+  let problem = null;
+  for (const [id, wanted] of Object.entries(live.requires || {})) {
+    const state = states[id];
+    if (!state || String(state.state) !== String(wanted)) {
+      problem = `the controller's tariff does not match what this dashboard expects (${id} is ${state ? state.state : "missing"}, expected ${wanted})`;
+      break;
+    }
+  }
+  const offpeak = price(live.offpeak);
+  const peak = price(live.peak);
+  const feedIn = price(live.feed_in);
+  const importProblem = problem || (offpeak === null || peak === null ? "the controller's import prices are unavailable" : null);
+  const exportProblem = problem || (feedIn === null ? "the controller's feed-in price is unavailable" : null);
+  const today = localDateKey(now, timeZone);
+  const fromToday = (off, on) => [{ effective_from: today, offpeak: off, peak: on }];
+  // A new price on the controller applies from today (marked ≈) until the change is recorded with its real start
+  // date; earlier days keep the recorded prices. A controller that does not yet match the record never undoes it.
+  const against = (list, off, on, unusable) => {
+    if (!list || unusable) return { rates: list, change: null };
+    const entry = ratesAt(now, list, timeZone);
+    const matches = (price) => Math.abs(price.offpeak - off) <= 1e-9 && Math.abs(price.peak - on) <= 1e-9;
+    if (matches(entry)) return { rates: list, change: null };
+    // recorded today or later, or the controller still holds another recorded price (not yet updated): keep it
+    if (String(entry.effective_from || "") >= today || list.some(matches)) return { rates: list, change: "kept" };
+    return { rates: [...list, { effective_from: today, offpeak: off, peak: on, unconfirmed: true }], change: "applied" };
+  };
+  const imp = against(dated, offpeak, peak, importProblem);
+  const exp = against(datedExport, feedIn, feedIn, exportProblem);
+  const rates = imp.rates || (importProblem ? null : fromToday(offpeak, peak));
+  const exportRates = exp.rates || (exportProblem ? null : fromToday(feedIn, feedIn));
+  const notes = [];
+  let shortNote = "";
+  if (imp.change === "applied" || exp.change === "applied") {
+    notes.push("The controller's price has changed. Today uses the controller's price (≈); earlier days keep the recorded tariff until you record the change with its start date.");
+    shortNote = "Controller price changed: record it on the Energy page.";
+  } else if (imp.change || exp.change) {
+    notes.push("The controller's price differs from the recorded tariff; the recorded tariff is used. Check the controller's prices.");
+    shortNote = "Controller price differs from the recorded tariff.";
+  }
+  if (problem && (dated || datedExport)) {
+    notes.push(`${problem[0].toUpperCase()}${problem.slice(1)}. Costs use the recorded tariff and this dashboard's schedule.`);
+    shortNote = shortNote || "Controller tariff settings differ from this dashboard.";
+  }
+  return { rates, exportRates, reason: rates ? null : importProblem, exportReason: exportRates ? null : exportProblem, notes, shortNote };
+}
+
+/**
+ * Variable energy money for [from, to) from the grid import and export statistics, including the hour in progress.
+ * `net` = export credit − import cost (negative = money spent). A side without statistics or without a price is null.
+ * `missingHours` counts completed hours without usable statistics; the figures then cover the recorded hours only.
+ */
+export function periodCost({ importBuckets, exportBuckets, from, to, now = Date.now(), tariff, rates, exportRates, timeZone = DEFAULT_TIMEZONE }) {
+  const side = (buckets, prices) => {
+    if (!buckets) return { kwh: null, value: null, assumed: false, missing: 0 };
+    const total = accumulate(buckets, { from, to: Math.min(to, now), tariff, rates: prices || [], timeZone });
+    const cover = coverage(buckets, from, to, now - COMPILE_LAG_MS);
+    return {
+      kwh: total ? total.kwh : null,
+      value: total && prices && prices.length ? total.cost : null,
+      assumed: Boolean(total && prices && total.assumed),
+      missing: cover.expected - cover.present,
+    };
+  };
+  const imp = side(importBuckets, rates);
+  const exp = side(exportBuckets, exportRates);
   return {
-    importKwh: imp ? imp.kwh : null,
-    importCost: imp ? imp.cost : null,
-    offKwh: imp ? imp.offKwh : null,
-    peakKwh: imp ? imp.peakKwh : null,
-    assumed: Boolean(imp && imp.assumed),
-    exportKwh: exp ? exp.kwh : null,
-    exportCredit: exp ? exp.cost : null,
-    exportAssumed: Boolean(exp && exp.assumed),
-    exportRateConfigured: Boolean(exportRates),
-    net,
+    importKwh: imp.kwh,
+    importCost: imp.value,
+    importAssumed: imp.assumed,
+    exportKwh: exp.kwh,
+    exportCredit: exp.value,
+    exportAssumed: exp.assumed,
+    net: imp.value !== null && exp.value !== null ? exp.value - imp.value : null,
+    assumed: imp.assumed || exp.assumed,
+    importMissing: imp.missing,
+    exportMissing: exp.missing,
+    missingHours: Math.max(imp.missing, exp.missing),
   };
 }
 
-function makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuckets, buckets, unsupported, house, ctx, c }) {
+/**
+ * Daily supply charges for every local day of [from, to) that has started (a window starting mid-day, such as the
+ * last 24 hours, is charged pro rata). `schedule` = [{effective_from, per_day}].
+ * null when none is configured (no bill estimate is shown; nothing is assumed).
+ */
+export function supplyCharge(schedule, from, to, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  if (!Array.isArray(schedule) || !schedule.length) return null;
+  const prices = schedule.map((entry) => ({ effective_from: entry.effective_from, offpeak: entry.per_day, peak: entry.per_day }));
+  const out = { total: 0, days: 0, assumed: false };
+  const rolling = from !== startOfLocalDay(from, timeZone);
+  for (let day = startOfLocalDay(from, timeZone); day < Math.min(to, now); day = shiftDay(day, 1, timeZone)) {
+    const price = ratesAt(day, prices, timeZone);
+    const next = shiftDay(day, 1, timeZone);
+    const share = rolling ? Math.max(0, Math.min(to, now, next) - Math.max(from, day)) / (next - day) : 1;
+    out.total += Number(price.peak) * share;
+    out.days += share;
+    if (price.assumed) out.assumed = true;
+  }
+  return out;
+}
+
+/** Money with an explicit sign: "−$1.20" spent, "+$0.45" earned, "—" unknown. */
+export function fmtSigned(value, assumed = false) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const cents = Math.round(value * 100);
+  return `${assumed ? "≈" : ""}${cents < 0 ? "−" : cents > 0 ? "+" : ""}$${(Math.abs(cents) / 100).toFixed(2)}`;
+}
+
+/** Colour class for a signed amount: red spent, green earned, neutral for zero or unknown. */
+export const moneyClass = (value) => (!Number.isFinite(value) || value === null || Math.round(value * 100) === 0 ? "" : value < 0 ? "neg" : "pos");
+
+export const COST_PERIODS = [["today", "Today"], ["yesterday", "Yesterday"], ["thisweek", "This week"], ["lastweek", "Last week"], ["month", "This month"], ["lastmonth", "Last month"]];
+
+function makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuckets, unsupported, house }) {
   const memo = new Map();
   return (key, custom) => {
     const id = key === "custom" ? `custom|${custom && custom.from}|${custom && custom.to}` : key;
@@ -2739,7 +4054,7 @@ function makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuck
       const rows = rowsFor(bounds.from, bounds.to);
       const total = combine(rows);
       const balance = energyBalance({ sources, devices: deviceBuckets, from: bounds.from, to: bounds.to, now, battery: house ? house.battery_present : undefined, unusableDevices: unsupported, timeZone: tz, subset: true });
-      out = { key, ...bounds, rows, total, balance, cost: houseCost({ balance, buckets, ctx, exportRates: c.export_rates, tz }), partial: Boolean((total && total.incomplete) || rows.some((r) => r.partialFrom || r.missingHours)) };
+      out = { key, ...bounds, rows, total, balance, partial: Boolean((total && total.incomplete) || rows.some((r) => r.partialFrom || r.missingHours)) };
     }
     memo.set(id, out);
     return out;
@@ -2870,19 +4185,67 @@ function energyDailyPart(s, width) {
   return `<div class="head">${iconHtml("mdi:chart-bar")}<div class="title">Daily energy · last 7 days</div></div>${s.balanceReason ? `<p class="note">Not available: ${escapeHtml(s.balanceReason)}.</p>` : dailyBarsSvg(s.daily7, width - 32)}<div class="legend">${legend}</div>${partial ? '<p class="note">Faded bars cover only the completed hours that every source recorded (today, or a day with a gap).</p>' : ""}${missing ? `<p class="note">${missing} day${missing === 1 ? "" : "s"} could not be balanced and ${missing === 1 ? "is" : "are"} shown as a flat line, not zero.</p>` : ""}`;
 }
 
-function energyCostPart(s, p) {
-  const cost = p.cost;
-  const head = `<div class="head">${iconHtml("mdi:cash-multiple")}<div class="title">Energy cost · ${escapeHtml(p.label)}</div></div>`;
-  if (!cost) return `${head}<p class="note">Not available for this period: ${escapeHtml(p.balance.reason || "no balance")}.</p>`;
-  const money = (v, assumed) => fmtMoney(v, assumed);
-  const row = (k, v, sub) => `<div class="kv"><span class="k">${k}${sub ? `<br><small>${sub}</small>` : ""}</span><span class="v">${v}</span></div>`;
+function tariffPart(s, admin) {
+  const t = s.prices.tariff;
+  const price = (value) => (value === null || value === undefined ? "not set" : `$${Number(value).toFixed(6).replace(/0{1,3}$/, "")}`);
+  const dateText = (date) => (date ? new Date(`${date}T12:00:00Z`).toLocaleDateString("en-AU", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" }) : "not confirmed");
+  const chip = (label, value, unit, entity) => {
+    const body = `<span>${label}</span><b>${price(value)}</b><small>${unit}</small>`;
+    return entity && admin ? `<button type="button" class="tprice" data-tariff="more" data-entity="${escapeHtml(entity)}" title="Set on the controller">${body}</button>` : `<span class="tprice">${body}</span>`;
+  };
+  const stored = new Set(t.records.map((r) => r.effective_from));
+  const rows = t.history
+    .map((h) => `<tr><th scope="row">${dateText(h.date)}</th><td data-label="Peak">${price(h.peak)}</td><td data-label="Off-peak">${price(h.offpeak)}</td><td data-label="Feed-in">${price(h.feed_in)}</td><td data-label="Supply">${price(h.supply)}</td><td>${admin && stored.has(h.date) ? `<button type="button" class="tremove" data-tariff="remove" data-date="${h.date}">Remove</button>` : ""}</td></tr>`)
+    .join("");
   return (
-    head +
-    row("Energy import cost", money(cost.importCost, cost.assumed), `${kwhShort(cost.importKwh)} kWh at peak and off-peak rates`) +
-    row("Export credit", cost.exportRateConfigured ? money(cost.exportCredit, cost.exportAssumed) : "Rate not configured", cost.exportRateConfigured ? `${kwhShort(cost.exportKwh)} kWh exported` : "Add a feed-in rate in the dashboard mapping to show this") +
-    row("Net variable energy cost", cost.net === null ? "—" : money(cost.net, cost.assumed || cost.exportAssumed), cost.net === null ? "Needs both rates" : "import cost minus export credit") +
-    `<p class="note">Variable energy only, over the same hours as the diagram${p.balance.subset ? " (covered hours)" : ""}. Not a bill: no supply charge, no fees${cost.assumed || cost.exportAssumed ? "; ≈ marks an assumed rate with an unconfirmed start date" : ""}.</p>`
+    `<div class="tariff"><div class="head">${iconHtml("mdi:tag-text-outline")}<div class="title">Tariff</div></div>` +
+    `<div class="tprices">${chip("Peak", t.peak, "/kWh", t.edit.peak)}${chip("Off-peak", t.offpeak, "/kWh", t.edit.offpeak)}${chip("Feed-in", t.feedIn, "/kWh", t.edit.feed_in)}${chip("Supply", t.supply, "/day")}</div>` +
+    `<p class="note">${escapeHtml(t.schedule)}</p>` +
+    (admin
+      ? `<div class="tbtns">${t.canRecord ? '<button type="button" class="tbtn" data-tariff="record">Record a tariff change</button>' : ""}${t.edit.peak ? '<button type="button" class="tbtn" data-tariff="controller">Controller settings</button>' : ""}</div>`
+      : '<p class="note">An administrator can change prices and record tariff changes.</p>') +
+    (rows ? `<details><summary>Tariff history</summary><div class="scroll"><table class="cost thist"><thead><tr><th>From</th><th>Peak</th><th>Off-peak</th><th>Feed-in</th><th>Supply</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></details>` : "") +
+    "</div>"
   );
+}
+
+function energyCostPart(s, selected, admin = false) {
+  const head = `<div class="head">${iconHtml("mdi:cash-multiple")}<div class="title">Energy cost</div><span class="chip t-idle">${s.prices.supplyConfigured ? "Energy and supply" : "Variable energy only"}</span></div>`;
+  const periods = [...COST_PERIODS];
+  if (selected === "last24") periods.push(["last24", "Last 24 h"]);
+  if (selected === "week") periods.push(["week", "Last 7 days"]);
+  const bill = s.prices.supplyConfigured;
+  const money = (label, value, assumed, kwh) => `<td data-label="${label}"><span class="money ${moneyClass(value)}">${fmtSigned(value, assumed)}</span>${kwh === undefined ? "" : `<small>${kwh === null ? "no data" : `${kwhShort(kwh)} kWh`}</small>`}</td>`;
+  let anyAssumed = false;
+  let anyPartial = false;
+  const rows = periods
+    .map(([key, label]) => {
+      const c = s.costFor(key);
+      if (!c) return `<tr><th scope="row">${label}</th><td colspan="${bill ? 5 : 3}" class="none">Outside the loaded history</td></tr>`;
+      const partial = c.missingHours > 0;
+      anyAssumed = anyAssumed || c.assumed;
+      anyPartial = anyPartial || partial;
+      const estimate = bill && c.net !== null && c.supply ? c.net - c.supply.total : null;
+      return (
+        `<tr data-cost="${key}" class="${key === selected ? "sel" : ""}"><th scope="row">${label}${partial ? `<small class="part" title="${c.missingHours} hours without statistics">partial</small>` : ""}</th>` +
+        money("Import cost", c.importCost === null ? null : -c.importCost, c.importAssumed, c.importKwh) +
+        money("Export credit", c.exportCredit, c.exportAssumed, c.exportKwh) +
+        money(bill ? "Net energy" : "Net", c.net, c.assumed) +
+        (bill ? money("Supply", c.supply ? -c.supply.total : null, Boolean(c.supply && c.supply.assumed)) + money("Est. total", estimate, c.assumed || Boolean(c.supply && c.supply.assumed)) : "") +
+        "</tr>"
+      );
+    })
+    .join("");
+  const notes = [];
+  if (s.prices.reason) notes.push(`<b>Costs withheld:</b> ${escapeHtml(s.prices.reason)}.`);
+  else if (s.prices.exportReason) notes.push(`<b>Export credit and net withheld:</b> ${escapeHtml(s.prices.exportReason)}.`);
+  for (const note of s.prices.notes) notes.push(escapeHtml(note));
+  notes.push("Net is export credit minus import cost: <span class=\"money neg\">red</span> is money spent, <span class=\"money pos\">green</span> is net earnings. Today includes the hour in progress.");
+  if (anyPartial) notes.push("<b>partial</b>: some completed hours have no statistics, so the figures cover the recorded hours only.");
+  const from = s.prices.tariff && s.prices.tariff.confirmedFrom;
+  if (anyAssumed) notes.push(`≈ uses a price that is not confirmed for that date.${from ? ` Confirmed prices start ${new Date(`${from}T12:00:00Z`).toLocaleDateString("en-AU", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" })}; earlier days are estimates at those prices.` : ""}`);
+  notes.push(bill ? "Net energy leaves out the daily supply charge. Est. total = net energy minus supply, one charge per calendar day including today. An estimate, not your retailer's bill: payments, rebates, concessions and account credit are not included." : "No daily supply charge is configured, so no total is estimated. These figures are not a bill.");
+  return `${head}<div class="scroll"><table class="cost"><thead><tr><th></th><th>Import cost</th><th>Export credit</th><th>Net${bill ? " energy" : ""}</th>${bill ? "<th>Supply</th><th>Est. total</th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>${notes.map((n) => `<p class="note">${n}</p>`).join("")}${s.prices.tariff ? tariffPart(s, admin) : ""}`;
 }
 
 function deviceKpisPart(s, p, asOf) {
@@ -3061,7 +4424,11 @@ export async function computeState(hass, c) {
     // a failing lifetime query leaves "since monitoring began" blank; it never breaks the rest of the page
   }
 
-  const ctx = { tariff: c.tariff, rates: c.rates, timeZone: tz };
+  const recorded = await withRecordedTariff(hass, c);
+  const priced = recorded.config;
+  const prices = resolveRates(hass.states || {}, priced, now, tz);
+  if (recorded.error) prices.notes.push("Recorded tariff changes could not be read; costs use the dashboard's list.");
+  const ctx = { tariff: c.tariff, rates: prices.rates || [], timeZone: tz };
   const dateLabel = (ms) => new Date(ms).toLocaleString("en-AU", { timeZone: tz, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
   const rowsFor = (from, to) =>
     devices.map((d) => {
@@ -3121,7 +4488,14 @@ export async function computeState(hass, c) {
     balance[name] = energyBalance({ sources, devices: deviceBuckets, from, to, now, battery: house ? house.battery_present : undefined, unusableDevices: unsupported, timeZone: tz });
   }
   // Any period (Today, Yesterday, 7 days, month, custom range...), computed on demand from the buckets already loaded.
-  const periods = makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuckets, buckets, unsupported, house, ctx, c });
+  const periods = makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuckets, unsupported, house });
+  // Import cost / export credit / net of any period, from the same buckets and prices as everything else on the page.
+  const costFor = (key) => {
+    const bounds = periodBounds(key, now, tz);
+    if (!bounds || bounds.from < historyStart) return null;
+    const cost = periodCost({ importBuckets: buckets.get("house:import"), exportBuckets: buckets.get("house:export"), from: bounds.from, to: bounds.to, now, tariff: c.tariff, rates: prices.rates, exportRates: prices.exportRates, timeZone: tz });
+    return { ...bounds, ...cost, supply: supplyCharge(priced.daily_supply_charge, bounds.from, bounds.to, now, tz) };
+  };
   const running = runningHour({ buckets, houseDefs, now });
   const daily7 = [];
   for (let delta = -6; delta <= 0; delta += 1) {
@@ -3132,6 +4506,8 @@ export async function computeState(hass, c) {
   }
   return {
     period: periods,
+    costFor,
+    prices: { reason: prices.reason, exportReason: prices.exportReason, notes: prices.notes, supplyConfigured: Boolean(priced.daily_supply_charge && priced.daily_supply_charge.length), tariff: tariffSummary(hass, priced, prices, recorded.records, now, tz) },
     running,
     daily7,
     devices,
@@ -3169,6 +4545,29 @@ export async function computeState(hass, c) {
   };
 }
 
+/** What the Energy page shows about the tariff itself: prices in force now, schedule, history. */
+function tariffSummary(hass, config, prices, records, now, tz) {
+  if (!config.tariff) return null;
+  const now1 = (list) => (list && list.length ? ratesAt(now, list, tz) : null);
+  const supplyList = (config.daily_supply_charge || []).map((e) => ({ effective_from: e.effective_from, offpeak: e.per_day, peak: e.per_day }));
+  const rate = now1(prices.rates);
+  const feed = now1(prices.exportRates);
+  const supply = now1(supplyList);
+  const dated = (config.rates || []).map((r) => String(r.effective_from || "")).filter(Boolean).sort();
+  return {
+    peak: rate ? rate.peak : null,
+    offpeak: rate ? rate.offpeak : null,
+    feedIn: feed ? feed.peak : null,
+    supply: supply ? supply.peak : null,
+    edit: (config.live_rates && config.live_rates.edit) || {},
+    canRecord: Boolean(config.tariff_store),
+    records,
+    history: tariffHistory(config),
+    confirmedFrom: dated[0] || null,
+    schedule: scheduleText(config.tariff),
+  };
+}
+
 function sharedFor(config) {
   const { part, view, ...rest } = config;
   const key = JSON.stringify(rest);
@@ -3192,12 +4591,23 @@ export function normalizeHouse(house) {
   return { house: clean, problem: null };
 }
 
+/** Prices must come from somewhere: a dated list, the controller's verified settings, or both. */
+export function checkPrices(config) {
+  const live = config && config.live_rates;
+  if (live && !(live.offpeak && live.peak)) throw new Error("live_rates needs offpeak and peak entities");
+  const dated = config && Array.isArray(config.rates) && config.rates.length;
+  if (!dated && !live) throw new Error("rates are required");
+  if (dated) validateRates(config.rates);
+  if (config.export_rates && config.export_rates.length) validateRates(config.export_rates);
+  if (config.daily_supply_charge && config.daily_supply_charge.length) {
+    validateRates(config.daily_supply_charge.map((e) => ({ effective_from: e.effective_from, offpeak: e.per_day, peak: e.per_day })));
+  }
+}
+
 export class ThermowattDeviceEnergyCard extends BaseElement {
   setConfig(config) {
-    if (!config || !Array.isArray(config.rates) || !config.rates.length) throw new Error("rates are required");
+    checkPrices(config);
     if (!config.tariff) throw new Error("tariff is required");
-    validateRates(config.rates);
-    if (config.export_rates) validateRates(config.export_rates);
     if (this._config) sharedFor(this._config).listeners.delete(this);
     const { house, problem } = normalizeHouse(config.house);
     this._config = { timezone: DEFAULT_TIMEZONE, refresh_minutes: 5, part: "all", ...config, house, house_problem: problem };
@@ -3250,6 +4660,11 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
         this._select(shared, "custom");
       });
       this._root.addEventListener("click", (event) => {
+        const tariff = event.target.closest("[data-tariff]");
+        if (tariff) {
+          this._tariffAction(tariff.dataset);
+          return;
+        }
         const chip = event.target.closest("button[data-period]");
         if (chip) {
           this._select(sharedFor(this._config), chip.dataset.period);
@@ -3279,12 +4694,44 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
     const now = Date.now();
     const stale = !shared.loadedAt || now - shared.loadedAt > this._config.refresh_minutes * 60e3 ||
       startOfLocalDay(now, this._config.timezone) !== startOfLocalDay(shared.state?.generatedAt ?? now, this._config.timezone);
-    if (stale && !shared.loading && Date.now() >= (shared.retryAt || 0)) this._load(shared);
+    // a changed price or record reloads at once, even while a failed load is waiting to retry
+    const changed = shared.tariffRevision !== undefined && (shared.tariffRevision !== tariffRevision || shared.liveKey !== liveSignature(hass, this._config));
+    if ((changed || (stale && Date.now() >= (shared.retryAt || 0))) && !shared.loading) this._load(shared);
     this._render();
   }
 
   getCardSize() {
     return { summary: 4, balance: 12, balancemini: 7, week: 4, list: 14, daily: 7, monthly: 9, history: 9, periods: 1, energybalance: 10, energydaily: 4, energycost: 4, devicekpis: 3, ranking: 6, reconcile: 4, devicelist: 14 }[this._config && this._config.part] || 14;
+  }
+
+  /** The tariff buttons: the controller's own settings, or one dated record. Only records are written here. */
+  async _tariffAction({ tariff: action, entity, date }) {
+    const hass = this._hass;
+    if (!hass?.user?.is_admin) return;
+    if (action === "more") {
+      this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: entity }, bubbles: true, composed: true }));
+      return;
+    }
+    if (action === "controller") {
+      history.pushState(null, "", "/config/integrations/integration/thermann_shadow");
+      window.dispatchEvent(new CustomEvent("location-changed", { bubbles: true, composed: true }));
+      return;
+    }
+    try {
+      if (action === "record") {
+        const now = sharedFor(this._config).state?.prices?.tariff || {};
+        const edit = now.edit || {};
+        const record = await askTariff({ effective_from: localDateKey(Date.now(), this._config.timezone), peak: livePrice(this._hass, edit.peak, now.peak), offpeak: livePrice(this._hass, edit.offpeak, now.offpeak), feed_in: livePrice(this._hass, edit.feed_in, now.feedIn), supply: now.supply });
+        if (!record) return;
+        await saveTariffRecord(this._hass, record.effective_from, record);
+      } else if (action === "remove") {
+        if (!(await askConfirm(`Remove the tariff recorded from ${date}? Costs for those days will use the earlier prices.`, { confirmLabel: "Remove" }))) return;
+        await saveTariffRecord(this._hass, date, null);
+      } else return;
+      this.hass = this._hass; // reload with the change
+    } catch {
+      this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message: "The tariff change could not be saved." }, bubbles: true, composed: true }));
+    }
   }
 
   /** The selected period of one view (the Energy and Device energy pages remember their own choice). */
@@ -3302,6 +4749,8 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
 
   async _load(shared) {
     shared.loading = true;
+    shared.tariffRevision = tariffRevision;
+    shared.liveKey = liveSignature(this._hass, this._config);
     try {
       shared.state = await computeState(this._hass, this._config);
       shared.loadedAt = Date.now();
@@ -3360,10 +4809,10 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
       const p = s.period ? s.period(sel, shared.custom) : null;
       const wide = Math.max(0, (this.clientWidth || 360));
       if (part === "periods") sections.push(periodChips(s, keys, sel, shared.custom, view === "energy" ? "Energy period" : "Device energy period") + (p ? "" : `<p class="note">${sel === "custom" ? "Pick a start and an end date (at most one year, not in the future)." : "This period is not available."}</p>`));
+      else if (part === "energycost") sections.push(energyCostPart(s, sel, Boolean(this._hass?.user?.is_admin)));
       else if (!p) sections.push(`<p class="note">${sel === "custom" ? "Choose a valid custom range above." : "No data for this period."}</p>`);
       else if (part === "energybalance") sections.push(energyBalancePart(s, p, wide));
       else if (part === "energydaily") sections.push(energyDailyPart(s, wide));
-      else if (part === "energycost") sections.push(energyCostPart(s, p));
       else if (part === "energyloads") sections.push(currentLoadsPart(s, asOf));
       else if (part === "devicekpis") sections.push(deviceKpisPart(s, p, asOf));
       else if (part === "ranking") sections.push(rankingPart(s, p));
@@ -3453,7 +4902,7 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
  * ---------------------------------------------------------------------------------------------- */
 class ThermowattDeviceEnergyPage extends BaseUi {
   setConfig(config) {
-    if (!config || !Array.isArray(config.rates) || !config.rates.length) throw new Error("rates are required");
+    checkPrices(config);
     const { part, ...rest } = config;
     this._config = rest;
     this._children = null;
@@ -4481,6 +5930,341 @@ class ThermowattControlsCard extends TwBase {
 }
 
 /* ------------------------------------------------------------------------------------------------
+ * <thermowatt-override-card>: hot water overrides (docs/OVERRIDES.md). It shows what the controller reports and
+ * calls only its three override actions; the controller's gates still decide what reaches the heater.
+ * ---------------------------------------------------------------------------------------------- */
+export const OVERRIDE_PERMISSIONS = {
+  free_window: { label: "Free electricity window", detail: "You confirm power is free for this period. Heats from any source and starts returning 2 minutes early, though that is not guaranteed. Tariff records are not changed." },
+  paid_grid: { label: "Paid grid heating allowed", detail: "You will pay for any grid power used, including at peak rates." },
+};
+export const OVERRIDE_HOURS = [1, 2, 3, 4, 6, 12, 24];
+const OVERRIDE_BLOCKED = {
+  owner_hold: "Hold is on",
+  cancel_holiday_mode_first: "Holiday mode is on",
+  automatic_control_is_off: "Automatic control is off",
+  acknowledge_the_controller_fault_first: "A controller fault needs acknowledgement",
+  another_override_is_active: "Another override is running",
+  waiting_for_new_heater_status: "Waiting for the heater's status",
+};
+const OVERRIDE_OUTCOMES = {
+  heater_target_never_confirmed: "the heater never confirmed the temperature",
+  home_assistant_was_not_running: "Home Assistant was not running",
+  too_little_time_left: "too little time was left to heat",
+  waiting_for_new_heater_status: "the heater had not reported its status",
+  ended_as_planned: "ended as planned",
+  cancelled_by_owner: "cancelled",
+  cancelled_before_start: "cancelled",
+  replaced: "replaced",
+};
+
+function zoneParts(ms, timeZone) {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms));
+  const get = (type) => parts.find((p) => p.type === type)?.value;
+  return { date: `${get("year")}-${get("month")}-${get("day")}`, time: `${get("hour")}:${get("minute")}` };
+}
+
+function overrideWhen(iso, now, timeZone) {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "—";
+  const then = zoneParts(ms, timeZone);
+  if (then.date === zoneParts(now, timeZone).date) return then.time;
+  const day = new Intl.DateTimeFormat("en-AU", { timeZone, weekday: "short", day: "numeric", month: "short" }).format(new Date(ms));
+  return `${day} ${then.time}`;
+}
+
+/** Everything the card shows, from the controller's own entities. Unknown stays unknown. */
+export function overrideView(hass, config, now = Date.now()) {
+  const entities = config.entities || {};
+  const stateOf = (key) => {
+    const s = hass?.states?.[entities[key]];
+    return s && !BAD_STATES.includes(String(s.state).toLowerCase()) ? s : null;
+  };
+  // "none" is this sensor's own idle state, so it is read directly: only these two mean it is missing.
+  const raw = hass?.states?.[entities.override];
+  const source = raw && !["unavailable", "unknown"].includes(raw.state) ? raw : null;
+  const attrs = source?.attributes || {};
+  const zone = attrs.time_zone || config.timezone || DEFAULT_TIMEZONE;
+  const number = (key) => {
+    const s = stateOf(key);
+    return s && Number.isFinite(Number(s.state)) ? Number(s.state) : null;
+  };
+  const words = (value) => String(value).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+  const control = stateOf("mode")?.state;
+  const temperature = number("temperature");
+  const age = number("status_age");
+  const requested = number("desired");
+  const confirmed = number("target");
+  const degrees = (v) => (v === null ? "—" : `${Math.round(v)} °C`);
+  const element = stateOf("element")?.state;
+  const rows = [
+    ["Controller", control ? { automatic: "Automatic", guest: "Override", holiday: "Holiday", disabled: "Off" }[control] || words(control) : "—"],
+    ["Heater mode", stateOf("heater_mode") ? words(stateOf("heater_mode").state) : "—"],
+    ["Requested temperature", degrees(requested)],
+    ["Confirmed on heater", degrees(confirmed)],
+    ["Element", element ? words(element) : "—"],
+    ["Water (bottom sensor)", temperature === null ? "—" : `${temperature.toFixed(1)} °C${age === null ? "" : ` · ${Math.round(age)} min ago`}`],
+  ];
+  const view = { available: Boolean(source), status: source ? source.state : null, rows, active: null, scheduled: [], last: null, warnings: [], timeZone: zone };
+  if (!source) return view;
+  const shape = (item) => ({
+    id: item.id,
+    target: item.target_c,
+    permission: item.permission,
+    title: `${item.target_c} °C · ${OVERRIDE_PERMISSIONS[item.permission]?.label || words(item.permission)}`,
+    window: `${overrideWhen(item.start, now, zone)} – ${overrideWhen(item.end, now, zone)}`,
+    reason: item.reason || "",
+    start: item.start,
+    end: item.end,
+    blocked: item.blocked ? OVERRIDE_BLOCKED[item.blocked] || words(item.blocked) : null,
+  });
+  const active = attrs.active;
+  if (active) {
+    const ends = Date.parse(active.returns_to_normal_at || active.end);
+    const heaterMode = stateOf("heater_mode")?.state;
+    const elsewhere =
+      heaterMode && heaterMode.toLowerCase() !== "manual"
+        ? `The heater is currently in ${words(heaterMode)} mode.`
+        : confirmed !== null && confirmed !== active.target_c
+          ? `The heater is currently set to ${degrees(confirmed)}.`
+          : "";
+    view.active = {
+      ...shape(active),
+      remaining: Number.isFinite(ends) ? fmtDuration(Math.max(0, (ends - now) / 1000)) : "—",
+      returns: overrideWhen(active.returns_to_normal_at || active.end, now, zone),
+      confirmed: active.applied === true,
+      note:
+        active.applied === true
+          ? elsewhere
+          : active.applied === false
+            ? "Not yet confirmed by the heater."
+            : "Heater confirmation unknown.",
+    };
+    if (active.permission === "paid_grid") view.warnings.push("Grid power may be used, including at peak rates.");
+    if (temperature !== null && temperature > active.target_c - 8)
+      view.warnings.push(`The element will not start until the water is below about ${active.target_c - 8} °C.`);
+    view.warnings.push(`The heater has no timer. If Home Assistant, the cloud or the command fails at the end, it stays at ${active.target_c} °C until control returns, which may need your action.`);
+  }
+  view.scheduled = (attrs.scheduled || []).map(shape);
+  if (attrs.restore_pending)
+    view.warnings.push(`An override has ended and the heater has not yet been returned to normal${attrs.restore_from_c ? ` (it may still be at ${attrs.restore_from_c} °C${attrs.restore_from_c < 70 ? " or higher" : ""})` : ""}.`);
+  const last = (attrs.recent || [])[0];
+  if (last && ["missed", "failed"].includes(last.status) && now - Date.parse(last.ended_at) < 864e5)
+    view.last = `${words(last.status)}: ${shape(last).window}, ${OVERRIDE_OUTCOMES[last.outcome] || OVERRIDE_BLOCKED[last.outcome] || words(last.outcome || "no reason recorded").toLowerCase()}.`;
+  return view;
+}
+
+/** The action for a completed form, or an explanation of what is missing. Times are local to the controller. */
+export function overrideRequest(form) {
+  if (![62, 70].includes(Number(form.target))) return { error: "Choose 62 or 70 °C." };
+  if (!OVERRIDE_PERMISSIONS[form.permission]) return { error: "Choose what the heater may use." };
+  if (form.permission === "paid_grid" && !form.accept) return { error: "Tick the box to accept paying for grid power." };
+  const data = { target_temperature: String(form.target), permission: form.permission };
+  if (form.reason && form.reason.trim()) data.reason = form.reason.trim().slice(0, 80);
+  if (!form.schedule) {
+    if (!(Number(form.hours) > 0)) return { error: "Choose how long." };
+    return { service: "start_override", data: { ...data, duration_hours: Number(form.hours) } };
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(form.date || "") || !/^\d{2}:\d{2}$/.test(form.start || "") || !/^\d{2}:\d{2}$/.test(form.end || ""))
+    return { error: "Enter a date, a start time and an end time." };
+  let endDate = form.endDate;
+  if (!endDate) {
+    if (form.start === form.end) return { error: "The end time must differ from the start time." };
+    endDate = form.date;
+    if (form.end < form.start) {
+      const next = new Date(`${form.date}T00:00:00Z`);
+      next.setUTCDate(next.getUTCDate() + 1);
+      endDate = next.toISOString().slice(0, 10);
+    }
+  }
+  if (`${endDate} ${form.end}` <= `${form.date} ${form.start}`) return { error: "The end must be after the start." };
+  data.start = `${form.date} ${form.start}`;
+  data.end = `${endDate} ${form.end}`;
+  if (form.id) data.override_id = form.id;
+  return { service: "schedule_override", data };
+}
+
+/** A default time for the form: moved on past an hour that the clock shows twice. */
+export function overrideDefault(ms, timeZone) {
+  const same = (a, b) => a.date === b.date && a.time === b.time;
+  let at = ms;
+  while ([at - HOUR_MS, at + HOUR_MS].some((other) => same(zoneParts(other, timeZone), zoneParts(at, timeZone)))) at += HOUR_MS;
+  return zoneParts(at, timeZone);
+}
+
+function overrideDialog(host, { schedule, existing, timeZone }) {
+  if (document.querySelector("[data-tw-override]")) return;
+  const now = Date.now();
+  const nextHour = Math.ceil(now / HOUR_MS) * HOUR_MS;
+  const from = existing ? zoneParts(Date.parse(existing.start), timeZone) : overrideDefault(nextHour, timeZone);
+  const to = existing ? zoneParts(Date.parse(existing.end), timeZone) : overrideDefault(nextHour + 3 * HOUR_MS, timeZone);
+  const holder = document.createElement("div");
+  holder.setAttribute("data-tw-override", "");
+  const root = holder.attachShadow({ mode: "open" });
+  const radio = (name, value, label, checked, detail) =>
+    `<label class="opt"><input type="radio" name="${name}" value="${value}"${checked ? " checked" : ""}><span><b>${escapeHtml(label)}</b>${detail ? `<small>${escapeHtml(detail)}</small>` : ""}</span></label>`;
+  const target = existing?.target || 62;
+  // Nothing is pre-selected: what the heater may use is always the owner's explicit choice.
+  const permission = existing?.permission || "";
+  const title = existing ? "Edit scheduled override" : schedule ? "Schedule an override" : "Start an override now";
+  root.innerHTML = `<style>
+    .back{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;font-family:var(--paper-font-body1_-_font-family,Roboto,system-ui,sans-serif)}
+    form{width:100%;max-width:480px;max-height:100%;overflow:auto;box-sizing:border-box;background:var(--card-background-color,#1c1c1c);color:var(--primary-text-color,#e1e1e1);border:1px solid var(--divider-color,#444);border-radius:16px;padding:18px 20px;display:flex;flex-direction:column;gap:12px}
+    h2{margin:0;font-size:18px}
+    fieldset{border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+    fieldset.row{flex-direction:row;flex-wrap:wrap}
+    legend{font-size:13px;color:var(--secondary-text-color,#9e9e9e);padding:0 0 6px}
+    label.opt{display:flex;gap:10px;align-items:flex-start;min-height:44px;padding:8px 12px;box-sizing:border-box;border-radius:12px;border:1px solid var(--divider-color,#444);cursor:pointer}
+    label.opt input{margin-top:3px}
+    label.opt:has(input:checked){border-color:var(--primary-color,#03a9f4);background:color-mix(in srgb,var(--primary-color,#03a9f4) 14%,transparent)}
+    small{display:block;font-size:13px;color:var(--secondary-text-color,#9e9e9e)}
+    .times{display:grid;grid-template-columns:1.4fr 1fr;gap:8px}
+    .times label,.reason{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--secondary-text-color,#9e9e9e)}
+    input[type=date],input[type=time],input[type=text]{font:inherit;font-size:16px;min-height:44px;box-sizing:border-box;width:100%;padding:0 8px;border-radius:10px;border:1px solid var(--divider-color,#444);background:transparent;color:inherit;color-scheme:light dark}
+    .error{margin:0;color:var(--error-color,#e53935);font-size:14px}
+    .btns{display:flex;gap:10px;justify-content:flex-end}
+    button{all:unset;box-sizing:border-box;cursor:pointer;min-height:44px;min-width:96px;padding:0 18px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;font-weight:600}
+    button.cancel{background:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 10%,transparent)}
+    button.ok{background:var(--primary-color,#03a9f4);color:var(--text-primary-color,#fff)}
+    button:focus-visible,label.opt:focus-within{outline:3px solid var(--primary-color,#03a9f4);outline-offset:2px}
+  </style><div class="back"><form role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}" novalidate>
+    <h2>${escapeHtml(title)}</h2>
+    <fieldset class="row"><legend>Temperature</legend>${radio("target", "62", "62 °C", target === 62, "Normal storage")}${radio("target", "70", "70 °C", target === 70, "Maximum boost")}</fieldset>
+    ${schedule
+      ? `<div class="times"><label>Start date<input type="date" name="date" value="${from.date}" min="${zoneParts(now, timeZone).date}"></label><label>Start time<input type="time" name="start" value="${from.time}"></label><label>End date<input type="date" name="endDate" value="${to.date}" min="${zoneParts(now, timeZone).date}"></label><label>End time<input type="time" name="end" value="${to.time}"></label></div>`
+      : `<fieldset class="row"><legend>Duration</legend>${OVERRIDE_HOURS.map((h) => radio("hours", h, `${h} h`, h === 2)).join("")}</fieldset>`}
+    <fieldset><legend>The heater may use</legend>${Object.entries(OVERRIDE_PERMISSIONS).map(([key, p]) => radio("permission", key, p.label, key === permission, p.detail)).join("")}</fieldset>
+    <label class="opt accept"><input type="checkbox" name="accept"><span><b>I accept grid charges, including peak</b></span></label>
+    <label class="reason">Reason (optional)<input type="text" name="reason" maxlength="80" value="${escapeHtml(existing?.reason || "")}"></label>
+    <p class="error" role="alert" hidden></p>
+    <div class="btns"><button type="button" class="cancel">Close</button><button type="submit" class="ok">${existing ? "Save" : schedule ? "Schedule" : "Start"}</button></div>
+  </form></div>`;
+  const form = root.querySelector("form");
+  const error = root.querySelector(".error");
+  const accept = root.querySelector(".accept");
+  const sync = (event) => {
+    accept.style.display = form.elements.permission.value === "paid_grid" ? "" : "none";
+    const { date, endDate } = form.elements;
+    if (event?.target === date && endDate && endDate.value < date.value) endDate.value = date.value;
+  };
+  const close = () => {
+    document.removeEventListener("keydown", onKey, true);
+    globalThis.window?.removeEventListener?.("location-changed", close);
+    holder.remove();
+  };
+  const onKey = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+    }
+  };
+  const fail = (text) => {
+    error.textContent = text;
+    error.hidden = false;
+  };
+  let busy = false;
+  form.addEventListener("change", sync);
+  root.querySelector("button.cancel").addEventListener("click", close);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const value = (name) => form.elements[name]?.value;
+    const request = overrideRequest({
+      schedule, id: existing?.id, target: value("target"), hours: value("hours"), date: value("date"), start: value("start"), endDate: value("endDate"), end: value("end"),
+      permission: value("permission"), accept: form.elements.accept.checked, reason: value("reason"),
+    });
+    if (request.error) return fail(request.error);
+    busy = true;
+    try {
+      await host._hass.callService("thermann_shadow", request.service, request.data);
+      close();
+    } catch (err) {
+      busy = false;
+      fail(err?.message || "The controller refused the request.");
+    }
+    return undefined;
+  });
+  document.addEventListener("keydown", onKey, true);
+  globalThis.window?.addEventListener?.("location-changed", close);
+  document.body.appendChild(holder);
+  sync();
+  root.querySelector("input:checked")?.focus();
+}
+
+class ThermowattOverrideCard extends TwBase {
+  setConfig(config) {
+    if (!config?.entities?.override) throw new Error("entities.override is required");
+    this._config = { timezone: DEFAULT_TIMEZONE, ...config };
+    this._key = null;
+  }
+
+  getCardSize() {
+    return 6;
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  async _click(event) {
+    const button = event.target.closest("button[data-do]");
+    if (!button || button.disabled) return;
+    const { do: action, id } = button.dataset;
+    const timeZone = this._view.timeZone;
+    if (action === "now") overrideDialog(this, { schedule: false, timeZone });
+    else if (action === "later") overrideDialog(this, { schedule: true, timeZone });
+    else if (action === "edit") {
+      const existing = this._view.scheduled.find((item) => item.id === id);
+      if (existing) overrideDialog(this, { schedule: true, existing, timeZone });
+    } else if (action === "cancel") {
+      const question = id ? "Cancel this scheduled override?" : "Cancel the active override? Normal automatic control resumes.";
+      if (!(await askConfirm(question, { confirmLabel: "Cancel override", cancelLabel: "Keep it" }))) return;
+      try {
+        await this._hass.callService("thermann_shadow", "cancel_override", id ? { override_id: id } : {});
+      } catch (err) {
+        this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message: err?.message || "The override was not cancelled." }, bubbles: true, composed: true }));
+      }
+    }
+  }
+
+  _render() {
+    if (!this._config || !this._hass) return;
+    const view = overrideView(this._hass, this._config);
+    const key = JSON.stringify(view);
+    if (!this._r) this._shadow().addEventListener("click", (event) => this._click(event));
+    this._view = view;
+    const e = escapeHtml;
+    const chip = !view.available ? ["Unavailable", "idle"] : view.status === "active" ? ["Active", "warn"] : view.status === "restoring" ? ["Returning to normal", "warn"] : view.status === "scheduled" ? ["Scheduled", "info"] : ["None", "idle"];
+    const kv = (k, v) => `<div class="kv"><span class="k">${e(k)}</span><span class="v">${e(v)}</span></div>`;
+    const a = view.active;
+    const active = a
+      ? `<div class="box"><b>${e(a.title)}</b>${a.reason ? `<span class="lab">${e(a.reason)}</span>` : ""}${kv("Window", a.window)}${kv("Remaining", a.remaining)}${kv("Returns to normal", a.returns)}${a.note ? `<span class="lab">${e(a.note)}</span>` : ""}<button class="mini" data-do="cancel">Cancel override</button></div>`
+      : "";
+    const scheduled = view.scheduled
+      .map((s) => `<div class="box"><b>${e(s.title)}</b><span class="lab">${e(s.window)}${s.reason ? ` · ${e(s.reason)}` : ""}</span>${s.blocked ? `<span class="lab warn">Waiting: ${e(s.blocked)}</span>` : ""}<div class="row"><button class="mini" data-do="edit" data-id="${e(s.id)}">Edit</button><button class="mini" data-do="cancel" data-id="${e(s.id)}">Cancel</button></div></div>`)
+      .join("");
+    const off = view.available ? "" : " disabled";
+    this._paint(key, `<style>:host{display:block}</style><ha-card><style>${COMPACT_CSS}
+      .box{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:12px;border:1px solid var(--divider-color,#3a3a3a)}
+      .row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+      .now{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px}
+      .now div{display:flex;flex-direction:column;min-width:0}
+      .now span{font-size:12.5px;color:var(--secondary-text-color,#9e9e9e)}
+      .now b{font-size:14.5px}
+      button.mini{all:unset;box-sizing:border-box;cursor:pointer;min-height:44px;padding:0 14px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:14.5px;font-weight:600;background:color-mix(in srgb,var(--primary-text-color) 9%,transparent)}
+      button.mini.main{background:color-mix(in srgb,var(--primary-color) 22%,transparent)}
+      button.mini:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}
+      button.mini[disabled]{cursor:default;opacity:.5}
+      .warn{color:var(--tw-warn)}
+    </style><div class="head">${iconHtml("mdi:water-boiler")}<div class="title">Hot water override</div><span class="chip${toneClass(chip[1])}">${e(chip[0])}</span></div>
+    ${view.available ? "" : `<p class="note">Override details are unavailable. They need Thermann Controller 0.19.0 or later.</p>`}
+    <div class="now">${view.rows.map(([k, v]) => `<div><span>${e(k)}</span><b>${e(v)}</b></div>`).join("")}</div>${active}${scheduled}
+    ${view.warnings.map((w) => `<p class="note warn">${e(w)}</p>`).join("")}${view.last ? `<p class="note">${e(view.last)}</p>` : ""}
+    <div class="row"><button class="mini main" data-do="now"${off}>Start now</button><button class="mini" data-do="later"${off}>Schedule</button></div></ha-card>`);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------
  * <thermowatt-bathroom-card>: one bathroom, used compact on Home and in full (with aligned history) on Bathrooms.
  * ---------------------------------------------------------------------------------------------- */
 const fmtDurationShort = (seconds) => {
@@ -4612,6 +6396,8 @@ class ThermowattBathroomCard extends TwBase {
         const fan = event.target.closest("button[data-fan]");
         const towel = event.target.closest("button[data-towel]");
         const info = event.target.closest("button[data-info]");
+        const sheet = event.target.closest("button[data-sheet]");
+        if (sheet) return void openSheet(this, { kind: sheet.dataset.sheet, bathroom: this._config });
         const mdl = this._model();
         const button = fan || towel;
         if (button && !button.disabled) {
@@ -4631,7 +6417,7 @@ class ThermowattBathroomCard extends TwBase {
     const button = (kind, attr, label, icon, status) => `<button class="act${kind === "cancel" ? " t-warn" : kind === "run" ? " t-info" : ""}" ${attr}${kind === "inert" ? " disabled" : ""}>${iconHtml(icon)}<span class="tx"><span class="n">${escapeHtml(label)}</span>${status ? `<span class="s${status.on ? " on" : ""}">${escapeHtml(status.text)}</span>` : ""}</span></button>`;
     const settings = c.compact
       ? ""
-      : `<div class="set">${c.fan_duration ? `<button class="chipbtn" data-info="${escapeHtml(c.fan_duration)}" aria-label="Change the manual fan length">Fan run ${m.fanMinutes === null ? "—" : `${Math.round(m.fanMinutes)} min`} <ha-icon icon="mdi:pencil-outline"></ha-icon></button>` : ""}${c.towel_duration ? `<button class="chipbtn" data-info="${escapeHtml(c.towel_duration)}" aria-label="Change the towel drying length">Towel drying ${m.towelHours === null ? "—" : `${m.towelHours % 1 ? m.towelHours.toFixed(1) : m.towelHours} h`} <ha-icon icon="mdi:pencil-outline"></ha-icon></button>` : ""}</div>`;
+      : `<div class="set">${c.fan_duration ? `<button class="chipbtn" data-sheet="fan" aria-label="Fan settings">${iconHtml("mdi:tune-variant")}Fan settings · ${m.fanMinutes === null ? "—" : `${Math.round(m.fanMinutes)} min`}</button>` : ""}${c.towel_duration ? `<button class="chipbtn" data-sheet="towel" aria-label="Towel rail settings">${iconHtml("mdi:tune-variant")}Towel rail settings · ${m.towelHours === null ? "—" : `${m.towelHours % 1 ? m.towelHours.toFixed(1) : m.towelHours} h`}</button>` : ""}</div>`;
     const html = `<ha-card class="fill"><style>${COMPACT_CSS}
       .nums{display:grid;grid-template-columns:1fr 1fr;gap:10px}
       .bg{font-size:13px;color:var(--secondary-text-color);margin-top:4px}
@@ -4640,7 +6426,7 @@ class ThermowattBathroomCard extends TwBase {
       ${c.compact ? `.btns{gap:6px;margin-top:auto}button.act{padding:7px 9px;gap:7px}button.act ha-icon{--mdc-icon-size:19px}button.act .n{font-size:max(13px,calc(var(--u,11px)*1.2))}button.act .s{font-size:12.5px}` : ""}
       button.act .s.on{color:var(--primary-color)}
       .set{display:flex;flex-wrap:wrap;gap:8px}
-      .chipbtn{all:unset;cursor:pointer;box-sizing:border-box;min-height:40px;padding:0 14px;border-radius:999px;display:inline-flex;align-items:center;gap:8px;font-size:14px;color:var(--primary-text-color);border:1px solid var(--divider-color,#444)}
+      .chipbtn{all:unset;cursor:pointer;box-sizing:border-box;min-height:48px;padding:0 14px;border-radius:999px;display:inline-flex;align-items:center;gap:8px;font-size:14px;color:var(--primary-text-color);border:1px solid var(--divider-color,#444)}
       .chipbtn ha-icon{--mdc-icon-size:16px;color:var(--secondary-text-color)}
       .chipbtn:focus-visible{outline:2px solid var(--primary-color)}
       .chart{margin-top:2px}
@@ -4717,6 +6503,18 @@ class ThermowattDoorsCard extends TwBase {
     this._hass = hass;
     this._ensure();
     this._render();
+    this._wireAlerts();
+  }
+
+  _wireAlerts() {
+    if (this._alertsWired || !this.shadowRoot) return;
+    this._alertsWired = true;
+    this.shadowRoot.addEventListener("click", (event) => {
+      if (!event.target.closest("button[data-alerts]")) return;
+      const c = this._config;
+      // one alert setting covers both doors, so either door's popup carries it
+      openSheet(this, { kind: "door", door: null, doors: { garage_position: c.garage_position, garage_status: c.garage_status, front_open: c.front_open, path: "lights-doors" }, household: c.household });
+    });
   }
 
   async _ensure() {
@@ -4774,7 +6572,7 @@ class ThermowattDoorsCard extends TwBase {
     } else if (this._error) events = `<p class="note">Door history is unavailable (${escapeHtml(this._error)}).</p>`;
     else events = '<p class="note">Loading door history…</p>';
     const tile = (name, icon, tone, note, elapsed) => `<div class="door${toneClass(tone.t)}"><div class="dn">${iconHtml(icon)}<span>${name}</span></div><div class="ds">${escapeHtml(tone.v)}${elapsed ? `<span class="el"> · ${escapeHtml(elapsed)}</span>` : ""}</div><div class="dd">${escapeHtml(note)}</div></div>`;
-    const key = JSON.stringify([garageTone, frontTone, width, this._loadedAt, this._error, since(garage, garageTone.t !== "idle"), since(front, frontTone.t !== "idle")]);
+    const key = JSON.stringify([c.household?.doors ? doorsHint(h, c.household) : "", garageTone, frontTone, width, this._loadedAt, this._error, since(garage, garageTone.t !== "idle"), since(front, frontTone.t !== "idle")]);
     const painted = this._paint(
       key,
       `<ha-card class="fill"><style>${COMPACT_CSS}${CHART_CSS}
@@ -4786,7 +6584,11 @@ class ThermowattDoorsCard extends TwBase {
         .dd{font-size:13px;color:var(--secondary-text-color);margin-top:2px;line-height:1.35}
         @container (max-width:360px){.doors{grid-template-columns:1fr}}
         h4{margin:4px 0 0;font-size:12.5px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color)}
+        .alerts{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:10px;min-height:48px;padding:0 14px;border-radius:12px;border:1px solid var(--divider-color,#444);font-size:14.5px;color:var(--primary-text-color)}
+        .alerts ha-icon{--mdc-icon-size:18px;color:var(--secondary-text-color)}.alerts .when{margin-left:auto;color:var(--secondary-text-color);white-space:nowrap}
+        .alerts:focus-visible{outline:2px solid var(--primary-color)}
       </style><div class="head">${iconHtml("mdi:shield-home")}<div class="title">Doors</div><span class="chip t-idle">Monitoring only</span></div>
+      ${c.household?.doors ? `<button class="alerts" data-alerts>${iconHtml("mdi:tune-variant")}<span>Door left open alert settings</span><span class="when">${escapeHtml(doorsHint(h, c.household).replace("monitoring only", ""))} ›</span></button>` : ""}
       <div class="doors">${tile("Garage door", garageTone.t === "warn" ? "mdi:garage-open-variant" : "mdi:garage-variant", garageTone, "Closed-position contact only: it does not show the door fully open or moving.", since(garage, garageTone.t !== "idle"))}${tile("Front door", "mdi:door", frontTone, "Contact only: closed does not mean locked.", since(front, frontTone.t !== "idle"))}</div>
       ${timeline ? `<h4>Last 7 days</h4>${timeline}` : ""}<h4>Recent activity</h4>${events}</ha-card>`
     );
@@ -4895,13 +6697,14 @@ class ThermowattWeatherCard extends TwBase {
     this._paint(
       key,
       `<ha-card class="fill"><style>${COMPACT_CSS}
+        ha-card.fill{padding:var(--tw-wx-pad,14px 16px 16px);gap:var(--tw-wx-gap,12px)}
         .cur{display:flex;align-items:center;gap:12px}
-        .cur ha-icon{--mdc-icon-size:44px;color:var(--primary-color);flex:none}
+        .cur ha-icon{--mdc-icon-size:var(--tw-wx-now,44px);color:var(--primary-color);flex:none}
         .cur .tx{flex:1;min-width:0}.cond{font-size:17px;font-weight:600}.place{font-size:13px;color:var(--secondary-text-color)}
         .cur .big{font-size:34px}
         .days{display:grid;grid-template-columns:repeat(${Math.max(1, Math.min(days.length || 1, c.days))},minmax(0,1fr));gap:4px;text-align:center}
-        .day{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 2px;border-radius:10px;background:color-mix(in srgb,var(--primary-text-color) 5%,transparent)}
-        .day ha-icon{--mdc-icon-size:26px;color:var(--secondary-text-color)}
+        .day{display:flex;flex-direction:column;align-items:center;gap:2px;padding:var(--tw-wx-day-pad,6px 2px);border-radius:10px;background:color-mix(in srgb,var(--primary-text-color) 5%,transparent)}
+        .day ha-icon{--mdc-icon-size:var(--tw-wx-day,26px);color:var(--secondary-text-color)}
         .dw{font-size:13px;color:var(--secondary-text-color)}.hi{font-size:16px;font-weight:600}.lo{font-size:13px;color:var(--secondary-text-color);min-height:1em}
       </style><div class="cur">${iconHtml(ok ? WEATHER_ICONS[state.state] || "mdi:weather-cloudy" : "mdi:weather-cloudy-alert")}<div class="tx"><div class="cond">${escapeHtml(ok ? WEATHER_TEXT[state.state] || niceText(state.state) : "Weather unavailable")}</div><div class="place">${escapeHtml(c.name || "")}${rain === null ? "" : `${c.name ? " · " : ""}${rain} mm`}</div></div><div class="big">${temp === null ? "—" : `${temp.toFixed(1)}<span class="unit">°C</span>`}</div></div>${forecastHtml}</ha-card>`
     );
@@ -4920,6 +6723,14 @@ export function attentionModel(result) {
 }
 
 class ThermowattAttentionStrip extends TwBase {
+  set facts(value) {
+    const next = JSON.stringify(value || []);
+    if (next === this._factsKey) return;
+    this._factsKey = next;
+    this._facts = value || [];
+    if (this._model) this._render();
+  }
+
   setConfig(config) {
     if (!config || !config.template) throw new Error("template is required");
     this._config = config;
@@ -4984,13 +6795,16 @@ class ThermowattAttentionStrip extends TwBase {
     }
     const tone = m.state === "ok" ? "ok" : m.state === "attention" ? "warn" : "idle";
     this._paint(
-      JSON.stringify(m),
+      JSON.stringify([m, this._facts]),
       `<ha-card class="strip${toneClass(tone)}" role="${c.path ? "link" : "status"}" tabindex="${c.path ? 0 : -1}" aria-label="System health: ${escapeHtml(m.chips.map((x) => x.text).join(", "))}"><style>${COMPACT_CSS}
         ha-card.strip{flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 14px;cursor:${c.path ? "pointer" : "default"};background:color-mix(in srgb,var(--tw-tone) 9%,var(--card-background-color,#1c1c1c))}
         ha-card.strip ha-icon{--mdc-icon-size:20px;color:var(--tw-tone)}
         .k{font-size:13px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color)}
         .sp{flex:1}.go{font-size:13px;color:var(--secondary-text-color)}
-      </style>${iconHtml(m.state === "ok" ? "mdi:check-circle-outline" : m.state === "attention" ? "mdi:alert-outline" : "mdi:help-circle-outline")}<span class="k">System</span>${m.chips.map((x) => `<span class="chip${toneClass(x.tone)}">${escapeHtml(x.text)}</span>`).join("")}<span class="sp"></span>${c.path ? '<span class="go">Details ›</span>' : ""}</ha-card>`
+        .fact{font-size:13px;color:var(--secondary-text-color);white-space:nowrap;font-variant-numeric:tabular-nums}.fact.t-warn{color:var(--tw-warn);font-weight:600}
+        ha-card.strip ha-icon{flex:none}
+        @container (max-width:520px){.go,.k{display:none}ha-card.strip{column-gap:8px}}
+      </style>${iconHtml(m.state === "ok" ? "mdi:check-circle-outline" : m.state === "attention" ? "mdi:alert-outline" : "mdi:help-circle-outline")}<span class="k">System</span>${m.chips.map((x) => `<span class="chip${toneClass(x.tone)}">${escapeHtml(x.text)}</span>`).join("")}<span class="sp"></span>${(this._facts || []).map((f) => `<span class="fact${toneClass(f.tone)}">${escapeHtml(f.text)}</span>`).join("")}${c.path ? '<span class="go">Details ›</span>' : ""}</ha-card>`
     );
   }
 }
@@ -5021,6 +6835,7 @@ if (typeof customElements !== "undefined") {
     ["thermowatt-chart-card", ThermowattChartCard, "Thermowatt chart", "Compact aligned history lanes (read only)"],
     ["thermowatt-page", ThermowattPage, "Thermowatt page", "Responsive page container for the Thermowatt cards"],
     ["thermowatt-controls-card", ThermowattControlsCard, "Thermowatt controls", "Buttons for existing authorised controller actions, with confirmation"],
+    ["thermowatt-override-card", ThermowattOverrideCard, "Thermowatt hot water override", "Active and scheduled hot water overrides, with the controller's own actions"],
     ["thermowatt-bathroom-card", ThermowattBathroomCard, "Thermowatt bathroom", "One bathroom: readings, status, fan and towel controls, history"],
     ["thermowatt-doors-card", ThermowattDoorsCard, "Thermowatt doors", "Door contacts, seven-day timeline and event log (read only)"],
     ["thermowatt-weather-card", ThermowattWeatherCard, "Thermowatt weather", "Compact current weather and daily forecast"],

@@ -5,54 +5,6 @@ import { HOUR, mod } from "./support/fake_ha.mjs";
 
 const st = (state, attributes = {}) => ({ state, attributes });
 
-// ----------------------------------------------------------------------------- solar boost wording
-test("solar boost reads Active, Waiting or Off, in the integration's own words", () => {
-  assert.deepEqual(mod.solarBoostLabel("Active", "on"), { text: "Active", tone: "ok" });
-  assert.equal(mod.solarBoostLabel("Waiting", "on").text, "Waiting");
-  assert.equal(mod.solarBoostLabel("Waiting to restart", "on").text, "Waiting"); // cooldown
-  assert.equal(mod.solarBoostLabel("OFF unconfirmed", "on").text, "Stopping");
-  assert.equal(mod.solarBoostLabel("Active", "off").text, "Off"); // the setting wins: boosting is disabled
-  assert.equal(mod.solarBoostLabel(undefined, "on").text, "—"); // unknown is a dash, not a guess
-});
-
-// ----------------------------------------------------------------------------- hot water card
-const HW = {
-  temperature: "sensor.t", mode: "sensor.mode", target: "sensor.target", automatic: "switch.auto", operating: "sensor.op",
-  tariff: "sensor.tariff", boost: "sensor.boost", boost_enabled: "switch.boost", next_action: "sensor.next", last_poll: "sensor.last", next_poll: "sensor.poll",
-};
-const hwStates = (over = {}) => ({
-  "sensor.t": st("52.44"), "sensor.mode": st("manual"), "sensor.target": st("62.0"), "switch.auto": st("on"), "sensor.op": st("automatic"),
-  "sensor.tariff": st("off_peak"), "sensor.boost": st("Waiting"), "switch.boost": st("on"), "sensor.next": st("normal_storage_62"),
-  "sensor.last": st("2026-11-22T03:05:00+00:00"), "sensor.poll": st("2026-11-22T03:30:00+00:00"), ...over,
-});
-
-test("the hot-water card shows temperature, heater, tariff, boost, polls and the next action in plain English", () => {
-  const m = mod.hotWaterModel({ states: hwStates() }, HW, "Australia/Hobart");
-  assert.equal(m.temperature, "52.4");
-  assert.equal(m.mode, "Manual");
-  assert.equal(m.target, 62);
-  assert.deepEqual(m.control, { text: "Automatic on", tone: "ok" });
-  assert.deepEqual(m.tariff, { text: "Off-peak", tone: "ok" });
-  assert.equal(m.boost.text, "Waiting");
-  assert.equal(m.nextAction, "Heat to 62 °C");
-  assert.equal(m.lastPoll, "14:05"); // 03:05 UTC = 14:05 AEDT
-  assert.equal(m.nextPoll, "14:30");
-  assert.ok(!JSON.stringify(m).includes("_"), "no internal identifiers");
-});
-
-test("hot-water status: override, automatic off, and unavailable data are shown honestly", () => {
-  const model = (over) => mod.hotWaterModel({ states: hwStates(over) }, HW);
-  assert.deepEqual(model({ "sensor.op": st("guest") }).control, { text: "12 h override", tone: "warn" });
-  assert.deepEqual(model({ "switch.auto": st("off") }).control, { text: "Automatic off", tone: "warn" });
-  assert.equal(model({ "switch.auto": st("unavailable") }).control.text, "Status unknown");
-  const blank = model({ "sensor.t": st("unavailable"), "sensor.last": st("unknown"), "sensor.next": st("unavailable"), "sensor.tariff": st("unavailable") });
-  assert.equal(blank.temperature, null); // a dash on screen, never 0
-  assert.equal(blank.lastPoll, null);
-  assert.equal(blank.nextAction, null);
-  assert.equal(blank.tariff.text, "—");
-  assert.equal(model({ "switch.boost": st("off") }).boost.text, "Off");
-});
-
 // ----------------------------------------------------------------------------- manual fan button
 test("the fan button runs for the configured minutes, cancels with the time left, and is inert when status is unknown", () => {
   assert.deepEqual(mod.fanButton("off", null, 20, "off"), { kind: "run", label: "Run fan — 20 min" });
@@ -104,11 +56,11 @@ test("unavailable bathroom readings are dashes and unknown, never zero", () => {
   assert.equal(m.button.kind, "inert");
 });
 
-test("the Home page needs a flow and a hot-water entity map", () => {
+test("the Home page needs a flow and a tile configuration", () => {
   const Page = globalThis.customElements.get("thermowatt-home-page");
   assert.ok(Page);
-  assert.throws(() => new Page().setConfig({}), /flow and hot_water/);
-  assert.doesNotThrow(() => new Page().setConfig({ flow: {}, hot_water: {} }));
+  assert.throws(() => new Page().setConfig({ flow: {} }), /flow and tiles/);
+  assert.doesNotThrow(() => new Page().setConfig({ flow: {}, tiles: {} }));
 });
 
 // ----------------------------------------------------------------------------- solar used directly today
@@ -207,53 +159,6 @@ test("a gap in daylight is not called an overnight shutdown", () => {
   assert.equal(mod.describeGaps(runs, "Australia/Hobart").overnight, false);
 });
 
-// ----------------------------------------------------------------------------- measured element on the Home hot water card (2 Dec 2026)
-const HWM = { ...HW, element_state: "sensor.el", element_power: "sensor.elp", energy_today: "sensor.today", boost_reason: "sensor.why" };
-const measured = (over = {}) => mod.hotWaterModel({ states: hwStates({ "sensor.el": st("on"), "sensor.elp": st("3068", { unit_of_measurement: "W" }), "sensor.today": st("10.8", { unit_of_measurement: "kWh" }), "sensor.why": st("sustained_full_solar_required", { short: "needs more surplus" }), ...over }) }, HWM);
-
-test("a heating element shows measured power and today's energy", () => {
-  const m = measured();
-  assert.deepEqual(m.element, { text: "Heating 3.07 kW", tone: "ok" });
-  assert.equal(m.energyToday, "10.80 kWh");
-  assert.equal(m.boostShort, "needs more surplus"); // the controller's own phrase, not frontend logic
-});
-
-test("an idle element shows idle, and a measured zero stays a zero", () => {
-  assert.deepEqual(measured({ "sensor.el": st("off"), "sensor.elp": st("0", { unit_of_measurement: "W" }) }).element, { text: "Idle 0 W", tone: "idle" });
-  assert.deepEqual(measured({ "sensor.el": st("off"), "sensor.elp": st("6.1", { unit_of_measurement: "W" }) }).element, { text: "Idle 6 W", tone: "idle" });
-});
-
-test("an unavailable or unverified meter is a warning, never idle and never zero", () => {
-  for (const state of ["unavailable", "unknown", "none"]) {
-    const m = measured({ "sensor.el": st(state), "sensor.elp": st("unavailable") });
-    assert.deepEqual(m.element, { text: "Meter unavailable", tone: "warn" });
-  }
-  const noPower = measured({ "sensor.elp": st("unavailable") });
-  assert.equal(noPower.element.text, "Heating", "state known, power unknown: no number is invented");
-  assert.equal(measured({ "sensor.today": st("unavailable") }).energyToday, null, "today's energy unknown is a dash, not 0");
-});
-
-test("without a mapped meter the card keeps its established Heater fact", () => {
-  const m = mod.hotWaterModel({ states: hwStates() }, HW);
-  assert.equal(m.element, null);
-  assert.equal(m.energyToday, null);
-  assert.equal(m.boostShort, null);
-});
-
-test("H-5: healthy uncommissioned Shelly shows neutral unqualified power, not Meter unavailable", () => {
-  const cfg = { ...HWM, meter_quality: "sensor.qual" };
-  const uncomm = mod.hotWaterModel(
-    { states: hwStates({ "sensor.el": st("unknown"), "sensor.qual": st("missing"), "sensor.elp": st("0.0", { unit_of_measurement: "W" }), "sensor.today": st("0.0") }) },
-    cfg
-  );
-  assert.deepEqual(uncomm.element, { text: "0 W (unqualified)", tone: "idle" });
-  const uncommDead = mod.hotWaterModel(
-    { states: hwStates({ "sensor.el": st("unknown"), "sensor.qual": st("missing"), "sensor.elp": st("unavailable") }) },
-    cfg
-  );
-  assert.deepEqual(uncommDead.element, { text: "Meter unavailable", tone: "warn" });
-});
-
 test("C-1: power-flow card renders active source label from source_entity during inverter and HK1000 fallback", () => {
   const Flow = globalThis.customElements.get("thermowatt-power-flow-card");
   assert.ok(Flow);
@@ -291,14 +196,170 @@ test("H-7 & M-7: DeviceEnergyPage survives repeated setConfig and stretches stac
   assert.doesNotThrow(() => el._build());
 });
 
-test("hot-water readings reject stale watts and yesterday's daily total", () => {
-  const old = new Date(Date.now() - 48 * 3600e3).toISOString();
-  const m = measured({
-    "sensor.elp": { ...st("3068", { unit_of_measurement: "W" }), last_reported: old },
-    "sensor.today": { ...st("10.8", { unit_of_measurement: "kWh" }), last_reported: old },
+// ----------------------------------------------------------------------------- household lights: listed only, never cameras
+const LISTED = { discover: false, lights: [{ entity: "light.a", name: "Dining room" }, { entity: "light.gone", name: "Bubble lamp" }, { entity: "switch.relay", name: "Porch" }] };
+const houseHass = () => ({
+  states: {
+    "light.a": light("Dining"), "light.new": light("Something new"), "switch.relay": st("off"),
+    "light.driveway_illuminator": light("Driveway illuminator"), "light.cam_a_ir": light("Camera A infrared"),
+    "light.porch_cam": light("Porch cam light"), "light.garage_ir_light": light("Garage"), "light.yard": light("Yard"),
+  },
+  entities: {
+    "light.porch_cam": { platform: "dahua" }, "light.yard": { device_id: "dev1" }, "camera.yard": { device_id: "dev1" },
+  },
+});
+
+test("camera lights are recognised by integration, by device and by name", () => {
+  const hass = houseHass();
+  for (const id of ["light.driveway_illuminator", "light.cam_a_ir", "light.porch_cam", "light.garage_ir_light", "light.yard"]) {
+    assert.equal(mod.isCameraEntity(hass, id), true, id);
+  }
+  for (const id of ["light.a", "light.new", "switch.relay"]) assert.equal(mod.isCameraEntity(hass, id), false, id);
+  assert.equal(mod.isCameraEntity({ states: { "light.stair_light": light("Stair light") } }, "light.stair_light"), false);
+});
+
+test("only the household list is shown, in its order, and a missing listed light keeps its place", () => {
+  const found = mod.discoverLights(houseHass(), LISTED);
+  assert.deepEqual(found.lights.map((l) => [l.name, l.state.state]), [["Dining room", "on"], ["Bubble lamp", "unavailable"], ["Porch", "off"]]);
+  assert.deepEqual(found.excluded.map((r) => r.entityId), ["light.new"]); // camera lights are not even listed
+  assert.match(found.excluded[0].reason, /household light list/);
+  const pinnedCamera = mod.discoverLights(houseHass(), { discover: false, lights: [{ entity: "light.porch_cam" }] });
+  assert.equal(pinnedCamera.lights.length, 0); // never, even if listed by mistake
+  const all = mod.discoverLights(houseHass(), { discover: true });
+  assert.ok(!all.lights.some((l) => ["light.porch_cam", "light.yard", "light.cam_a_ir"].includes(l.entityId)));
+});
+
+// ----------------------------------------------------------------------------- household control tiles
+const ROOM = {
+  name: "Main Bathroom", fan_running: "binary_sensor.f", fan_switch: "switch.fm", fan_status: "sensor.fs",
+  towel_heating: "binary_sensor.w", towel_switch: "switch.wm", towel_status: "sensor.ws", towel_remaining: "sensor.wr",
+};
+const TILES = { lights: LISTED, bathrooms: [ROOM], doors: { garage_position: "sensor.gp", garage_status: "sensor.gs", front_open: "binary_sensor.fd" } };
+const tileStates = (over = {}) => ({
+  "light.a": st("on", { brightness: 128, supported_color_modes: ["brightness"] }), "switch.relay": st("off"),
+  "binary_sensor.f": st("off", { control_origin: "off" }), "switch.fm": st("off"), "sensor.fs": st("idle"),
+  "binary_sensor.w": st("off"), "switch.wm": st("off"), "sensor.ws": st("idle"), "sensor.wr": st("0m", { remaining_seconds: 0 }),
+  "sensor.gp": st("Closed"), "sensor.gs": st("closed"), "binary_sensor.fd": st("off"), ...over,
+});
+const tiles = (over) => Object.fromEntries(mod.homeTiles({ states: tileStates(over) }, TILES).flatMap((g) => g.tiles).map((x) => [x.id, x]));
+
+test("tiles keep a fixed order whatever the states are", () => {
+  const ids = (over) => mod.homeTiles({ states: tileStates(over) }, TILES).map((g) => g.tiles.map((x) => x.id));
+  const expected = [["light.a", "light.gone", "switch.relay"], ["Main Bathroom:fan", "Main Bathroom:towel"], ["door:garage", "door:front"]];
+  assert.deepEqual(ids({}), expected);
+  assert.deepEqual(ids({ "light.a": st("unavailable"), "binary_sensor.f": st("on"), "sensor.gp": st("unknown") }), expected);
+});
+
+test("light tiles show confirmed state and toggle the right domain; unavailable is neutral and inert", () => {
+  const x = tiles();
+  assert.deepEqual([x["light.a"].look, x["light.a"].sub], ["on", "On · 50%"]);
+  assert.deepEqual(x["light.a"].action, { domain: "light", service: "toggle", entity_id: "light.a" });
+  assert.deepEqual(x["switch.relay"].action, { domain: "homeassistant", service: "toggle", entity_id: "switch.relay" });
+  assert.deepEqual([x["light.gone"].look, x["light.gone"].action], ["na", null]);
+});
+
+test("bathroom tiles follow the observed relay and only use the controller's timed overrides", () => {
+  const off = tiles();
+  assert.deepEqual([off["Main Bathroom:fan"].look, off["Main Bathroom:fan"].action.service], ["off", "turn_on"]);
+  assert.equal(off["Main Bathroom:towel"].action.confirm, mod.TOWEL_CONFIRM);
+  // a requested run that the relay has not started is never shown as running
+  assert.deepEqual([tiles({ "switch.fm": st("on") })["Main Bathroom:fan"].look, tiles({ "switch.fm": st("on") })["Main Bathroom:fan"].sub], ["off", "Requested"]);
+  const timed = tiles({ "binary_sensor.f": st("on"), "switch.fm": st("on", { remaining_seconds: 701 }) })["Main Bathroom:fan"];
+  assert.deepEqual([timed.look, timed.sub, timed.action.service], ["on", "Manual · 12m left", "turn_off"]);
+  assert.equal(tiles({ "binary_sensor.f": st("on", { control_origin: "automatic" }), "sensor.fs": st("shower_active") })["Main Bathroom:fan"].sub, "Auto · shower");
+  const heating = tiles({ "binary_sensor.w": st("on"), "sensor.wr": st("1h 13m", { remaining_seconds: 4380 }), "switch.wm": st("on") })["Main Bathroom:towel"];
+  assert.deepEqual([heating.look, heating.sub, heating.action], ["on", "Manual · 1h 13m left", { domain: "switch", service: "turn_off", entity_id: "switch.wm" }]);
+  const waiting = tiles({ "sensor.ws": st("waiting_off_peak"), "switch.wm": st("on") })["Main Bathroom:towel"];
+  assert.deepEqual([waiting.look, waiting.sub], ["wait", "Queued · off-peak"]);
+  const queued = tiles({ "sensor.ws": st("waiting_off_peak"), "sensor.wr": st("4h 0m", { remaining_seconds: 14400, waiting_for_off_peak: true }) })["Main Bathroom:towel"];
+  assert.deepEqual([queued.look, queued.sub], ["wait", "Queued · 4h 0m"]);
+  assert.match(queued.hint, /Waits for off-peak/);
+  // requested but not yet heating is queued, never shown as heating
+  assert.deepEqual([tiles({ "switch.wm": st("on") })["Main Bathroom:towel"].look, tiles({ "switch.wm": st("on") })["Main Bathroom:towel"].sub], ["wait", "Requested"]);
+  for (const action of Object.values(tiles()).map((x) => x.action).filter(Boolean)) {
+    assert.ok(/^(light\.|switch\.(relay|fm|wm)$)/.test(action.entity_id), action.entity_id);
+  }
+});
+
+test("faults are red, unavailable controllers are neutral, and neither is a zero or an off", () => {
+  assert.equal(tiles({ "sensor.fs": st("fault_relay") })["Main Bathroom:fan"].look, "bad");
+  assert.equal(tiles({ "binary_sensor.w": st("on", { relay_mismatch: true }) })["Main Bathroom:towel"].look, "bad");
+  const gone = tiles({ "binary_sensor.f": st("unavailable"), "binary_sensor.w": st("unknown") });
+  assert.deepEqual([gone["Main Bathroom:fan"].look, gone["Main Bathroom:fan"].action], ["na", null]);
+  assert.deepEqual([gone["Main Bathroom:towel"].look, gone["Main Bathroom:towel"].action], ["na", null]);
+});
+
+test("relay lights keep their place, and fan, towel, garage and controller relays are never lights", () => {
+  const on = { state: "on", attributes: {} };
+  const hass = {
+    states: { "switch.toilet": { state: "unavailable", attributes: {} }, "switch.front": on, "switch.garage": on, "switch.main_fan": on, "switch.ctl": on, "switch.plug": on },
+    entities: {
+      "switch.toilet": { labels: ["show_as_light"] }, "switch.front": { labels: ["show_as_light"] }, "switch.garage": { labels: ["show_as_light"] },
+      "switch.main_fan": { labels: ["show_as_light"] }, "switch.ctl": { platform: "tapo_smart_controller", labels: ["show_as_light"] },
+    },
+  };
+  const config = { discover: false, never: ["switch.garage", "switch.main_fan"], lights: [{ entity: "switch.main_fan" }] };
+  const found = mod.discoverLights(hass, config);
+  assert.deepEqual(found.lights.map((l) => [l.entityId, l.state.state]), [["switch.front", "on"], ["switch.toilet", "unavailable"]]);
+  assert.doesNotMatch(JSON.stringify([found.excluded, found.candidates]), /garage|main_fan|switch\.ctl/);
+});
+
+test("a fault tile commands nothing, even while a manual request is on", () => {
+  for (const manual of ["off", "on"]) {
+    const t = tiles({ "sensor.fs": st("fault_relay"), "switch.fm": st(manual), "binary_sensor.w": st("on", { relay_mismatch: true }), "switch.wm": st(manual) });
+    for (const tile of [t["Main Bathroom:fan"], t["Main Bathroom:towel"]]) assert.deepEqual([tile.look, tile.action, tile.nav], ["bad", null, "bathrooms"]);
+  }
+  assert.equal(tiles({ "sensor.ws": st("fault_relay") })["Main Bathroom:towel"].action, null);
+});
+
+test("adding a run to a fan that is already running asks first, and an automatic rail says so", () => {
+  const auto = tiles({ "binary_sensor.f": st("on"), "binary_sensor.w": st("on"), "sensor.wr": st("1h 13m", { remaining_seconds: 4380 }) });
+  assert.match(auto["Main Bathroom:fan"].action.confirm, /already running/);
+  assert.equal(auto["Main Bathroom:towel"].sub, "Auto · 1h 13m");
+  assert.equal(auto["Main Bathroom:towel"].action.confirm, mod.TOWEL_CONFIRM);
+  const offline = tiles({ "sensor.ws": st("waiting_device_unavailable"), "switch.wm": st("on") })["Main Bathroom:towel"];
+  assert.doesNotMatch(offline.hint, /off-peak\. /);
+});
+
+test("old, failed or previous-day money is never shown as current", () => {
+  const now = Date.UTC(2026, 11, 2, 3, 0);
+  const dayStart = mod.startOfLocalDay(now, "Australia/Hobart");
+  const result = { dayStart, today: { importCost: 2, exportCredit: 1, net: -1, importKwh: 5, exportKwh: 2, missingHours: 10, importMissing: 10, exportMissing: 0 }, yesterday: { net: 0.5, missingHours: 24 } };
+  const view = (extra) => mod.moneyView(result, { now, loadedAt: now - 60e3, timeZone: "Australia/Hobart", ...extra });
+  const fresh = view();
+  assert.equal(fresh.items[0].text, "−$2.00");
+  assert.match(fresh.items[0].sub, /10 h missing/);
+  assert.doesNotMatch(fresh.items[1].sub, /missing/);
+  assert.equal(fresh.items[3].sub, "24 h missing");
+  assert.match(view({ failed: true }).note, /refresh failed; figures from \d\d:\d\d/);
+  for (const stale of [view({ loadedAt: now - 16 * 60e3 }), view({ now: dayStart + 25 * 3600e3, loadedAt: dayStart + 25 * 3600e3 })]) {
+    assert.ok(stale.items.every((i) => i.text === "—"));
+    assert.match(stale.note, /not updated since/);
+  }
+});
+
+test("door tiles are monitoring only and never claim a lock", () => {
+  const x = tiles();
+  assert.deepEqual([x["door:garage"].look, x["door:garage"].sub, x["door:front"].sub], ["ok", "Closed", "Closed"]);
+  assert.equal(tiles({ "sensor.gp": st("Not closed") })["door:garage"].look, "on");
+  assert.equal(tiles({ "sensor.gs": st("fault_timeout") })["door:garage"].look, "bad");
+  assert.equal(tiles({ "binary_sensor.fd": st("unavailable") })["door:front"].look, "na");
+  for (const id of ["door:garage", "door:front"]) assert.equal(x[id].action, null);
+  assert.ok(!/lock/i.test(JSON.stringify([x["door:garage"], x["door:front"]])));
+});
+
+test("Home money: spent is red and negative, earned green, unknown a dash, partial labelled", () => {
+  const m = mod.homeMoney({
+    today: { importCost: 2.5, importKwh: 12, exportCredit: 3, exportKwh: 30, net: 0.5, missingHours: 0 },
+    yesterday: { importCost: 4, importKwh: 20, exportCredit: null, exportKwh: null, net: null, missingHours: 2 },
+    rates: { reason: null, exportReason: null },
   });
-  assert.equal(m.element.text, "Heating");
-  assert.equal(m.energyToday, null);
-  assert.equal(measured({ "sensor.elp": st("3.068", { unit_of_measurement: "kW" }) }).element.text, "Heating 3.07 kW");
-  assert.equal(measured({ "sensor.elp": st("3068", { unit_of_measurement: "A" }) }).element.text, "Heating");
+  assert.deepEqual(m.items.map((i) => [i.id, i.text, i.cls]), [["import", "−$2.50", "neg"], ["export", "+$3.00", "pos"], ["net", "+$0.50", "pos"], ["yesterday", "—", ""]]);
+  assert.match(m.items[3].sub, /2 h missing/);
+  assert.match(mod.homeMoney({ rates: { shortNote: "Controller price differs." } }).note, /differs/);
+  const withSupply = mod.homeMoney({ today: { importCost: 2.5, exportCredit: 3, net: 0.5 }, supply: { total: 1.723469, days: 1, assumed: false } });
+  assert.deepEqual(withSupply.total, { text: "−$1.22", cls: "neg" }); // net energy minus one day's supply
+  assert.equal(mod.homeMoney({ today: { net: null }, supply: { total: 1.7 } }).total, null);
+  assert.equal(mod.homeMoney(null).items[0].text, "—");
+  assert.match(mod.homeMoney({ rates: { reason: "tariff unverified" } }).note, /Costs withheld/);
 });

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, time
 import math
 from statistics import median
@@ -131,8 +131,9 @@ class Snapshot:
     # Precedence layers 2-3, decided by the existing controller and bridge.
     owner_override: bool = False
     holiday: bool = False
-    override_12h: bool = False
+    override_12h: bool = False  # an owner override of any duration is running
     override_target_c: int = 62
+    override_restore: bool = False  # an override just ended; the heater may still be in it
     weekend_latched: bool = False
     weekend_ended: bool = False
     cloud_ready: bool = True
@@ -588,22 +589,47 @@ class SimplePolicy:
             return self._send(snap, OFF, "holiday", 2, {})
         if snap.override_12h:
             return self._send(snap, state_at(snap.override_target_c), "12hr_override", 2, {})
-        desired, reason, layer, plan = self._policy(snap)
+        desired, reason, layer, plan = self._normal_policy(snap)
         # 3. Reserve the command slot for the peak transition: in the spacing
         # before the peak lead, send nothing that would need another command
         # (the park) at the boundary.
         peak = plan.get("next_peak")
-        if (
-            desired not in (OFF, snap.heater_state)
-            and peak is not None
+        reserved = (
+            peak is not None
             and peak - self.s.peak_lead - self.s.command_spacing
             <= snap.now
             < peak - self.s.peak_lead
+        )
+        # An ended override is never held at its temperature up to the peak:
+        # one park now both ends it and prepares for the peak.
+        if (
+            reserved
+            and snap.override_restore
+            and snap.heater_state in (NORMAL, STORAGE)
+            and desired != HOLD
+            and (self.setpoint(desired) or 0) < self.setpoint(snap.heater_state)
         ):
+            return self._send(snap, OFF, "peak_lockout", 3, plan)
+        if reserved and desired not in (OFF, snap.heater_state):
             return Decision(
                 snap.heater_state, "peak_command_reserved", 3, None, {**plan, "wanted": desired}
             )
         return self._send(snap, desired, reason, layer, plan)
+
+    def _normal_policy(self, snap: Snapshot):
+        """``_policy``, except just after an override. It adds no way to heat."""
+        if snap.override_restore and snap.heater_state in (NORMAL, STORAGE):
+            # The override chose this state, not the policy: it is not a solar
+            # session to carry on. Outside a peak, decide as if returning from
+            # the baseline. At a peak the real state must stay visible, so the
+            # OFF remains a protective one that command spacing cannot delay.
+            snap = replace(snap, optional_session_active=False)
+            peak = None if self._kind(snap.now) == "peak" else self.next_peak(snap.now)
+            if self._kind(snap.now) != "peak" and (
+                peak is None or snap.now < peak - self.s.peak_lead
+            ):
+                snap = replace(snap, heater_state=BASELINE)
+        return self._policy(snap)
 
     def _send(self, snap, desired, reason, layer, plan) -> Decision:
         plan = {

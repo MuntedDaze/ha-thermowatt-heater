@@ -30,7 +30,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import METRIC_SYSTEM
 
 ROOT = Path("/workspace")
-CURRENT_VERSION = "0.18.5"
+CURRENT_VERSION = "0.19.0"
 LEGACY = ROOT / "tools/readiness/fixtures/thermann_shadow_0_2_0"
 SETTING_DOMAINS = {"number", "time", "select", "switch", "text", "button"}
 NATIVE_CARDS = {
@@ -667,6 +667,68 @@ async def check_unchanged_mqtt_payload_freshness(hass, entry):
     return {"cloud_entities_last_written_minutes_ago": 50, "reading_available": True}
 
 
+async def override_action(hass, name, **data):
+    """The TEST DRIVER calls one of the integration's override actions."""
+    await _original_call(hass.services, "thermann_shadow", name, data, blocking=True)
+    await hass.async_block_till_done()
+
+
+async def check_overrides(hass, entry):
+    """Override actions on real HA Core: validation, state, persistence, cancel."""
+    from homeassistant.exceptions import ServiceValidationError
+    import voluptuous as vol
+
+    sensor = "sensor.thermann_shadow_hot_water_override"
+    day = (dt_util.now() + timedelta(days=2)).date().isoformat()
+    window = {"target_temperature": "70", "permission": "free_window"}
+    assert hass.states.get(sensor).state == "none"
+    await override_action(
+        hass, "schedule_override", start=f"{day} 11:00", end=f"{day} 14:00", **window
+    )
+    state = hass.states.get(sensor)
+    assert state.state == "scheduled", state
+    identity = state.attributes["scheduled"][0]["id"]
+    try:
+        await override_action(
+            hass, "schedule_override", start=f"{day} 13:00", duration_hours=2, **window
+        )
+    except ServiceValidationError as err:
+        assert "overlaps" in str(err)
+    else:
+        raise AssertionError("an overlapping override was accepted")
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(sensor).attributes["scheduled"][0]["id"] == identity
+    # There is no solar-only permission: the action itself refuses it.
+    try:
+        await override_action(
+            hass,
+            "start_override",
+            target_temperature="62",
+            permission="solar_only",
+            duration_hours=1,
+        )
+    except vol.Invalid:
+        pass
+    else:
+        raise AssertionError("a removed permission was accepted")
+    await override_action(
+        hass, "start_override", target_temperature="62", permission="paid_grid", duration_hours=1
+    )
+    active = hass.states.get(sensor).attributes["active"]
+    assert active["permission"] == "paid_grid" and active["target_c"] == 62
+    assert hass.states.get("sensor.thermann_shadow_hot_water_operating_mode").state == "guest"
+    await override_action(hass, "cancel_override")
+    await override_action(hass, "cancel_override", override_id=identity)
+    final = hass.states.get(sensor)
+    assert final.state == "none", (
+        final.state,
+        final.attributes,
+        hass.states.get("sensor.thermann_shadow_automatic_control_state").state,
+    )
+    return {"scheduled_persisted_across_reload": True, "overlap_refused": True}
+
+
 async def check_controller(hass, entry, entity_for):
     """Four-state controller, including guarded Manual62, on REAL HA Core.
 
@@ -831,6 +893,9 @@ async def check_controller(hass, entry, entity_for):
         assert hass.states.get(status).state == "observing"  # never assumed after restart
         commands = [item for item in captured if item[0].endswith("/CMD/MODE")]
         assert len(commands) == 1
+        overrides = await check_overrides(hass, entry)
+        commands = [item for item in captured if item[0].endswith("/CMD/MODE")]
+        assert len(commands) == 1, "an override action published without a fresh decision"
         await drive(hass, "switch", "turn_off", master)
         assert hass.states.get(status).state == "disabled"
         bridge("Off", dt_util.utcnow(), total=204)
@@ -857,6 +922,7 @@ async def check_controller(hass, entry, entity_for):
         "confirmed_from_observed_manual": True,
         "reinspects_after_reload": True,
         "disabled_sends_nothing": True,
+        "overrides": overrides,
     }
 
 
@@ -970,7 +1036,9 @@ async def _upgrade_from_0_6(folder, version):
         )
         assert not [key for key in after if is_retired(entry.entry_id, key)], after
         added = {key.removeprefix(f"{entry.entry_id}_") for key in set(after) - set(before)}
-        assert added <= ADDED_IN_0_7_0 | ADDED_IN_0_9_0 | ADDED_IN_SMART_DEVELOPMENT, added
+        assert added <= (
+            ADDED_IN_0_7_0 | ADDED_IN_0_9_0 | ADDED_IN_SMART_DEVELOPMENT | ADDED_IN_0_19_0
+        ), added
         for unique_id, entity_id in after.items():
             if not unique_id.endswith(RETIRED_SUFFIXES):
                 assert hass.states.get(entity_id) is not None, entity_id
@@ -1125,6 +1193,8 @@ def registry_of(hass):
 
 RETIRED_SUFFIXES = tuple(f"_{key}" for key in RETIRED_IN_0_4_0)
 # Entities new in 0.7.0 (unique-id suffixes after the entry id).
+ADDED_IN_0_19_0 = {"override_status"}
+
 ADDED_IN_0_7_0 = {
     "setting_morning_preferred_time",
     "setting_morning_hard_time",

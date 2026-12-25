@@ -1,0 +1,121 @@
+# Hot water overrides
+
+An override is a time window with a **target** (Manual 62 or 70 °C) and a
+**heating permission**. It is part of the existing controller: the same policy,
+command gates, confirmation and fault lock apply. It adds no heater command, no
+bridge change and no polling rate.
+
+## Heating permission
+
+| Permission | What it may do | What it costs |
+|---|---|---|
+| `free_window` | Heats from any source for the window. Asks the heater to return to normal 2 minutes before the end. | You are stating that power is free. Tariff records and cost accounting are **not** changed. |
+| `paid_grid` | Heats from any source for the window, peak times included. | Grid power at the normal rate, possibly peak. |
+
+The permission is always chosen explicitly; nothing is pre-selected. There is no
+"solar only" override: using surplus solar is the job of the existing automatic
+boost, which an override does not change.
+
+The heater's thermostat only starts once the bottom sensor is about 8 °C below
+the target, so a 70 °C override does nothing to a tank already above about 62 °C.
+
+## Actions
+
+`thermann_shadow.start_override`, `thermann_shadow.schedule_override`
+(`override_id` edits a scheduled one) and `thermann_shadow.cancel_override`.
+State is in `sensor.thermann_shadow_hot_water_override`. The existing 12-hour
+button and cancel button still work: the button is a 12-hour `paid_grid`
+override at 62 °C.
+
+Times without an offset are local. A time that daylight saving skips or repeats
+is refused. Windows are stored as instants, 30 minutes to 24 hours long, up to
+60 days ahead. A scheduled start more than 5 minutes in the past is refused; use
+`start_override` for something that should run now.
+
+No command **raises** the heater in the last 20 minutes of a window, so the
+command that lowers it again is not held back by the 15-minute command spacing.
+A scheduled window reached with less than 20 minutes left is marked missed.
+
+## Precedence, highest first
+
+1. The heater's own protections (cut-out, relief valve, antibacterial cycle).
+2. Controller fault lock and command gates (they can only block a command).
+3. Hold, or a change made in the Thermann app.
+4. Holiday.
+5. An active override.
+6. Normal policy, including peak lockout, required weekday storage and the solar boost.
+
+Only one override runs at a time and scheduled windows may not overlap. Starting
+an override now (action or button) releases Hold, as the 12-hour button always
+has, and replaces the running one. A **scheduled** start never releases Hold.
+
+## Lifecycle
+
+| Status | Meaning |
+|---|---|
+| pending | Scheduled. `blocked` says why it has not started inside its window. |
+| active | Running. `applied` becomes true once the heater confirms the target. |
+| completed | Ended as planned. |
+| cancelled | Cancelled, or replaced by a new immediate override. |
+| failed | The heater never confirmed the override's target. |
+| missed | The window passed without starting. It is never run late. |
+
+## Ending and recovery
+
+* **Returning to normal** is not a continuation of a solar boost: outside a peak
+  the policy decides as if from the 45 °C baseline; at a peak the OFF is the usual
+  protective one. An override that ends in the last minutes before a peak is
+  parked OFF at once instead of holding its temperature until the peak.
+* **Cancelling early** follows the normal command spacing: a heating command sent
+  less than 15 minutes earlier delays the lowering command until then.
+* **Restoring is never blocked by the daily limits.** A command that lowers the
+  heater after an override ignores the command and request budgets, as OFF does.
+  Command spacing, freshness, bridge and fault gates still apply.
+* **The restore stays owed** until a confirmed heater state shows it: a command
+  that was sent, refused or never confirmed does not end it. It is saved with the
+  controller state, so it survives restarts, and it is kept while automatic
+  control is switched off.
+* **You are told.** If the heater has not been returned within 10 minutes of the
+  end, the notification *heater not yet returned from an override* stays until it
+  has been.
+* **Restart:** overrides are saved before anything acts on them. Inside the
+  window it resumes; after the window it is missed or completed and the heater is
+  restored.
+* **Cloud or bridge outage:** nothing is sent; when it returns the controller
+  sends what is wanted *then*.
+* **Failed or unconfirmed command:** the existing fault lock applies. No retry.
+  A locked controller does not restore until you press *Acknowledge*.
+
+## Limitation: an override may not stop on time
+
+The controller sends only a target temperature. The Thermann guide for this
+model describes Manual, Eco, Schedule, Holiday (a return date) and Off, and no
+timed boost. No device-side expiry has been verified for a Manual target.
+
+**The heater stays at the override temperature if, when the window ends, Home
+Assistant is not running, the network or cloud is unreachable, or the restoring
+command fails or is not confirmed.** It keeps that temperature, reheating from
+the grid when it falls about 8 °C, until control returns or you change it in the
+Thermann app. After a free window this becomes paid heating. Nothing here
+guarantees that free-window heating stops at the scheduled time.
+
+**Some failures do not clear by themselves.** A failed or unconfirmed command
+locks the controller until you acknowledge it. A cloud outage long enough to use
+up the bridge's three sign-in attempts locks the bridge until you allow a new
+attempt (see the app documentation, *Clearing an authentication lock*), even
+after the internet returns. In both cases check the Thermann app and set the
+temperature there.
+
+## Rollback
+
+Controller 0.18.5 and earlier ignore override records and owed restores. **Before
+rolling back, cancel any override and check the heater shows the normal
+temperature.** An override still running during a rollback is seen as the old
+Override and ends on time; scheduled overrides do not run, and an owed restore is
+forgotten.
+
+## Tariff events (not implemented)
+
+A future central tariff-event system can create windows with
+`schedule_override` and pass the returned state to the dashboard. It must keep
+its own event records; an override never changes prices.

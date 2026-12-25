@@ -32,7 +32,7 @@ sensor:
   unit_time: h
   round: 3
   method: left
-  max_sub_interval: 00:05:00
+  max_sub_interval: '00:05:00'
 template:
 - sensor:
   - name: Home solar power kW

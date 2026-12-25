@@ -26,18 +26,30 @@ energy:
 weather:
   entity: weather.home                  # Open-Meteo (Rokeby, TAS)
   status: verified
-# Lights are DISCOVERED at run time, so a new light appears by itself: nothing to add or regenerate.
-# Not shown automatically: hidden or diagnostic entities, unavailable lights, light groups and duplicates.
-# To hide a light you do not want: give it the Home Assistant LABEL below (Settings -> Areas, labels & zones
-# -> Labels, then add the label to the light), or list its entity ID in `exclude` and regenerate.
-# `names` only renames; its keys are also the lights the no-custom-card fallback shows.
+# The household lights, in the order shown. ONLY these appear on the Home and Lights pages: nothing is added
+# automatically. A relay-wired light can be listed by its switch entity. Camera infrared lights and
+# illuminators are never shown, even if listed. To add a light, add a line and regenerate. A switch given the
+# Home Assistant label `show_as_light` is also shown; a light with `exclude_label` is hidden.
+# A Tapo relay that switches a light is a `switch`: list it here, or give it that label. Do not also make a
+# "light" helper from it (the same lamp would exist twice). `never` = relays that are not lights and can never
+# be shown or switched by "all off", even if labelled (the bathroom fan and towel relays are added to it).
+# An entry without `name` shows the name Home Assistant has for it (from Tapo, unless renamed in Home Assistant).
 lights:
-  discover: true
+  household:
+    - {entity: light.dining_room_light}
+    - {entity: light.living_room_light}
+    - {entity: light.bubble_lamp}
+  never: [switch.garage]            # the garage door pulse relay
   exclude: []
   exclude_label: hide_from_dashboard
-  names:
-    light.dining_room_light: Dining room
-    light.living_room_light: Living room
+# The household automation package (in the Tapo Smart Controller repository, household/packages). This only says
+# which light follows which of its rules, so the settings popups show the right helpers. Remove it if the package
+# is not installed: the popups then offer power and brightness only.
+household_automation:
+  lamps: [light.dining_room_light, light.living_room_light, light.bubble_lamp]
+  outside: [switch.front_door_light, switch.garage_outside_lights]
+  toilet: switch.toilet_main_light
+  doors: true
 # Bathrooms: `name` is the display name used by the Tapo Smart Controller (its entity IDs derive from it).
 # `original` are the ORIGINAL device entities the controller reads. Their recorded history is used for the
 # charts, so history is not limited to the v0.3.x installation date.
@@ -70,12 +82,20 @@ device_energy:
   exclude_label: ""                 # or: any Home Assistant label ID that marks a device as excluded
   history_months: 6
   timezone: Australia/Hobart
-  # AUD per kWh. These are the owner's CURRENT Aurora usage rates; the date they started has not been
-  # confirmed, so effective_from is null and costs for ALL periods are valued at these prices and shown with
-  # "≈" (assumed rate). When a price changes, ADD an entry with its effective_from date (never edit an old one);
-  # once the start date of the current prices is known, put it here to make history after that date verified.
+  # PRICES, AUD, GST included (solar feed-in carries none). Aurora Residential Time of Use (Tariff 93), confirmed
+  # by the owner from 4 November 2026. When these prices first applied is NOT confirmed,
+  # so 4 November is the first confirmed day; earlier days are valued at them and marked "≈".
+  # Current prices and the peak schedule are set on the Thermowatt controller. Later changes are recorded on the
+  # Energy page ("Record a tariff change"), or added here as a new dated entry. Never edit an old dated entry.
+  # `controller_tariff`: the dashboard reads the controller's verified settings; it never changes them.
+  controller_tariff: true
+  tariff_records: true
   rates:
-    - {effective_from: null, offpeak: 0.1419, peak: 0.1907}
+    - {effective_from: "2026-11-04", offpeak: 0.1702, peak: 0.361878}
+  export_rates:
+    - {effective_from: "2026-11-04", offpeak: 0.09276, peak: 0.09276}
+  daily_supply_charge:
+    - {effective_from: "2026-11-04", per_day: 1.723469}
 
 # System page health groups. Each input is optional: a group is shown only when its entities are named here.
 # `energy_source` is the shared selector sensor (state inverter | hk1000 | no_data, with validity attributes).

@@ -197,8 +197,8 @@ def test_explanations_match_actual_meaning_and_context():
     # owner_override is Hold or external app change, NEVER the 12-hour override.
     owner_text = presentation.explain("owner_override").lower()
     assert "12-hour" not in owner_text and "hold" in owner_text
-    # 12hr_override specifically describes the 12-hour override.
-    assert "12-hour override" in presentation.explain("12hr_override").lower()
+    # 12hr_override (the code is kept for compatibility) is now any duration.
+    assert "hot water override" in presentation.explain("12hr_override").lower()
     # holiday and peak_command_reserved are real decisions, not raw fallbacks.
     assert "holiday" in presentation.explain("holiday").lower()
     assert "peak" in presentation.explain("peak_command_reserved").lower()

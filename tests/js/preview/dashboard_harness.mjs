@@ -78,6 +78,22 @@ function houseFlows(h, scenario) {
 }
 
 // ---------------------------------------------------------------------------------------------- fake hass
+/** Enough of the services the dashboard calls for a settings popup to show its effect in the harness. */
+function applyCall(states, domain, service, payload = {}) {
+  for (const id of [payload.entity_id].flat().filter(Boolean)) {
+    const s = states[id];
+    if (!s) continue;
+    const next = (state, attributes = {}) => (states[id] = { ...s, state, attributes: { ...s.attributes, ...attributes } });
+    if (domain === "timer" && service === "cancel") next("idle", { finishes_at: undefined });
+    else if (service === "turn_on") next("on", payload.brightness_pct ? { brightness: Math.round(payload.brightness_pct * 2.55) } : {});
+    else if (service === "turn_off") next("off");
+    else if (service === "toggle") next(s.state === "on" ? "off" : "on");
+    else if (service === "set_value") next(String(payload.value));
+    else if (service === "select_option") next(payload.option);
+    else if (service === "set_datetime") next(payload.time);
+  }
+}
+
 export function buildHass(data, { onCall, missingImport = true } = {}) {
   const now = Date.parse(data.now);
   const states = {};
@@ -128,8 +144,10 @@ export function buildHass(data, { onCall, missingImport = true } = {}) {
   meters.set(exp, { kind: "energy", hour: (h) => houseFlows(h).E });
   // lights: discovered
   const lights = {};
-  for (const id of Object.keys(states)) if (id.startsWith("light.")) lights[id] = {};
+  // camera lights carry the camera integration's platform: the dashboard must never show them
+  for (const id of Object.keys(states)) if (id.startsWith("light.")) lights[id] = /_(infrared|illuminator)$/.test(id) ? { platform: "dahua" } : {};
   Object.assign(entities, lights);
+  for (const [id, s] of Object.entries(states)) if (s.attributes.harness_labels) entities[id] = { platform: "tplink", labels: s.attributes.harness_labels };
 
   // ---- recorder history: state changes for charts
   const series = (entityId, from, to) => {
@@ -203,9 +221,11 @@ export function buildHass(data, { onCall, missingImport = true } = {}) {
     entities,
     devices,
     calls,
+    services: { notify: { persistent_notification: {}, mobile_app_example_phone: {} } },
     callService(domain, service, payload) {
       calls.push({ domain, service, payload });
       if (onCall) onCall({ domain, service, payload });
+      applyCall(states, domain, service, payload);
       touch();
       return Promise.resolve();
     },
@@ -218,6 +238,7 @@ export function buildHass(data, { onCall, missingImport = true } = {}) {
           return message.statistic_ids.filter((id) => meters.has(id)).map((id) => ({ statistic_id: id, statistics_unit_of_measurement: "kWh", has_sum: true, has_mean: false }));
         }
         if (message.type === "recorder/statistics_during_period") return statsFor(message);
+        if (message.type === "frontend/get_system_data") return { value: null }; // no tariff changes recorded
         if (message.type === "history/history_during_period") {
           const from = Date.parse(message.start_time);
           const to = Date.parse(message.end_time);
@@ -243,7 +264,7 @@ export function buildHass(data, { onCall, missingImport = true } = {}) {
             const day0 = new Date(now);
             const key = (d) => new Date(Date.UTC(day0.getUTCFullYear(), day0.getUTCMonth(), day0.getUTCDate() + d)).toISOString();
             // a UTC-stamped list whose first entry is the previous LOCAL date, as the live provider returned
-            const conds = ["cloudy", "rainy", "cloudy", "partlycloudy", "sunny", "rainy", "cloudy"];
+            const conds = ["cloudy", "rainy", "cloudy", "partlycloudy", "sunny", "rainy", "cloudy", "sunny"];
             callback({ forecast: conds.map((c, i) => ({ datetime: key(i - 1), condition: c, temperature: 22 + i, templow: 11 + i, precipitation: i % 2 ? 1.2 : 0 })) });
           }
           pending -= 1;
