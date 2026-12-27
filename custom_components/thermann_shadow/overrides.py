@@ -69,6 +69,13 @@ MESSAGES = {
     "would end that pause, which needs your confirmation.",
     "override_confirm_replace_active": "Another override is running. Starting now would replace it, which needs your confirmation.",
     "override_confirm_end_holiday": "Holiday is on. Starting now would end the holiday, which needs your confirmation.",
+    "holiday_departure_passed": "The departure time has passed. Choose a later one, or leave now.",
+    "holiday_return_passed": "The return time has passed. Choose one in the future.",
+    "holiday_too_short": "That is too short for Holiday: heating would have to start again before you leave.",
+    "holiday_overlaps_override": "A hot water override is set for part of that time. Change or cancel it first.",
+    "holiday_longer_than_60_days": "A holiday can last at most 60 days.",
+    "return_must_be_after_departure": "The return must be after the departure.",
+    "holiday_mode_is_not_set": "No holiday is set.",
     "automatic_control_is_off": "Automatic heater control is off. Turn it on first.",
     "acknowledge_the_controller_fault_first": "A controller fault needs your acknowledgement first.",
 }

@@ -5930,8 +5930,8 @@ class ThermowattControlsCard extends TwBase {
 }
 
 /* ------------------------------------------------------------------------------------------------
- * <thermowatt-override-card>: hot water overrides (docs/OVERRIDES.md). It shows what the controller reports and
- * calls only its three override actions; the controller's gates still decide what reaches the heater.
+ * <thermowatt-override-card>: hot water overrides and holidays (docs/OVERRIDES.md). It shows what the controller
+ * reports and calls only its own five actions; the controller's gates still decide what reaches the heater.
  * ---------------------------------------------------------------------------------------------- */
 export const OVERRIDE_PERMISSIONS = {
   free_window: { label: "Free electricity window", detail: "You confirm power is free for this period. Heats from any source and starts returning 2 minutes early, though that is not guaranteed. Tariff records are not changed." },
@@ -6041,10 +6041,10 @@ export function overrideView(hass, config, now = Date.now()) {
   const rows = [
     ["Controller", control ? { automatic: "Automatic", guest: "Override", holiday: "Holiday", disabled: "Off" }[control] || words(control) : "—"],
     ["Heater mode", stateOf("heater_mode") ? words(stateOf("heater_mode").state) : "—"],
-    ["Requested temperature", degrees(requested)],
-    ["Confirmed on heater", degrees(confirmed)],
-    ["Element", element ? { on: "Heating", off: "Not heating" }[element] || words(element) : "—"],
-    ["Water (bottom sensor)", temperature === null ? "—" : `${temperature.toFixed(1)} °C${age === null ? "" : ` · ${Math.round(age)} min ago`}`],
+    ["Requested target", degrees(requested)],
+    ["Confirmed heater target", degrees(confirmed)],
+    ["Element now", element ? { on: "Heating", off: "Not heating" }[element] || words(element) : "—"],
+    ["Water now (bottom sensor)", temperature === null ? "—" : `${temperature.toFixed(1)} °C${age === null ? "" : ` · ${Math.round(age)} min ago`}`],
   ];
   const nextCommandAt = Date.parse(attrs.next_command_at || "") || null;
   const heaterState = stateOf("heater_mode")?.state?.toLowerCase();
@@ -6108,6 +6108,8 @@ export function overrideView(hass, config, now = Date.now()) {
     view.warnings.push(`The heater has no timer. If Home Assistant, the cloud or the command fails at the end, it stays at ${active.target_c} °C until control returns, which may need your action.`);
   }
   view.scheduled = (attrs.scheduled || []).map(shape);
+  view.windows = [active, ...(attrs.scheduled || [])].filter(Boolean).map(({ start, end }) => ({ start, end }));
+  view.holiday = holidayView(attrs.holiday, { now, timeZone: zone, heaterMode: heaterState || null });
   if (attrs.restore_pending)
     view.warnings.push(`An override has ended and the heater has not yet been returned to normal${attrs.restore_from_c ? ` (it may still be at ${attrs.restore_from_c} °C${attrs.restore_from_c < 70 ? " or higher" : ""})` : ""}.`);
   const last = (attrs.recent || [])[0];
@@ -6198,6 +6200,66 @@ export function overrideActivation(item, { now = Date.now(), timeZone = DEFAULT_
   };
 }
 
+const HOLIDAY_HEAT_LEAD_MS = 5 * HOUR_MS;
+
+/**
+ * What a holiday form means now: { error } or { departure, back, resumes, service, data }. Heating starts again at 00:00 on the
+ * day of return, or 5 hours before a return earlier than 05:00: the controller's own rule, shown before anything is saved.
+ */
+export function holidayRequest(form, { now = Date.now(), timeZone = DEFAULT_TIMEZONE, existing = null, windows = [] } = {}) {
+  const whole = (date, time) => /^\d{4}-\d{2}-\d{2}$/.test(date || "") && /^\d{2}:\d{2}$/.test(time || "");
+  if (!whole(form.returnDate, form.returnTime)) return { error: "Enter the date and time you return." };
+  if (!form.leaveNow && !whole(form.leaveDate, form.leaveTime)) return { error: "Enter the date and time you leave." };
+  const to = zoneInstant(form.returnDate, form.returnTime, timeZone);
+  const from = form.leaveNow ? { at: now } : zoneInstant(form.leaveDate, form.leaveTime, timeZone);
+  if (to.error || from.error) return { error: from.error || to.error };
+  const [departure, back] = [from.at, to.at];
+  const clock = overrideWhen(new Date(now).toISOString(), now, timeZone);
+  const away = existing?.status === "active" && Math.floor(Date.parse(existing.start) / 60e3) * 60e3 === departure;
+  if (back <= now) return { error: `The return time has passed: it is now ${clock}. Choose one in the future.` };
+  if (!form.leaveNow && departure <= now - 60e3 && !away) return { error: `The departure time has passed: it is now ${clock}. Choose a later one, or Leaving now.` };
+  if (back <= departure) return { error: "The return must be after the departure." };
+  if (back - departure > 60 * 864e5) return { error: "A holiday can last at most 60 days." };
+  const midnight = zoneInstant(form.returnDate, "00:00", timeZone).at ?? Infinity;
+  const resumes = Math.min(midnight, back - HOLIDAY_HEAT_LEAD_MS);
+  const data = { return: `${form.returnDate} ${form.returnTime}` };
+  if (!form.leaveNow) data.departure = `${form.leaveDate} ${form.leaveTime}`;
+  const done = { departure, back, resumes, service: "set_holiday", data };
+  if (away && resumes <= now) return { ...done, endsNow: true };
+  if (resumes <= departure) return { error: "That is too short for Holiday: heating would have to start again before you leave." };
+  if (windows.some((w) => Date.parse(w.start) < resumes && departure < Date.parse(w.end))) return { error: "A hot water override is set for part of that time. Change or cancel it first." };
+  return done;
+}
+
+/** The holiday as the controller reports it, in the owner's words, or null. */
+export function holidayView(holiday, { now = Date.now(), timeZone = DEFAULT_TIMEZONE, heaterMode = null } = {}) {
+  if (!holiday?.start) return null;
+  const when = (iso) => overrideWhen(iso, now, timeZone);
+  const active = holiday.status === "active";
+  const why = holiday.waiting ? OVERRIDE_BLOCKED[holiday.waiting] || String(holiday.waiting).replace(/_/g, " ") : null;
+  const resume = holiday.waiting === "owner_hold" || holiday.waiting === "changed_in_the_app" ? " Press Resume automatic control to carry on." : "";
+  return {
+    status: holiday.status, start: holiday.start, back: holiday.return, leave: when(holiday.start), home: when(holiday.return), resumes: when(holiday.heating_resumes),
+    note: !active
+      ? "Booked. Normal heating carries on until you leave."
+      : why
+        ? `The heater is left as it is: ${why.replace(/^./, (c) => c.toLowerCase())}.${resume}`
+        : heaterMode === "off"
+          ? "Away. The heater is Off."
+          : heaterMode
+            ? "Away. The heater is being switched off."
+            : "Away. The heater's mode is unknown.",
+    warn: active && Boolean(why),
+  };
+}
+
+/** The only actions this card may call, all the integration's own. */
+const HOT_WATER_ACTIONS = ["start_override", "schedule_override", "cancel_override", "set_holiday", "cancel_holiday"];
+async function hotWaterAction(hass, service, data = {}) {
+  if (!HOT_WATER_ACTIONS.includes(service)) throw new Error("Unknown hot water action.");
+  await hass.callService("thermann_shadow", service, data);
+}
+
 /** Home Assistant puts its own words in front of the controller's explanation. */
 const refusalText = (err, fallback) => String(err?.message || fallback).replace(/^Validation error:\s*/i, "");
 
@@ -6209,25 +6271,7 @@ export function overrideDefault(ms, timeZone) {
   return zoneParts(at, timeZone);
 }
 
-function overrideDialog(host, { schedule, existing, timeZone }) {
-  if (document.querySelector("[data-tw-override]")) return;
-  const now = Date.now();
-  const context = () => ({
-    now: Date.now(), timeZone, existing, ends: host._view?.ends || [], nextCommandAt: host._view?.nextCommandAt ?? null, heaterTarget: host._view?.heaterTarget ?? null,
-  });
-  const nextHour = Math.ceil(now / HOUR_MS) * HOUR_MS;
-  const from = existing ? zoneParts(Date.parse(existing.start), timeZone) : overrideDefault(nextHour, timeZone);
-  const to = existing ? zoneParts(Date.parse(existing.end), timeZone) : overrideDefault(nextHour + 3 * HOUR_MS, timeZone);
-  const holder = document.createElement("div");
-  holder.setAttribute("data-tw-override", "");
-  const root = holder.attachShadow({ mode: "open" });
-  const radio = (name, value, label, checked, detail) =>
-    `<label class="opt"><input type="radio" name="${name}" value="${value}"${checked ? " checked" : ""}><span><b>${escapeHtml(label)}</b>${detail ? `<small>${escapeHtml(detail)}</small>` : ""}</span></label>`;
-  const target = existing?.target || 62;
-  // Nothing is pre-selected: what the heater may use is always the owner's explicit choice.
-  const permission = existing?.permission || "";
-  const title = existing ? "Edit scheduled override" : schedule ? "Schedule an override" : "Start an override now";
-  root.innerHTML = `<style>
+const DIALOG_CSS = `
     .back{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;font-family:var(--paper-font-body1_-_font-family,Roboto,system-ui,sans-serif)}
     form{width:100%;max-width:480px;max-height:100%;overflow:auto;box-sizing:border-box;background:var(--card-background-color,#1c1c1c);color:var(--primary-text-color,#e1e1e1);border:1px solid var(--divider-color,#444);border-radius:16px;padding:18px 20px;display:flex;flex-direction:column;gap:12px}
     h2{margin:0;font-size:18px}
@@ -6249,11 +6293,36 @@ function overrideDialog(host, { schedule, existing, timeZone }) {
     button.cancel{background:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 10%,transparent)}
     button.ok{background:var(--primary-color,#03a9f4);color:var(--text-primary-color,#fff)}
     button:focus-visible,label.opt:focus-within{outline:3px solid var(--primary-color,#03a9f4);outline-offset:2px}
-  </style><div class="back"><form role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}" novalidate>
+    .plain{margin:0;font-size:14.5px;line-height:1.45}
+    .plain:empty{display:none}
+    .plain.length{color:var(--secondary-text-color,#9e9e9e)}
+    .plain.length.bad{color:var(--error-color,#e53935)}
+    .plain.small{font-size:13px;color:var(--secondary-text-color,#9e9e9e)}
+`;
+
+function overrideDialog(host, { schedule, existing, timeZone }) {
+  if (document.querySelector("[data-tw-override]")) return;
+  const now = Date.now();
+  const context = () => ({
+    now: Date.now(), timeZone, existing, ends: host._view?.ends || [], nextCommandAt: host._view?.nextCommandAt ?? null, heaterTarget: host._view?.heaterTarget ?? null,
+  });
+  const nextHour = Math.ceil(now / HOUR_MS) * HOUR_MS;
+  const from = existing ? zoneParts(Date.parse(existing.start), timeZone) : overrideDefault(nextHour, timeZone);
+  const to = existing ? zoneParts(Date.parse(existing.end), timeZone) : overrideDefault(nextHour + 3 * HOUR_MS, timeZone);
+  const holder = document.createElement("div");
+  holder.setAttribute("data-tw-override", "");
+  const root = holder.attachShadow({ mode: "open" });
+  const radio = (name, value, label, checked, detail) =>
+    `<label class="opt"><input type="radio" name="${name}" value="${value}"${checked ? " checked" : ""}><span><b>${escapeHtml(label)}</b>${detail ? `<small>${escapeHtml(detail)}</small>` : ""}</span></label>`;
+  const target = existing?.target || 62;
+  // Nothing is pre-selected: what the heater may use is always the owner's explicit choice.
+  const permission = existing?.permission || "";
+  const title = existing ? "Edit scheduled override" : schedule ? "Schedule an override" : "Start an override now";
+  root.innerHTML = `<style>${DIALOG_CSS}</style><div class="back"><form role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}" novalidate>
     <h2>${escapeHtml(title)}</h2>
     <fieldset class="row"><legend>Temperature</legend>${radio("target", "62", "62 °C", target === 62, "Normal storage")}${radio("target", "70", "70 °C", target === 70, "Maximum boost")}</fieldset>
     ${schedule
-      ? `<div class="times"><label>Start date<input type="date" name="date" value="${from.date}" min="${zoneParts(now, timeZone).date}"></label><label>Start time<input type="time" name="start" value="${from.time}"></label><label>End date<input type="date" name="endDate" value="${to.date}" min="${zoneParts(now, timeZone).date}"></label><label>End time<input type="time" name="end" value="${to.time}"></label></div>`
+      ? `<div class="times"><label>Start date<input type="date" name="date" value="${from.date}" min="${zoneParts(now, timeZone).date}"></label><label>Start time<input type="time" name="start" value="${from.time}"></label><label>End date<input type="date" name="endDate" value="${to.date}" min="${zoneParts(now, timeZone).date}"></label><label>End time<input type="time" name="end" value="${to.time}"></label></div><p class="plain length" role="status"></p>`
       : `<fieldset class="row"><legend>Duration</legend>${OVERRIDE_HOURS.map((h) => radio("hours", h, `${h} h`, h === 2)).join("")}</fieldset>`}
     <fieldset><legend>The heater may use</legend>${Object.entries(OVERRIDE_PERMISSIONS).map(([key, p]) => radio("permission", key, p.label, key === permission, p.detail)).join("")}</fieldset>
     <label class="opt accept"><input type="checkbox" name="accept"><span><b>I accept grid charges, including peak</b></span></label>
@@ -6285,6 +6354,15 @@ function overrideDialog(host, { schedule, existing, timeZone }) {
     // A start that has gone is the owner's decision: it is never moved, only offered as a start now.
     const times = schedule ? overrideTimes(read(), now_) : {};
     activating = !schedule || Boolean(times.passed && !times.problem);
+    if (schedule) {
+      // Exactly what will be saved. A time is never changed for the owner, only explained.
+      const when = (ms) => overrideWhen(new Date(ms).toISOString(), now_.now, timeZone);
+      const length = root.querySelector(".length");
+      length.textContent = times.error
+        ? `${times.error} Your times are not changed.`
+        : times.passed ? "" : `Runs ${when(times.start)} to ${when(times.end)}: ${fmtDuration((times.end - times.start) / 1000)}. Allowed: 30 minutes to 24 hours.`;
+      length.classList.toggle("bad", Boolean(times.error));
+    }
     passed.hidden = !times.passed;
     passed.textContent = times.passed
       ? `${times.passed} ${times.problem || `Activate now starts at once and still finishes at ${overrideWhen(new Date(times.end).toISOString(), now_.now, timeZone)}. Or choose a later start.`}`
@@ -6324,7 +6402,7 @@ function overrideDialog(host, { schedule, existing, timeZone }) {
     if (request.error) return fail(request.error);
     busy = true;
     try {
-      await host._hass.callService("thermann_shadow", request.service, request.data);
+      await hotWaterAction(host._hass, request.service, request.data);
       close();
     } catch (err) {
       busy = false;
@@ -6338,6 +6416,87 @@ function overrideDialog(host, { schedule, existing, timeZone }) {
   document.body.appendChild(holder);
   sync();
   root.querySelector("input:checked")?.focus();
+}
+
+/** Leave and return, reusing the override form's look. It says when heating stops and starts before anything is saved. */
+function holidayDialog(host, { existing, timeZone }) {
+  if (document.querySelector("[data-tw-override]")) return;
+  const now = Date.now();
+  const nextHour = Math.ceil(now / HOUR_MS) * HOUR_MS;
+  const leave = existing ? zoneParts(Date.parse(existing.start), timeZone) : overrideDefault(nextHour, timeZone);
+  const home = existing ? zoneParts(Date.parse(existing.back), timeZone) : { date: zoneParts(now + 7 * 864e5, timeZone).date, time: "17:00" };
+  const today = zoneParts(now, timeZone).date;
+  const away = existing?.status === "active";
+  const title = existing ? "Change the holiday" : "Holiday";
+  const holder = document.createElement("div");
+  holder.setAttribute("data-tw-override", "");
+  const root = holder.attachShadow({ mode: "open" });
+  root.innerHTML = `<style>${DIALOG_CSS}</style><div class="back"><form role="dialog" aria-modal="true" aria-label="${title}" novalidate>
+    <h2>${title}</h2>
+    ${away ? `<p class="plain">Away since ${escapeHtml(existing.leave)}.</p>` : `<fieldset class="row"><legend>Leave</legend><label class="opt"><input type="radio" name="leave" value="now"${existing ? "" : " checked"}><span><b>Leaving now</b></span></label><label class="opt"><input type="radio" name="leave" value="later"${existing ? " checked" : ""}><span><b>Later</b></span></label></fieldset>`}
+    <div class="times leave"${away ? " hidden" : ""}><label>Leave on<input type="date" name="leaveDate" value="${leave.date}" min="${today}"></label><label>Leave at<input type="time" name="leaveTime" value="${leave.time}"></label></div>
+    <div class="times"><label>Return on<input type="date" name="returnDate" value="${home.date}" min="${today}"></label><label>Return at<input type="time" name="returnTime" value="${home.time}"></label></div>
+    <p class="plain summary" role="status"></p>
+    <p class="plain small">The heater is Off while you are away. Its maker's guide says its own protections and antibacterial cycle still run while it is Off. Home Assistant must be running to switch heating back on.</p>
+    <p class="error" role="alert" hidden></p>
+    <div class="btns"><button type="button" class="cancel">Cancel</button><button type="submit" class="ok">${existing ? "Save" : "Start holiday"}</button></div>
+  </form></div>`;
+  const form = root.querySelector("form");
+  const [error, summary, ok] = [".error", ".summary", "button.ok"].map((selector) => root.querySelector(selector));
+  const value = (name) => form.elements[name]?.value;
+  const plan = () => holidayRequest(
+    { leaveNow: !away && value("leave") === "now", leaveDate: value("leaveDate"), leaveTime: value("leaveTime"), returnDate: value("returnDate"), returnTime: value("returnTime") },
+    { now: Date.now(), timeZone, existing, windows: host._view?.windows || [] },
+  );
+  const sync = () => {
+    const request = plan();
+    const leavingNow = !away && value("leave") === "now";
+    if (!away) root.querySelector(".leave").hidden = leavingNow;
+    const at = (ms) => overrideWhen(new Date(ms).toISOString(), Date.now(), timeZone);
+    error.hidden = !request.error;
+    error.textContent = request.error || "";
+    summary.textContent = request.error
+      ? ""
+      : request.endsNow
+        ? "Heating starts again now, and the holiday ends."
+        : `${away ? "" : `Heating stops ${leavingNow ? "now" : at(request.departure)}. `}It starts again ${at(request.resumes)}, so there is hot water when you return.`;
+    if (!existing) ok.textContent = leavingNow ? "Start holiday" : "Book holiday";
+    return request;
+  };
+  const close = () => {
+    document.removeEventListener("keydown", onKey, true);
+    globalThis.window?.removeEventListener?.("location-changed", close);
+    holder.remove();
+  };
+  const onKey = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+    }
+  };
+  let busy = false;
+  form.addEventListener("change", sync);
+  root.querySelector("button.cancel").addEventListener("click", close);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const request = sync();
+    if (request.error) return;
+    busy = true;
+    try {
+      await hotWaterAction(host._hass, request.service, request.data);
+      close();
+    } catch (err) {
+      busy = false;
+      error.textContent = refusalText(err, "The holiday was not saved.");
+      error.hidden = false;
+    }
+  });
+  document.addEventListener("keydown", onKey, true);
+  globalThis.window?.addEventListener?.("location-changed", close);
+  document.body.appendChild(holder);
+  sync();
+  root.querySelector("input:checked, input[name=returnDate]")?.focus();
 }
 
 class ThermowattOverrideCard extends TwBase {
@@ -6374,7 +6533,7 @@ class ThermowattOverrideCard extends TwBase {
       if (plan.problem) return void this._say(plan.problem);
       if (!(await askConfirm(plan.question, { confirmLabel: "Activate now", cancelLabel: "Cancel" }))) return;
       try {
-        await this._hass.callService("thermann_shadow", plan.service, plan.data);
+        await hotWaterAction(this._hass, plan.service, plan.data);
       } catch (err) {
         this._say(refusalText(err, "The override was not started."));
       }
@@ -6382,9 +6541,19 @@ class ThermowattOverrideCard extends TwBase {
       const question = id ? "Cancel this scheduled override?" : "Cancel the active override? Normal automatic control resumes.";
       if (!(await askConfirm(question, { confirmLabel: "Cancel override", cancelLabel: "Keep it" }))) return;
       try {
-        await this._hass.callService("thermann_shadow", "cancel_override", id ? { override_id: id } : {});
+        await hotWaterAction(this._hass, "cancel_override", id ? { override_id: id } : {});
       } catch (err) {
         this._say(refusalText(err, "The override was not cancelled."));
+      }
+    } else if (action === "holiday") holidayDialog(this, { existing: this._view.holiday, timeZone });
+    else if (action === "holiday-cancel") {
+      const away = this._view.holiday?.status === "active";
+      const question = away ? "End the holiday? Normal heating starts again now." : "Cancel this holiday? Normal heating carries on.";
+      if (!(await askConfirm(question, { confirmLabel: away ? "End holiday" : "Cancel holiday", cancelLabel: "Keep it" }))) return;
+      try {
+        await hotWaterAction(this._hass, "cancel_holiday");
+      } catch (err) {
+        this._say(refusalText(err, "The holiday was not cancelled."));
       }
     }
   }
@@ -6400,7 +6569,7 @@ class ThermowattOverrideCard extends TwBase {
     if (!this._r) this._shadow().addEventListener("click", (event) => this._click(event));
     this._view = view;
     const e = escapeHtml;
-    const chip = !view.available ? ["Unavailable", "idle"] : view.status === "active" ? ["Active", "warn"] : view.status === "restoring" ? ["Returning to normal", "warn"] : view.status === "scheduled" ? (view.scheduled[0]?.due ? ["Due, waiting", "warn"] : ["Scheduled", "info"]) : ["None", "idle"];
+    const chip = !view.available ? ["Unavailable", "idle"] : view.status === "active" ? ["Active", "warn"] : view.status === "restoring" ? ["Returning to normal", "warn"] : view.holiday?.status === "active" ? ["Holiday", view.holiday.warn ? "warn" : "info"] : view.status === "scheduled" ? (view.scheduled[0]?.due ? ["Due, waiting", "warn"] : ["Scheduled", "info"]) : view.holiday ? ["Holiday booked", "info"] : ["None", "idle"];
     const kv = (k, v) => `<div class="kv"><span class="k">${e(k)}</span><span class="v">${e(v)}</span></div>`;
     const a = view.active;
     const active = a
@@ -6409,6 +6578,10 @@ class ThermowattOverrideCard extends TwBase {
     const scheduled = view.scheduled
       .map((s) => `<div class="box"><b>${e(s.title)}</b><span class="lab">${e(s.window)}${s.reason ? ` · ${e(s.reason)}` : ""}</span><span class="lab${s.due ? " warn" : ""}">${s.due ? `Due, waiting: ${e(s.blocked || "starts within a minute")}` : "Scheduled: nothing is sent before the start"}</span>${s.due ? `<button class="mini main" data-do="activate" data-id="${e(s.id)}">Activate now</button>` : ""}<div class="row"><button class="mini" data-do="edit" data-id="${e(s.id)}">Edit</button><button class="mini" data-do="cancel" data-id="${e(s.id)}">Cancel</button></div></div>`)
       .join("");
+    const h = view.holiday;
+    const holiday = h
+      ? `<div class="box"><b>Holiday</b>${kv(h.status === "active" ? "Left" : "Leave", h.leave)}${kv("Return", h.home)}${kv("Heating starts again", h.resumes)}<span class="lab${h.warn ? " warn" : ""}">${e(h.note)}</span><div class="row"><button class="mini" data-do="holiday">Change</button><button class="mini" data-do="holiday-cancel">${h.status === "active" ? "End now" : "Cancel"}</button></div></div>`
+      : "";
     const off = view.available ? "" : " disabled";
     this._paint(key, `<style>:host{display:block}</style><ha-card><style>${COMPACT_CSS}
       .box{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:12px;border:1px solid var(--divider-color,#3a3a3a)}
@@ -6422,11 +6595,11 @@ class ThermowattOverrideCard extends TwBase {
       button.mini:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}
       button.mini[disabled]{cursor:default;opacity:.5}
       .warn{color:var(--tw-warn)}
-    </style><div class="head">${iconHtml("mdi:water-boiler")}<div class="title">Hot water override</div><span class="chip${toneClass(chip[1])}">${e(chip[0])}</span></div>
+    </style><div class="head">${iconHtml("mdi:water-boiler")}<div class="title">Hot water overrides & holiday</div><span class="chip${toneClass(chip[1])}">${e(chip[0])}</span></div>
     ${view.available ? "" : `<p class="note">Override details are unavailable. They need Thermann Controller 0.19.0 or later.</p>`}
-    <div class="now">${view.rows.map(([k, v]) => `<div><span>${e(k)}</span><b>${e(v)}</b></div>`).join("")}</div>${active}${scheduled}
+    <div class="now">${view.rows.map(([k, v]) => `<div><span>${e(k)}</span><b>${e(v)}</b></div>`).join("")}</div>${active}${scheduled}${holiday}
     ${view.warnings.map((w) => `<p class="note warn">${e(w)}</p>`).join("")}${view.last ? `<p class="note">${e(view.last)}</p>` : ""}
-    <div class="row"><button class="mini main" data-do="now"${off}>Start now</button><button class="mini" data-do="later"${off}>Schedule</button></div></ha-card>`);
+    <div class="row"><button class="mini main" data-do="now"${off}>Start now</button><button class="mini" data-do="later"${off}>Schedule</button></div>${h ? "" : `<button class="mini" data-do="holiday"${off}>Holiday</button>`}</ha-card>`);
   }
 }
 

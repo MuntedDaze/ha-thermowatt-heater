@@ -44,6 +44,7 @@ from .controller import (
     ControllerConfig,
     Observation,
     OPTIONAL_REASONS,
+    OVERRIDE_REASON,
     Want,
     OPTIONAL_EXIT_REQUEST_RESERVE,
     expected_command_topic,
@@ -54,6 +55,7 @@ from .controller import (
 from zoneinfo import ZoneInfo
 from . import notices, telemetry
 from .adaptive import smart_plan
+from .presentation import BOOST_SUPERSEDED
 from .simple_policy import HOLD, NORMAL, STORAGE, PolicySettings, SimplePolicy, Snapshot
 from .solar import ct_free_record, grid_sanity
 from .model import timestamp
@@ -247,15 +249,7 @@ class Executor:
     async def async_set_holiday(self, which: str, value) -> bool:
         """Owner: the holiday departure or return DATE (date entities)."""
         async with self.lock:
-            now = dt_util.utcnow()
-            controller = self.controller
-            start = controller.holiday_start_date()
-            back = controller.holiday_return_date()
-            if which == "start":
-                start = value
-            else:
-                back = value
-            done = controller.set_holiday(now, start, back)
+            done = self.controller.set_holiday_date(dt_util.utcnow(), which, value)
             await self._save()
         self._notify_listeners()
         return done
@@ -276,13 +270,15 @@ class Executor:
         return done
 
     async def async_override(self, action: str, **request) -> bool:
-        """Start, schedule or cancel an override. Persisted before anything acts
-        on it; commands still go through the normal evaluation and gates."""
+        """Start, schedule or cancel an override, or set or cancel a holiday. Persisted
+        before anything acts on it; commands still go through the normal gates."""
         async with self.lock:
             call = {
                 "start": self.controller.start_override,
                 "schedule": self.controller.schedule_override,
                 "cancel": self.controller.cancel_override,
+                "holiday": self.controller.plan_holiday,
+                "holiday_cancel": self.controller.cancel_holiday,
             }[action]
             before = copy.deepcopy(self.controller)
             done = call(dt_util.utcnow(), **request)
@@ -1050,6 +1046,19 @@ class Executor:
             "needed_minutes": _floor(solar["needed_minutes"]),
             "qualified": solar["qualified"],
         }
+
+    def boost_superseded_by(self) -> str | None:
+        """What is in control instead of the automatic boost, or None."""
+        decision = self.last_decision
+        reason = decision.reason if decision is not None else None
+        return reason if reason in BOOST_SUPERSEDED else None
+
+    def confirming_override_target(self) -> int | None:
+        """The temperature an unconfirmed override command asked for, or None."""
+        intent = self.controller.intent if self.controller.state == CONFIRMING else None
+        if intent is None or intent.get("reason") != OVERRIDE_REASON:
+            return None
+        return self.policy.setpoint(intent["target"])
 
     def boost_blockers(self) -> list[str]:
         """The published reason, then everything else holding back a boost now.

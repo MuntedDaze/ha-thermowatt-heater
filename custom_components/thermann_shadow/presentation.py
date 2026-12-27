@@ -443,6 +443,27 @@ _CONFIRM_LABELS = {
 }
 
 
+# While one of these decides, no boost is evaluated at all, so there is no boost reason.
+BOOST_SUPERSEDED = {
+    "12hr_override": (
+        "Automatic solar boosting is paused while your hot water override is in control. "
+        "It carries on by itself when the override ends."
+    ),
+    "holiday": (
+        "Automatic solar boosting is paused for the holiday. It carries on by itself when normal heating starts again."
+    ),
+    "owner_override": (
+        "Automatic solar boosting is paused because automatic control is paused: Hold is on, "
+        "or the heater was changed outside the controller."
+    ),
+}
+
+
+def confirming_override(target_c) -> str:
+    """A command sent for the owner's override, whatever temperature it asks for."""
+    return f"Waiting for the heater to confirm the override target of {target_c} °C."
+
+
 def short_reason(code):
     """A short phrase for a boost reason code, or None when there is none (never a guess)."""
     return REASON_SHORT.get(str(code)) if code not in (None, "") else None

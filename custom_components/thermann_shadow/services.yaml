@@ -111,3 +111,24 @@ cancel_override:
       name: Override id
       selector:
         text:
+set_holiday:
+  name: Set a holiday
+  description: >-
+    Switch the heater Off while you are away, or change the holiday that is set.
+    Normal heating starts again at 00:00 on the day you return (5 hours before,
+    if you return before 05:00), so there is hot water when you are back.
+  fields:
+    departure:
+      name: Leave
+      description: Local time, for example 2027-01-15 09:00. Leave empty to start now.
+      selector:
+        text:
+    return:
+      name: Return
+      description: Local time, for example 2027-01-22 18:00.
+      required: true
+      selector:
+        text:
+cancel_holiday:
+  name: Cancel the holiday
+  description: Remove the holiday. If it is on, normal heating starts again.

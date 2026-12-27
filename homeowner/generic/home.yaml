@@ -252,30 +252,32 @@ views:
           \ 'qualified') else 'idle'},\n    {'label': 'Lowest in 10 minutes', 'value': (('%.1f' |\
           \ format(s_low | float(0))) ~ ' kW') if s_low is not none else none}\n  ]},\n  {'title':\
           \ 'Controller', 'rows': [\n    {'label': 'Why the heater is in this state', 'value': c_why\
-          \ if c_why else none},\n  ]}\n] %}\n{% set target = ('Target ' ~ ('%d' | format(tgt_r |\
-          \ float(0) | round(0)) ) ~ ' °C') if tgt_r not in bad else none %}\n{% set desired = ('\
-          \ · desired ' ~ ('%d' | format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not in\
-          \ bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0)))\
-          \ else '' %}\n{% set stats = [\n  {'label': 'Heater mode', 'value': nice(mode_r) if mode_r\
-          \ not in bad else none, 'detail': (target ~ desired) if target else none},\n  {'label':\
-          \ 'Tariff', 'value': tariff_names.get(tariff, nice(tariff)) if tariff not in bad else none,\
-          \ 'tone': 'warn' if tariff == 'peak' else ('ok' if tariff == 'off_peak' else 'idle')},\n\
-          \  {'label': 'Solar boost', 'value': ('Selected, element off' if boost == 'ACTIVE' and\
-          \ el_state == 'off' else nice(boost)) if boost not in bad else none},\n  {'label': 'Next',\
-          \ 'value': nice(nxt) if nxt not in bad else none, 'detail': ('Next poll ' ~ hhmm(poll))\
-          \ if poll not in bad else none}\n] %}\n{% if ctrl == 'guest' and ends not in bad %}{% set\
-          \ left = ((as_datetime(ends, none) - now()).total_seconds() // 60) | int(0) if as_datetime(ends,\
-          \ none) is not none else none %}{% set stats = stats + [{'label': 'Override ends', 'value':\
-          \ hhmm(ends), 'tone': 'warn', 'detail': ((((left // 60) | string) ~ ' h ' ~ ((left % 60)\
-          \ | string) ~ ' min left') if left is not none and left > 0 else none)}] %}{% endif %}\n\
-          {{ {\n  'title': 'Hot water',\n  'icon': 'mdi:water-boiler',\n  'badge': {'text': 'Fault:\
-          \ needs acknowledgement', 'tone': 'bad'} if has_fault else {'text': ctrl_names.get(ctrl,\
-          \ nice(ctrl)) if ctrl not in bad else 'Status unknown', 'tone': 'warn' if ctrl == 'guest'\
-          \ else ('idle' if ctrl in bad else 'info')},\n  'hero': {'label': 'Water temperature',\
-          \ 'value': ('%.1f' | format(t | float(0))) if t not in bad else none, 'unit': '°C',\n \
-          \          'caption': (('Updated ' ~ (age | int(0)) ~ ' min ago') if age not in bad else\
-          \ 'Age unknown') ~ ' · last poll ' ~ (hhmm(last) if last not in bad else '—')},\n  'stats':\
-          \ stats,\n  'groups': groups,\n  'columns': 2\n} | tojson }}\n"
+          \ if c_why else none},\n  ]}\n] %}\n{% set target = ('Confirmed target ' ~ ('%d' | format(tgt_r\
+          \ | float(0) | round(0)) ) ~ ' °C') if tgt_r not in bad else none %}\n{% set desired =\
+          \ (' · requested ' ~ ('%d' | format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not\
+          \ in bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) |\
+          \ round(0))) else '' %}\n{% set stats = [\n  {'label': 'Heater mode', 'value': nice(mode_r)\
+          \ if mode_r not in bad else none, 'detail': (target ~ desired) if target else none},\n\
+          \  {'label': 'Tariff', 'value': tariff_names.get(tariff, nice(tariff)) if tariff not in\
+          \ bad else none, 'tone': 'warn' if tariff == 'peak' else ('ok' if tariff == 'off_peak'\
+          \ else 'idle')},\n  {'label': 'Solar boost', 'value': ({'guest': 'Paused for the override',\
+          \ 'holiday': 'Paused for the holiday'}[ctrl] if ctrl in ['guest', 'holiday'] and boost\
+          \ != 'STOPPING' else ('Selected, element off' if boost == 'ACTIVE' and el_state == 'off'\
+          \ else nice(boost))) if boost not in bad else none},\n  {'label': 'Next', 'value': nice(nxt)\
+          \ if nxt not in bad else none, 'detail': ('Next poll ' ~ hhmm(poll)) if poll not in bad\
+          \ else none}\n] %}\n{% if ctrl == 'guest' and ends not in bad %}{% set left = ((as_datetime(ends,\
+          \ none) - now()).total_seconds() // 60) | int(0) if as_datetime(ends, none) is not none\
+          \ else none %}{% set stats = stats + [{'label': 'Override ends', 'value': hhmm(ends), 'tone':\
+          \ 'warn', 'detail': ((((left // 60) | string) ~ ' h ' ~ ((left % 60) | string) ~ ' min\
+          \ left') if left is not none and left > 0 else none)}] %}{% endif %}\n{{ {\n  'title':\
+          \ 'Hot water',\n  'icon': 'mdi:water-boiler',\n  'badge': {'text': 'Fault: needs acknowledgement',\
+          \ 'tone': 'bad'} if has_fault else {'text': ctrl_names.get(ctrl, nice(ctrl)) if ctrl not\
+          \ in bad else 'Status unknown', 'tone': 'warn' if ctrl == 'guest' else ('idle' if ctrl\
+          \ in bad else 'info')},\n  'hero': {'label': 'Water temperature', 'value': ('%.1f' | format(t\
+          \ | float(0))) if t not in bad else none, 'unit': '°C',\n           'caption': (('Updated\
+          \ ' ~ (age | int(0)) ~ ' min ago') if age not in bad else 'Age unknown') ~ ' · last poll\
+          \ ' ~ (hhmm(last) if last not in bad else '—')},\n  'stats': stats,\n  'groups': groups,\n\
+          \  'columns': 2\n} | tojson }}\n"
         only_groups:
         - Heating element
       controls:
@@ -402,15 +404,18 @@ views:
           \ as_datetime(v, none) %}{{ as_local(d).strftime('%H:%M') if d is not none else '—' }}{%-\
           \ endmacro %}\n{% set plan = states('sensor.thermann_shadow_current_heating_plan') %}\n\
           {% set nxt = states('sensor.thermann_shadow_next_intended_action') %}\n{% set start = states('sensor.thermann_shadow_next_heating_start')\
-          \ %}\n{% set boost = states('sensor.thermann_shadow_solar_boost_status') %}\n{% set why\
-          \ = state_attr('sensor.thermann_shadow_decision_code', 'why') %}\n{% set last = states('sensor.thermann_shadow_last_command_result')\
-          \ %}\n{% set reqs = states('sensor.thermann_shadow_cloud_requests_in_last_24_hours') %}\n\
-          {{ {\n  'title': 'Heating plan',\n  'icon': 'mdi:text-box-search-outline',\n  'rows': [\n\
-          \    {'label': 'Plan', 'value': plan if plan not in bad else none},\n    {'label': 'Next\
+          \ %}\n{% set boost = states('sensor.thermann_shadow_solar_boost_status') %}\n{% set ctrl\
+          \ = states('sensor.thermann_shadow_hot_water_operating_mode') %}\n{% set why = state_attr('sensor.thermann_shadow_decision_code',\
+          \ 'why') %}\n{% set last = states('sensor.thermann_shadow_last_command_result') %}\n{%\
+          \ set reqs = states('sensor.thermann_shadow_cloud_requests_in_last_24_hours') %}\n{{ {\n\
+          \  'title': 'Heating plan',\n  'icon': 'mdi:text-box-search-outline',\n  'rows': [\n  \
+          \  {'label': 'Plan', 'value': plan if plan not in bad else none},\n    {'label': 'Next\
           \ action', 'value': nice(nxt) if nxt not in bad else none},\n    {'label': 'Next heating\
           \ start', 'value': hhmm(start) if start not in bad else 'none planned'},\n    {'label':\
-          \ 'Solar boost', 'value': nice(boost) if boost not in bad else none},\n    {'label': 'Why\
-          \ this decision', 'value': why if why else none}\n  ]\n} | tojson }}\n"
+          \ 'Solar boost', 'value': ({'guest': 'Paused for the override', 'holiday': 'Paused for\
+          \ the holiday'}[ctrl] if ctrl in ['guest', 'holiday'] and boost != 'STOPPING' else nice(boost))\
+          \ if boost not in bad else none},\n    {'label': 'Why this decision', 'value': why if why\
+          \ else none}\n  ]\n} | tojson }}\n"
       boost:
         type: custom:thermowatt-panel-card
         template: "{% set bad = ['unknown', 'unavailable', 'none', ''] %}\n{% macro nice(v) -%}{{\
@@ -465,30 +470,32 @@ views:
           \ 'qualified') else 'idle'},\n    {'label': 'Lowest in 10 minutes', 'value': (('%.1f' |\
           \ format(s_low | float(0))) ~ ' kW') if s_low is not none else none}\n  ]},\n  {'title':\
           \ 'Controller', 'rows': [\n    {'label': 'Why the heater is in this state', 'value': c_why\
-          \ if c_why else none},\n  ]}\n] %}\n{% set target = ('Target ' ~ ('%d' | format(tgt_r |\
-          \ float(0) | round(0)) ) ~ ' °C') if tgt_r not in bad else none %}\n{% set desired = ('\
-          \ · desired ' ~ ('%d' | format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not in\
-          \ bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0)))\
-          \ else '' %}\n{% set stats = [\n  {'label': 'Heater mode', 'value': nice(mode_r) if mode_r\
-          \ not in bad else none, 'detail': (target ~ desired) if target else none},\n  {'label':\
-          \ 'Tariff', 'value': tariff_names.get(tariff, nice(tariff)) if tariff not in bad else none,\
-          \ 'tone': 'warn' if tariff == 'peak' else ('ok' if tariff == 'off_peak' else 'idle')},\n\
-          \  {'label': 'Solar boost', 'value': ('Selected, element off' if boost == 'ACTIVE' and\
-          \ el_state == 'off' else nice(boost)) if boost not in bad else none},\n  {'label': 'Next',\
-          \ 'value': nice(nxt) if nxt not in bad else none, 'detail': ('Next poll ' ~ hhmm(poll))\
-          \ if poll not in bad else none}\n] %}\n{% if ctrl == 'guest' and ends not in bad %}{% set\
-          \ left = ((as_datetime(ends, none) - now()).total_seconds() // 60) | int(0) if as_datetime(ends,\
-          \ none) is not none else none %}{% set stats = stats + [{'label': 'Override ends', 'value':\
-          \ hhmm(ends), 'tone': 'warn', 'detail': ((((left // 60) | string) ~ ' h ' ~ ((left % 60)\
-          \ | string) ~ ' min left') if left is not none and left > 0 else none)}] %}{% endif %}\n\
-          {{ {\n  'title': 'Hot water',\n  'icon': 'mdi:water-boiler',\n  'badge': {'text': 'Fault:\
-          \ needs acknowledgement', 'tone': 'bad'} if has_fault else {'text': ctrl_names.get(ctrl,\
-          \ nice(ctrl)) if ctrl not in bad else 'Status unknown', 'tone': 'warn' if ctrl == 'guest'\
-          \ else ('idle' if ctrl in bad else 'info')},\n  'hero': {'label': 'Water temperature',\
-          \ 'value': ('%.1f' | format(t | float(0))) if t not in bad else none, 'unit': '°C',\n \
-          \          'caption': (('Updated ' ~ (age | int(0)) ~ ' min ago') if age not in bad else\
-          \ 'Age unknown') ~ ' · last poll ' ~ (hhmm(last) if last not in bad else '—')},\n  'stats':\
-          \ stats,\n  'groups': groups,\n  'columns': 2\n} | tojson }}\n"
+          \ if c_why else none},\n  ]}\n] %}\n{% set target = ('Confirmed target ' ~ ('%d' | format(tgt_r\
+          \ | float(0) | round(0)) ) ~ ' °C') if tgt_r not in bad else none %}\n{% set desired =\
+          \ (' · requested ' ~ ('%d' | format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not\
+          \ in bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) |\
+          \ round(0))) else '' %}\n{% set stats = [\n  {'label': 'Heater mode', 'value': nice(mode_r)\
+          \ if mode_r not in bad else none, 'detail': (target ~ desired) if target else none},\n\
+          \  {'label': 'Tariff', 'value': tariff_names.get(tariff, nice(tariff)) if tariff not in\
+          \ bad else none, 'tone': 'warn' if tariff == 'peak' else ('ok' if tariff == 'off_peak'\
+          \ else 'idle')},\n  {'label': 'Solar boost', 'value': ({'guest': 'Paused for the override',\
+          \ 'holiday': 'Paused for the holiday'}[ctrl] if ctrl in ['guest', 'holiday'] and boost\
+          \ != 'STOPPING' else ('Selected, element off' if boost == 'ACTIVE' and el_state == 'off'\
+          \ else nice(boost))) if boost not in bad else none},\n  {'label': 'Next', 'value': nice(nxt)\
+          \ if nxt not in bad else none, 'detail': ('Next poll ' ~ hhmm(poll)) if poll not in bad\
+          \ else none}\n] %}\n{% if ctrl == 'guest' and ends not in bad %}{% set left = ((as_datetime(ends,\
+          \ none) - now()).total_seconds() // 60) | int(0) if as_datetime(ends, none) is not none\
+          \ else none %}{% set stats = stats + [{'label': 'Override ends', 'value': hhmm(ends), 'tone':\
+          \ 'warn', 'detail': ((((left // 60) | string) ~ ' h ' ~ ((left % 60) | string) ~ ' min\
+          \ left') if left is not none and left > 0 else none)}] %}{% endif %}\n{{ {\n  'title':\
+          \ 'Hot water',\n  'icon': 'mdi:water-boiler',\n  'badge': {'text': 'Fault: needs acknowledgement',\
+          \ 'tone': 'bad'} if has_fault else {'text': ctrl_names.get(ctrl, nice(ctrl)) if ctrl not\
+          \ in bad else 'Status unknown', 'tone': 'warn' if ctrl == 'guest' else ('idle' if ctrl\
+          \ in bad else 'info')},\n  'hero': {'label': 'Water temperature', 'value': ('%.1f' | format(t\
+          \ | float(0))) if t not in bad else none, 'unit': '°C',\n           'caption': (('Updated\
+          \ ' ~ (age | int(0)) ~ ' min ago') if age not in bad else 'Age unknown') ~ ' · last poll\
+          \ ' ~ (hhmm(last) if last not in bad else '—')},\n  'stats': stats,\n  'groups': groups,\n\
+          \  'columns': 2\n} | tojson }}\n"
         only_groups:
         - Solar boost
         - Controller

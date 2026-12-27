@@ -127,7 +127,7 @@ and by the weekend deadline fallback.
 ### 1.8 Owner control
 
 An app change seen by the controller pauses automation until **Resume**.
-Hold, Holiday (OFF for the dates, at most 60 days) and a hot water override
+Hold, Holiday (OFF from departure until heating restarts for the return, at most 60 days) and a hot water override
 take precedence over the policy. An override is immediate or scheduled, targets 62 or 70 °C, lasts 30 minutes to
 24 hours and names what the heater may use: a free electricity window, or paid grid heating including peak
 (the 12 h button is this kind). Surplus solar stays the job of the automatic boost. The heater has no device

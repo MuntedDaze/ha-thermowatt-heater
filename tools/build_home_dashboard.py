@@ -428,8 +428,8 @@ HOT_WATER_TEMPLATE = """\
 # {{ (t | float(0) | round(1) ~ ' °C') if t not in bad else '—' }}
 Water temperature · {{ ('updated ' ~ (age | int(0)) ~ ' min ago') if age not in bad else 'age unknown' }} · last poll {{ hhmm(last) if last not in bad else '—' }}
 
-**Heater** {{ nice(mode_r) if mode_r not in bad else '—' }} · target {{ (tgt_r | float(0) | round(0) | int ~ ' °C') if tgt_r not in bad else '—' }}{% if tgt_d not in bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0)) %} · desired {{ tgt_d | float(0) | round(0) | int }} °C{% endif %}
-**Control** {{ ctrl_names.get(ctrl, nice(ctrl)) if ctrl not in bad else '—' }} · **Tariff** {{ tariff_names.get(tariff, nice(tariff)) if tariff not in bad else '—' }} · **Solar boost** {{ nice(boost) if boost not in bad else '—' }}
+**Heater** {{ nice(mode_r) if mode_r not in bad else '—' }} · confirmed target {{ (tgt_r | float(0) | round(0) | int ~ ' °C') if tgt_r not in bad else '—' }}{% if tgt_d not in bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0)) %} · requested {{ tgt_d | float(0) | round(0) | int }} °C{% endif %}
+**Control** {{ ctrl_names.get(ctrl, nice(ctrl)) if ctrl not in bad else '—' }} · **Tariff** {{ tariff_names.get(tariff, nice(tariff)) if tariff not in bad else '—' }} · **Solar boost** {{ ({'guest': 'Paused for the override', 'holiday': 'Paused for the holiday'}[ctrl] if ctrl in ['guest', 'holiday'] and boost != 'STOPPING' else nice(boost)) if boost not in bad else '—' }}
 **Next** {{ nice(nxt) if nxt not in bad else '—' }} · next poll {{ hhmm(poll) if poll not in bad else '—' }}{% if ctrl == 'guest' and ends not in bad %}
 **Override ends** {{ hhmm(ends) }}{% endif %}
 """
@@ -647,6 +647,29 @@ def solar_boost_toggle(ent, columns=12):
     return cards
 
 
+def holiday_tiles(ent, columns=12):
+    """Holiday on the page without the custom card: the controller's own two dates and cancel button."""
+    start = ent.thermowatt("date", "Holiday departure date")
+    back = ent.thermowatt("date", "Holiday return date")
+    cancel = ent.thermowatt("button", "Cancel holiday mode")
+    return [
+        {**tile(start, "Holiday: leave on", "mdi:airplane-takeoff"), **span(columns)},
+        {**tile(back, "Holiday: return on", "mdi:airplane-landing"), **span(columns)},
+        conditional(
+            when(back, not_states=("unknown", "unavailable")),
+            tile(
+                back,
+                "Cancel the holiday",
+                "mdi:airplane-off",
+                "amber",
+                tap=press(cancel, "Cancel the holiday? Normal heating carries on or starts again."),
+                hide_state=True,
+            ),
+            columns,
+        ),
+    ]
+
+
 def hot_water_controls(ent, columns=12):
     """Everyday hot-water controls, all through existing Thermowatt entities (no new control path)."""
     return [
@@ -654,6 +677,7 @@ def hot_water_controls(ent, columns=12):
         *automatic_toggle(ent, columns),
         *solar_boost_toggle(ent, columns),
         *override_toggle(ent, columns),
+        *holiday_tiles(ent, columns),
     ]
 
 
@@ -956,13 +980,14 @@ DIAGNOSTICS_TEMPLATE = """{% set bad = @@BAD@@ %}
 {% set nxt = states('@@NEXT@@') %}
 {% set start = states('@@START@@') %}
 {% set boost = states('@@BOOST@@') %}
+{% set ctrl = states('@@CTRL@@') %}
 {% set why = state_attr('@@WHY@@', 'why') %}
 {% set last = states('@@LAST@@') %}
 {% set reqs = states('@@REQS@@') %}
 - **Plan** {{ plan if plan not in bad else '—' }}
 - **Next action** {{ nice(nxt) if nxt not in bad else '—' }}
 - **Next heating start** {{ hhmm(start) if start not in bad else 'none planned' }}
-- **Solar boost** {{ nice(boost) if boost not in bad else '—' }}
+- **Solar boost** {{ ({'guest': 'Paused for the override', 'holiday': 'Paused for the holiday'}[ctrl] if ctrl in ['guest', 'holiday'] and boost != 'STOPPING' else nice(boost)) if boost not in bad else '—' }}
 - **Why this decision** {{ why if (why is not none and why not in bad) else '—' }}
 - **Last command** {{ nice(last) if last not in bad else '—' }}
 - **Cloud requests in 24 h** {{ reqs if reqs not in bad else '—' }}
@@ -976,6 +1001,7 @@ def diagnostics_summary(ent, columns=12):
         .replace("@@NEXT@@", ent.thermowatt("sensor", "Next intended action"))
         .replace("@@START@@", ent.thermowatt("sensor", "Next heating start"))
         .replace("@@BOOST@@", ent.thermowatt("sensor", "Solar boost status"))
+        .replace("@@CTRL@@", ent.thermowatt("sensor", "Hot water operating mode"))
         .replace("@@WHY@@", ent.thermowatt("sensor", "Decision code"))
         .replace("@@LAST@@", ent.thermowatt("sensor", "Last command result"))
         .replace("@@REQS@@", ent.thermowatt("sensor", "Cloud requests in last 24 hours"))
@@ -1063,12 +1089,12 @@ HOT_WATER_PANEL_TEMPLATE = (
     {'label': 'Why the heater is in this state', 'value': c_why if c_why else none},
   ]}
 ] %}
-{% set target = ('Target ' ~ ('%d' | format(tgt_r | float(0) | round(0)) ) ~ ' °C') if tgt_r not in bad else none %}
-{% set desired = (' · desired ' ~ ('%d' | format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not in bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0))) else '' %}
+{% set target = ('Confirmed target ' ~ ('%d' | format(tgt_r | float(0) | round(0)) ) ~ ' °C') if tgt_r not in bad else none %}
+{% set desired = (' · requested ' ~ ('%d' | format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not in bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0))) else '' %}
 {% set stats = [
   {'label': 'Heater mode', 'value': nice(mode_r) if mode_r not in bad else none, 'detail': (target ~ desired) if target else none},
   {'label': 'Tariff', 'value': tariff_names.get(tariff, nice(tariff)) if tariff not in bad else none, 'tone': 'warn' if tariff == 'peak' else ('ok' if tariff == 'off_peak' else 'idle')},
-  {'label': 'Solar boost', 'value': ('Selected, element off' if boost == 'ACTIVE' and el_state == 'off' else nice(boost)) if boost not in bad else none},
+  {'label': 'Solar boost', 'value': ({'guest': 'Paused for the override', 'holiday': 'Paused for the holiday'}[ctrl] if ctrl in ['guest', 'holiday'] and boost != 'STOPPING' else ('Selected, element off' if boost == 'ACTIVE' and el_state == 'off' else nice(boost))) if boost not in bad else none},
   {'label': 'Next', 'value': nice(nxt) if nxt not in bad else none, 'detail': ('Next poll ' ~ hhmm(poll)) if poll not in bad else none}
 ] %}
 {% if ctrl == 'guest' and ends not in bad %}{% set left = ((as_datetime(ends, none) - now()).total_seconds() // 60) | int(0) if as_datetime(ends, none) is not none else none %}{% set stats = stats + [{'label': 'Override ends', 'value': hhmm(ends), 'tone': 'warn', 'detail': ((((left // 60) | string) ~ ' h ' ~ ((left % 60) | string) ~ ' min left') if left is not none and left > 0 else none)}] %}{% endif %}
@@ -1151,6 +1177,7 @@ DIAGNOSTICS_PANEL_TEMPLATE = (
 {% set nxt = states('@@NEXT@@') %}
 {% set start = states('@@START@@') %}
 {% set boost = states('@@BOOST@@') %}
+{% set ctrl = states('@@CTRL@@') %}
 {% set why = state_attr('@@WHY@@', 'why') %}
 {% set last = states('@@LAST@@') %}
 {% set reqs = states('@@REQS@@') %}
@@ -1161,7 +1188,7 @@ DIAGNOSTICS_PANEL_TEMPLATE = (
     {'label': 'Plan', 'value': plan if plan not in bad else none},
     {'label': 'Next action', 'value': nice(nxt) if nxt not in bad else none},
     {'label': 'Next heating start', 'value': hhmm(start) if start not in bad else 'none planned'},
-    {'label': 'Solar boost', 'value': nice(boost) if boost not in bad else none},
+    {'label': 'Solar boost', 'value': ({'guest': 'Paused for the override', 'holiday': 'Paused for the holiday'}[ctrl] if ctrl in ['guest', 'holiday'] and boost != 'STOPPING' else nice(boost)) if boost not in bad else none},
     {'label': 'Why this decision', 'value': why if why else none}
   ]
 } | tojson }}
@@ -1176,6 +1203,7 @@ def diagnostics_panel(ent, columns=12):
         .replace("@@NEXT@@", ent.thermowatt("sensor", "Next intended action"))
         .replace("@@START@@", ent.thermowatt("sensor", "Next heating start"))
         .replace("@@BOOST@@", ent.thermowatt("sensor", "Solar boost status"))
+        .replace("@@CTRL@@", ent.thermowatt("sensor", "Hot water operating mode"))
         .replace("@@WHY@@", ent.thermowatt("sensor", "Decision code"))
         .replace("@@LAST@@", ent.thermowatt("sensor", "Last command result"))
         .replace("@@REQS@@", ent.thermowatt("sensor", "Cloud requests in last 24 hours"))

@@ -27,6 +27,7 @@ HOBART = ZoneInfo("Australia/Hobart")
 MODE = "sensor.thermann_shadow_hot_water_operating_mode"
 START = "button.thermann_shadow_start_guest_mode_12_h"
 CANCEL = "button.thermann_shadow_cancel_guest_mode"
+NO_HOLIDAY = "button.thermann_shadow_cancel_holiday_mode"
 HOLD = "button.thermann_shadow_hold_heater_owner_override"
 RESUME = "button.thermann_shadow_resume_automatic_control"
 ACK = "button.thermann_shadow_acknowledge_controller_fault"
@@ -507,7 +508,7 @@ def test_hot_water_view_has_one_override_control_and_one_hold_resume_control(nat
         a["target"]["entity_id"] for a in actions(hot) if a.get("perform_action") == "button.press"
     ]
     # one state-aware control each (a tile has the card and icon action): no duplicate big buttons
-    assert sorted(set(pressed)) == sorted([START, CANCEL, HOLD, RESUME])
+    assert sorted(set(pressed)) == sorted([START, CANCEL, HOLD, RESUME, NO_HOLIDAY])
     assert not [c for c in walk(hot) if c.get("type") == "button"]
     held, active, inert = [
         c for c in walk(hot) if c.get("type") == "conditional" and CONTROL in json.dumps(c)
@@ -636,8 +637,8 @@ def test_hot_water_summary_is_compact_and_plain_english():
     text = hot_water_text()
     assert text.splitlines()[0] == "# 52.4 °C"
     assert "updated 7 min ago" in text and "last poll 14:05" in text
-    assert "**Heater** Manual · target 62 °C" in text
-    assert "desired" not in text  # identical reported/desired values are shown once
+    assert "**Heater** Manual · confirmed target 62 °C" in text
+    assert "requested" not in text  # identical reported/desired values are shown once
     assert "**Control** Automatic" in text and "**Tariff** Off-peak" in text
     assert "**Solar boost** Idle" in text and "**Next** Wait for off peak" in text
     assert "next poll 14:30" in text
@@ -648,7 +649,7 @@ def test_hot_water_summary_is_compact_and_plain_english():
 
 def test_reported_and_desired_targets_both_show_when_they_differ():
     text = hot_water_text(**{"sensor.thermann_shadow_desired_thermostat_temperature": "45.0"})
-    assert "target 62 °C · desired 45 °C" in text
+    assert "confirmed target 62 °C · requested 45 °C" in text
 
 
 def test_override_expiry_shows_only_while_an_override_is_active():
@@ -1552,7 +1553,7 @@ def test_hot_water_panel_is_large_type_plain_english(home):
     by_label = {s["label"]: s for s in m["stats"]}
     assert (
         by_label["Heater mode"]["value"] == "Manual"
-        and by_label["Heater mode"]["detail"] == "Target 62 °C"
+        and by_label["Heater mode"]["detail"] == "Confirmed target 62 °C"
     )
     assert by_label["Tariff"]["value"] == "Off-peak" and by_label["Tariff"]["tone"] == "ok"
     assert by_label["Solar boost"]["value"] == "Idle"
@@ -1700,7 +1701,7 @@ def test_hot_water_panel_reported_and_desired_targets_and_override_expiry(home):
     )
     assert {s["label"]: s for s in differ["stats"]}["Heater mode"][
         "detail"
-    ] == "Target 62 °C · desired 45 °C"
+    ] == "Confirmed target 62 °C · requested 45 °C"
     active = panel_json(
         card,
         {
@@ -2342,8 +2343,8 @@ def test_custom_controls_are_rule_for_rule_the_native_tiles(home, native):
     native_hw = {t for t in _native_taps(view(native[0], "hot-water")) if "settings" not in t[0]}
     native_system = _native_taps(view(native[0], "system"))
     # replaced on the custom page by the override card, which asks its own questions
-    replaced = {t for t in native_hw if t[1] in {START, CANCEL}}
-    assert {t[1] for t in replaced} == {START, CANCEL}
+    replaced = {t for t in native_hw if t[1] in {START, CANCEL, NO_HOLIDAY}}
+    assert {t[1] for t in replaced} == {START, CANCEL, NO_HOLIDAY}
     assert native_hw - replaced <= custom and native_system <= custom
     # the only extra custom actions are the optional evening-light schedules (with their confirmation)
     extra = custom - native_hw - native_system

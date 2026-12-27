@@ -12,7 +12,15 @@ from .naming import RETIRED_SENSORS as RETIRED  # noqa: F401 (re-exported)
 from .naming import device_info_fields, entity_id
 from .config import DOMAIN
 from . import telemetry
-from .presentation import HELP, STATE_LABELS, Heartbeat, explain, short_reason
+from .presentation import (
+    BOOST_SUPERSEDED,
+    HELP,
+    STATE_LABELS,
+    Heartbeat,
+    confirming_override,
+    explain,
+    short_reason,
+)
 
 # Sensors that publish a raw reason code. Each also carries a plain-language ``why`` attribute.
 REASON_KEYS = frozenset({"decision", "controller_reason", "boost_reason"})
@@ -236,7 +244,15 @@ class ShadowSensor(SensorEntity):
                 return runtime.executor.solar_details()
             if key == "boost_reason":
                 codes = runtime.executor.boost_blockers()
-                return {"blockers": [short_reason(code) or explain(code) for code in codes]}
+                instead = runtime.executor.boost_superseded_by()
+                return {
+                    "blockers": [short_reason(code) or explain(code) for code in codes],
+                    **(
+                        {"superseded_by": instead, "short": short_reason(instead)}
+                        if instead
+                        else {}
+                    ),
+                }
             if key == "commands_last_24h":
                 return runtime.executor.usage()["commands"]
             if key == "requests_last_24h":
@@ -262,7 +278,14 @@ class ShadowSensor(SensorEntity):
     def _why(self) -> str:
         """The controller's own plain-language reason for the code this sensor shows."""
         try:
-            s = self.runtime.executor.policy.s
+            executor = self.runtime.executor
+            if self.key == "boost_reason" and (instead := executor.boost_superseded_by()):
+                return BOOST_SUPERSEDED[instead]
+            if self.key == "controller_reason" and (
+                target := executor.confirming_override_target()
+            ):
+                return confirming_override(target)
+            s = executor.policy.s
             qualify, doubtful = (
                 s.qualify.total_seconds() / 60,
                 s.qualify_doubtful.total_seconds() / 60,

@@ -235,14 +235,16 @@ views:
         ''age unknown'' }} · last poll {{ hhmm(last) if last not in bad else ''—'' }}
 
 
-        **Heater** {{ nice(mode_r) if mode_r not in bad else ''—'' }} · target {{ (tgt_r | float(0)
-        | round(0) | int ~ '' °C'') if tgt_r not in bad else ''—'' }}{% if tgt_d not in bad and tgt_r
-        not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0)) %} · desired
-        {{ tgt_d | float(0) | round(0) | int }} °C{% endif %}
+        **Heater** {{ nice(mode_r) if mode_r not in bad else ''—'' }} · confirmed target {{ (tgt_r
+        | float(0) | round(0) | int ~ '' °C'') if tgt_r not in bad else ''—'' }}{% if tgt_d not in
+        bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0))
+        %} · requested {{ tgt_d | float(0) | round(0) | int }} °C{% endif %}
 
         **Control** {{ ctrl_names.get(ctrl, nice(ctrl)) if ctrl not in bad else ''—'' }} · **Tariff**
         {{ tariff_names.get(tariff, nice(tariff)) if tariff not in bad else ''—'' }} · **Solar boost**
-        {{ nice(boost) if boost not in bad else ''—'' }}
+        {{ ({''guest'': ''Paused for the override'', ''holiday'': ''Paused for the holiday''}[ctrl]
+        if ctrl in [''guest'', ''holiday''] and boost != ''STOPPING'' else nice(boost)) if boost
+        not in bad else ''—'' }}
 
         **Next** {{ nice(nxt) if nxt not in bad else ''—'' }} · next poll {{ hhmm(poll) if poll not
         in bad else ''—'' }}{% if ctrl == ''guest'' and ends not in bad %}
@@ -1039,14 +1041,16 @@ views:
         ''age unknown'' }} · last poll {{ hhmm(last) if last not in bad else ''—'' }}
 
 
-        **Heater** {{ nice(mode_r) if mode_r not in bad else ''—'' }} · target {{ (tgt_r | float(0)
-        | round(0) | int ~ '' °C'') if tgt_r not in bad else ''—'' }}{% if tgt_d not in bad and tgt_r
-        not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0)) %} · desired
-        {{ tgt_d | float(0) | round(0) | int }} °C{% endif %}
+        **Heater** {{ nice(mode_r) if mode_r not in bad else ''—'' }} · confirmed target {{ (tgt_r
+        | float(0) | round(0) | int ~ '' °C'') if tgt_r not in bad else ''—'' }}{% if tgt_d not in
+        bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0))
+        %} · requested {{ tgt_d | float(0) | round(0) | int }} °C{% endif %}
 
         **Control** {{ ctrl_names.get(ctrl, nice(ctrl)) if ctrl not in bad else ''—'' }} · **Tariff**
         {{ tariff_names.get(tariff, nice(tariff)) if tariff not in bad else ''—'' }} · **Solar boost**
-        {{ nice(boost) if boost not in bad else ''—'' }}
+        {{ ({''guest'': ''Paused for the override'', ''holiday'': ''Paused for the holiday''}[ctrl]
+        if ctrl in [''guest'', ''holiday''] and boost != ''STOPPING'' else nice(boost)) if boost
+        not in bad else ''—'' }}
 
         **Next** {{ nice(nxt) if nxt not in bad else ''—'' }} · next poll {{ hhmm(poll) if poll not
         in bad else ''—'' }}{% if ctrl == ''guest'' and ends not in bad %}
@@ -1432,6 +1436,66 @@ views:
         vertical: false
       grid_options:
         columns: 12
+    - type: tile
+      entity: date.thermann_shadow_holiday_departure_date
+      name: 'Holiday: leave on'
+      icon: mdi:airplane-takeoff
+      tap_action:
+        action: more-info
+      icon_tap_action:
+        action: more-info
+      hold_action:
+        action: none
+      vertical: false
+      grid_options:
+        columns: 12
+    - type: tile
+      entity: date.thermann_shadow_holiday_return_date
+      name: 'Holiday: return on'
+      icon: mdi:airplane-landing
+      tap_action:
+        action: more-info
+      icon_tap_action:
+        action: more-info
+      hold_action:
+        action: none
+      vertical: false
+      grid_options:
+        columns: 12
+    - type: conditional
+      conditions:
+      - condition: state
+        entity: date.thermann_shadow_holiday_return_date
+        state_not: unknown
+      - condition: state
+        entity: date.thermann_shadow_holiday_return_date
+        state_not: unavailable
+      card:
+        type: tile
+        entity: date.thermann_shadow_holiday_return_date
+        name: Cancel the holiday
+        icon: mdi:airplane-off
+        color: amber
+        hide_state: true
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.thermann_shadow_cancel_holiday_mode
+          confirmation:
+            text: Cancel the holiday? Normal heating carries on or starts again.
+        icon_tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.thermann_shadow_cancel_holiday_mode
+          confirmation:
+            text: Cancel the holiday? Normal heating carries on or starts again.
+        hold_action:
+          action: none
+        vertical: false
+      grid_options:
+        columns: 12
   - type: grid
     cards:
     - type: heading
@@ -1454,6 +1518,8 @@ views:
 
         {% set boost = states(''sensor.thermann_shadow_solar_boost_status'') %}
 
+        {% set ctrl = states(''sensor.thermann_shadow_hot_water_operating_mode'') %}
+
         {% set why = state_attr(''sensor.thermann_shadow_decision_code'', ''why'') %}
 
         {% set last = states(''sensor.thermann_shadow_last_command_result'') %}
@@ -1466,7 +1532,9 @@ views:
 
         - **Next heating start** {{ hhmm(start) if start not in bad else ''none planned'' }}
 
-        - **Solar boost** {{ nice(boost) if boost not in bad else ''—'' }}
+        - **Solar boost** {{ ({''guest'': ''Paused for the override'', ''holiday'': ''Paused for
+        the holiday''}[ctrl] if ctrl in [''guest'', ''holiday''] and boost != ''STOPPING'' else nice(boost))
+        if boost not in bad else ''—'' }}
 
         - **Why this decision** {{ why if (why is not none and why not in bad) else ''—'' }}
 

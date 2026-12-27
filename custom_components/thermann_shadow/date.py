@@ -1,7 +1,8 @@
 """Holiday departure and return DATES (0.9.0). Owner inputs only: nothing here
 commands the heater. Holiday mode starts at 00:00 Hobart local on the
 departure date (at once for today's date) and keeps the heater OFF; it ends at
-00:00 Hobart local on the return date, and the normal policy resumes."""
+00:00 Hobart local on the return date, and the normal policy resumes. Exact
+times are set with the set_holiday action, which the Hot water page uses."""
 
 from homeassistant.components.date import DateEntity
 from homeassistant.helpers.device_registry import DeviceInfo

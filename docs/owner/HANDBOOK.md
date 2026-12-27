@@ -40,7 +40,8 @@ Home Assistant, the cloud or the command fails when an override ends, it stays a
 temperature, sometimes until you act. Details:
 [OVERRIDES.md](../OVERRIDES.md). An already-active legacy70 override keeps its target
 and expiry. Unresolved commands are reconciled, not replaced or replayed. Holiday dates use the household
-zone; departure parks OFF and return reassesses. Owner holds and faults retain
+zone; departure parks OFF and return reassesses. The Hot water page also takes times, and heating starts again
+early enough for hot water on return: [Holiday](../OVERRIDES.md#holiday). Owner holds and faults retain
 their precedence. Existing entity IDs remain unchanged.
 
 ## Temperatures

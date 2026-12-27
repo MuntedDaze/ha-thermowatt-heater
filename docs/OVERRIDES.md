@@ -1,4 +1,4 @@
-# Hot water overrides
+# Hot water overrides and holidays
 
 An override is a time window with a **target** (Manual 62 or 70 °C) and a
 **heating permission**. It is part of the existing controller: the same policy,
@@ -49,6 +49,37 @@ command that lowers it again is not held back by the 15-minute command spacing.
 A scheduled window reached with less than 20 minutes left is marked missed, and a
 start now needs 20 minutes before the finish. If the heater was changed less than
 15 minutes ago, those 20 minutes count from the next possible change.
+
+## Holiday
+
+A holiday uses the controller's own Holiday mode, which has existed since 0.9: the
+heater is switched **Off** when you leave, and the normal policy takes over again.
+Since 0.20.0 it takes a departure and a return **time**, from the Hot water page or
+the actions `thermann_shadow.set_holiday` (also changes the one that is set) and
+`thermann_shadow.cancel_holiday`. The two date entities still work; they mean 00:00.
+
+* **Hot water when you are back.** Normal heating starts again at 00:00 on the day you
+  return, or 5 hours before a return earlier than 05:00. The usual overnight heat to
+  45 °C is then done by the morning, and the usual daytime heat follows. It is the
+  ordinary policy, so it still avoids weekday peaks. A tank that went cold needs about
+  3 hours of heating for 45 °C.
+* **Home sooner:** change the return to today and heating starts at once.
+* **At most 60 days**, one at a time, and never over an override: whichever is set first
+  must be changed first. Starting an override now during a holiday ends the holiday, and
+  asks first.
+* **Hold, a change in the Thermann app or a controller fault** come before a holiday. The
+  heater is then left as it is and the card says so.
+* **Home Assistant must be running** to switch heating back on. If it is not, the heater
+  stays Off and you come home to cold water; nothing is lost and it starts when Home
+  Assistant does.
+* **Hygiene and protection:** the Thermann guide says the antibacterial cycle and the
+  heater's protections run in every mode, Off included. The controller only selects Off
+  and changes none of them. While Off, the heater may therefore still use some power.
+
+**Why not the heater's own Holiday mode?** It exists, and would end by itself without Home
+Assistant. The app can read it but has never written it: the command and its date format
+come only from other owners, an unexplained change to and from that mode has been
+reported, and nothing has been tested on this heater. Off is confirmed on it every day.
 
 ## Precedence, highest first
 

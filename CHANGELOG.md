@@ -31,7 +31,13 @@ Apart from the solar start threshold below, heating policy, timing, polling, sig
 - **Starting an override now** asks first, and names it, if it would release Hold, end the pause after a change in the Thermann
   app, replace a running override or end a holiday. The action takes these in `confirm`. The 12-hour button is unchanged.
 - **Override card:** *Scheduled*, *Due, waiting* and *Active* are separate, and an active override shows the heater target and the
-  element on their own lines, with the reason when the heater has not been changed yet.
+  element on their own lines, with the reason when the heater has not been changed yet. The form shows the length as you choose,
+  with the 30-minute minimum, and never changes a time. Requested target, confirmed target, water and element are labelled apart.
+- **While an override or holiday is in control,** the solar boost section says it is paused and by what, instead of "No decision has
+  been reported yet", and a confirmation names the override target instead of the solar boost target.
+- **Holiday on the Hot Water page:** leave now or book a departure, with a return date and time; change or cancel it. It is the
+  existing Holiday mode, which switches the heater Off. Heating starts again at 00:00 on the day of return (5 hours before a
+  return earlier than 05:00), so there is hot water. New actions `set_holiday` and `cancel_holiday`; the date entities still work.
 - **Hot Water page:** clearer wording for heater mode, thermostat, commands and requests. The card file changes: use `?v=13`.
 - Credit: error-code and status-flag meanings from [m4dm4xcy/ha-thermowatt-smart](https://github.com/m4dm4xcy/ha-thermowatt-smart)
   (MIT). No code was copied.

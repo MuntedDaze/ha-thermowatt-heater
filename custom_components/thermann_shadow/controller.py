@@ -187,6 +187,9 @@ SETTLED_AFTER_COMMAND = timedelta(minutes=10)
 OVERRIDE_REASON = "12hr_override"  # the policy's reason for every override command
 RESTORE_ALERT_AFTER = timedelta(minutes=10)
 HOLIDAY_MAX_DAYS = 60
+# Heating starts again at 00:00 on the day of return, so the normal overnight heat is
+# done by the morning; for a return before 05:00, this long before it.
+HOLIDAY_HEAT_LEAD = timedelta(hours=5)
 
 
 @dataclass(frozen=True)
@@ -369,6 +372,11 @@ def hobart_midnight(day: date | datetime, zone: str = "Australia/Hobart") -> dat
     return datetime.combine(day, time(0), ZoneInfo(zone))
 
 
+def holiday_resume(arrival: datetime, zone: str = "Australia/Hobart") -> datetime:
+    """When normal heating starts again so that there is hot water on return."""
+    return min(hobart_midnight(arrival, zone), arrival - HOLIDAY_HEAT_LEAD)
+
+
 @dataclass
 class Controller:
     time_zone: str = "Australia/Hobart"
@@ -407,7 +415,8 @@ class Controller:
     weekend_heat_date: str | None = None
     weekend_end_date: str | None = None
     holiday_start: str | None = None
-    holiday_return: str | None = None
+    holiday_return: str | None = None  # when normal heating starts again
+    holiday_arrival: str | None = None  # when the owner is back; None for plain dates
     refusal: str | None = None
     forecast_missing_since: str | None = None
     heater_meter_missing_since: str | None = None
@@ -465,6 +474,8 @@ class Controller:
                     key,
                     _iso(hobart_midnight(datetime.fromisoformat(value), controller.time_zone)),
                 )
+        if controller.holiday_return is None or _valid_iso(controller.holiday_arrival) is None:
+            controller.holiday_arrival = None
         pause = controller.heater_pause
         if pause is not None and not (
             isinstance(pause, dict)
@@ -696,7 +707,7 @@ class Controller:
         if self._no_time_to_raise(record, now):
             return self._refuse("override_no_time_after_command_spacing")
         if ov.END_HOLIDAY in ends:
-            self.holiday_start = self.holiday_return = None
+            self._clear_holiday()
         if taken is not None:
             self.override_records = [r for r in self.override_records if r is not taken]
         current = self.active_override()
@@ -880,6 +891,7 @@ class Controller:
             "restore_from_c": {NORMAL: 62, STORAGE: 70}.get(self.override_restore_from),
             "start_would_end": self.start_would_end(now),
             "next_command_at": _iso(self.next_command_at(now)),
+            "holiday": self.holiday_view(now),
         }
 
     def cancel_override(self, now: datetime, override_id: str | None = None) -> bool:
@@ -1051,7 +1063,7 @@ class Controller:
         return start.astimezone(ZoneInfo(self.time_zone)).date() if start else None
 
     def holiday_return_date(self) -> date | None:
-        back = _dt(self.holiday_return)
+        back = _dt(self.holiday_arrival) or _dt(self.holiday_return)
         return back.astimezone(ZoneInfo(self.time_zone)).date() if back else None
 
     def set_holiday(
@@ -1080,13 +1092,91 @@ class Controller:
             return False
         self.refusal = None
         self.holiday_start, self.holiday_return = _iso(start), _iso(back)
+        self.holiday_arrival = None
         return True
+
+    def set_holiday_date(self, now: datetime, which: str, value: date) -> bool:
+        """One date entity. A time already chosen for the other end is kept."""
+        start, back = self.holiday_start_date(), self.holiday_return_date()
+        times = self.holiday_start, self.holiday_return, self.holiday_arrival
+        if not self.set_holiday(
+            now, value if which == "start" else start, back if which == "start" else value
+        ):
+            return False
+        if which == "start":
+            self.holiday_return, self.holiday_arrival = times[1:]
+        else:
+            self.holiday_start = times[0]
+        return True
+
+    def plan_holiday(
+        self, now: datetime, *, arrival: datetime, start: datetime | None = None
+    ) -> bool:
+        """Owner: away from ``start`` (None: from now) until ``arrival``, to the
+        minute. Sets a holiday or replaces the one that is set; a refusal changes
+        nothing. The heater is Off until ``holiday_resume``."""
+        if not self.enabled:
+            return self._refuse("automatic_control_is_off")
+        away = self.holiday_active(now)
+        current = _dt(self.holiday_start)
+        if start is None:
+            start = now
+        elif away and start == current.replace(second=0, microsecond=0):
+            start = current  # an edit that keeps a departure already made
+        elif start <= now - ov.START_GRACE:
+            return self._refuse("holiday_departure_passed")
+        back = holiday_resume(arrival, self.time_zone)
+        if arrival <= now:
+            return self._refuse("holiday_return_passed")
+        if arrival <= start:
+            return self._refuse("return_must_be_after_departure")
+        if arrival - start > timedelta(days=HOLIDAY_MAX_DAYS):
+            return self._refuse("holiday_longer_than_60_days")
+        if away and start == current and back <= now:
+            # Home sooner than planned: heating has to start again now.
+            self._clear_holiday()
+            self.refusal = None
+            return True
+        if back <= start:
+            return self._refuse("holiday_too_short")
+        windows = [ov.window(r) for r in self.override_records if r["status"] in ov.OPEN]
+        if self.active_override() is None and self.guest_active(now):
+            windows.append((now, _dt(self.guest_until)))
+        if any(first < back and start < last for first, last in windows):
+            return self._refuse("holiday_overlaps_override")
+        self.refusal = None
+        self.holiday_start, self.holiday_return = _iso(start), _iso(back)
+        self.holiday_arrival = _iso(arrival)
+        return True
+
+    def holiday_view(self, now: datetime) -> dict | None:
+        """The holiday for the owner's card, or None."""
+        if self.holiday_start is None or self.holiday_return is None:
+            return None
+        waiting = None
+        if active := self.holiday_active(now):
+            if self.fault is not None:
+                waiting = "acknowledge_the_controller_fault_first"
+            elif not self.enabled:
+                waiting = "automatic_control_is_off"
+            elif self.state == OWNER_OVERRIDE:
+                waiting = "owner_hold" if self.reason == "owner_hold" else "changed_in_the_app"
+        return {
+            "status": "active" if active else "scheduled",
+            "start": self.holiday_start,
+            "heating_resumes": self.holiday_return,
+            "return": self.holiday_arrival or self.holiday_return,
+            "waiting": waiting,
+        }
+
+    def _clear_holiday(self) -> None:
+        self.holiday_start = self.holiday_return = self.holiday_arrival = None
 
     def cancel_holiday(self, now: datetime) -> bool:
         if self.holiday_start is None and self.holiday_return is None:
             self.refusal = "holiday_mode_is_not_set"
             return False
-        self.holiday_start = self.holiday_return = None
+        self._clear_holiday()
         self.refusal = None
         return True
 
@@ -1094,7 +1184,7 @@ class Controller:
         self.tick_overrides(now, observed)
         back = _dt(self.holiday_return)
         if back is not None and now >= back:
-            self.holiday_start = self.holiday_return = None
+            self._clear_holiday()
 
     # ------------------------------------------------------------------ main step
     def _left_override_temperature(self, obs: Observation) -> bool:

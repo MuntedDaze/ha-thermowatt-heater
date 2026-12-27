@@ -34,10 +34,10 @@ test("controller mode, heater mode, requested and confirmed temperature are show
   const view = mod.overrideView(hass(st("none"), { "sensor.desired": st("62") }), config, NOW);
   assert.equal(rows(view)["Controller"], "Automatic");
   assert.equal(rows(view)["Heater mode"], "Manual");
-  assert.equal(rows(view)["Requested temperature"], "62 °C");
-  assert.equal(rows(view)["Confirmed on heater"], "45 °C");
-  assert.equal(rows(view)["Element"], "Not heating");
-  assert.equal(rows(view)["Water (bottom sensor)"], "50.0 °C · 12 min ago");
+  assert.equal(rows(view)["Requested target"], "62 °C");
+  assert.equal(rows(view)["Confirmed heater target"], "45 °C");
+  assert.equal(rows(view)["Element now"], "Not heating");
+  assert.equal(rows(view)["Water now (bottom sensor)"], "50.0 °C · 12 min ago");
   assert.equal(view.active, null);
   assert.equal(view.available, true); // "none" is the idle state, not a missing sensor
   assert.equal(view.status, "none");
@@ -47,9 +47,9 @@ test("unknown readings stay unknown, never zero", () => {
   const view = mod.overrideView(
     hass(st("none"), { "sensor.temp": st("unavailable"), "sensor.target": st("unknown"), "sensor.element": st("unavailable") }),
     config, NOW);
-  assert.equal(rows(view)["Water (bottom sensor)"], "—");
-  assert.equal(rows(view)["Confirmed on heater"], "—");
-  assert.equal(rows(view)["Element"], "—");
+  assert.equal(rows(view)["Water now (bottom sensor)"], "—");
+  assert.equal(rows(view)["Confirmed heater target"], "—");
+  assert.equal(rows(view)["Element now"], "—");
 });
 
 test("an active free window shows Hobart times, time left and the missing device timer", () => {
@@ -258,4 +258,54 @@ test("the card knows what a start now would change", () => {
   assert.deepEqual([view.ends, view.nextCommandAt, view.heaterTarget], [["release_hold"], Date.parse("2027-01-15T01:09:00Z"), 45]);
   assert.equal(mod.overrideView(hass(st("none"), { "sensor.heater_mode": st("Off") }), config, NOW).heaterTarget, 0);
   assert.equal(mod.overrideView(hass(st("none"), { "sensor.heater_mode": st("Eco") }), config, NOW).heaterTarget, null);
+});
+
+// --- holiday (0.20.0) ----------------------------------------------------------------------------------------------
+const trip = (patch = {}) => ({ leaveNow: true, returnDate: "2027-01-20", returnTime: "18:00", ...patch });
+const local = (text) => Date.parse(`${text}:00+11:00`);
+
+test("a holiday says when heating stops and starts again before it is saved", () => {
+  const now = at("12:00");
+  const leaving = mod.holidayRequest(trip(), ctx(now));
+  assert.deepEqual([leaving.service, leaving.data], ["set_holiday", { return: "2027-01-20 18:00" }]);
+  assert.equal(leaving.resumes, local("2027-01-20T00:00"));
+  const booked = mod.holidayRequest(trip({ leaveNow: false, leaveDate: "2027-01-16", leaveTime: "09:30", returnTime: "04:30" }), ctx(now));
+  assert.deepEqual(booked.data, { return: "2027-01-20 04:30", departure: "2027-01-16 09:30" });
+  assert.equal(booked.resumes, local("2027-01-19T23:30"));
+});
+
+test("impossible holidays are explained before anything is sent", () => {
+  const now = at("12:00");
+  const error = (patch, extra) => mod.holidayRequest(trip(patch), ctx(now, extra)).error;
+  assert.match(error({ returnDate: "" }), /date and time you return/);
+  assert.match(error({ leaveNow: false }), /date and time you leave/);
+  assert.match(error({ returnDate: "2027-01-15", returnTime: "11:00" }), /return time has passed: it is now 12:00/);
+  assert.match(error({ leaveNow: false, leaveDate: "2027-01-15", leaveTime: "11:00" }), /departure time has passed/);
+  assert.match(error({ leaveNow: false, leaveDate: "2027-01-21", leaveTime: "11:00" }), /after the departure/);
+  assert.match(error({ returnDate: "2027-04-20" }), /at most 60 days/);
+  assert.match(error({ returnDate: "2027-01-15" }), /too short/);
+  assert.match(error({}, { windows: [{ start: "2027-01-18T00:00:00Z", end: "2027-01-18T02:00:00Z" }] }), /override is set for part of that time/);
+  assert.equal(error({}, { windows: [{ start: "2027-01-20T01:00:00Z", end: "2027-01-20T03:00:00Z" }] }), undefined);
+});
+
+test("a holiday that is on can be changed, and coming home today starts heating now", () => {
+  const existing = { status: "active", start: "2027-01-10T00:07:41+00:00" }; // left 10 January 11:07
+  const form = trip({ leaveNow: false, leaveDate: "2027-01-10", leaveTime: "11:07" });
+  assert.equal(mod.holidayRequest(form, ctx(at("12:00"), { existing })).data.departure, "2027-01-10 11:07");
+  assert.equal(mod.holidayRequest({ ...form, returnDate: "2027-01-15" }, ctx(at("12:00"), { existing })).endsNow, true);
+  assert.match(mod.holidayRequest(form, ctx(at("12:00"))).error, /departure time has passed/);
+});
+
+test("the card shows the holiday, whether the heater is really Off, and what keeps it on", () => {
+  const holiday = (patch) => ({ status: "active", start: "2027-01-14T22:00:00+00:00", heating_resumes: "2027-01-19T13:00:00+00:00", return: "2027-01-20T07:00:00+00:00", waiting: null, ...patch });
+  const view = (patch, mode) => mod.overrideView(hass(st("none", { holiday: holiday(patch) }), { "sensor.heater_mode": st(mode) }), config, NOW).holiday;
+  const away = view({}, "Off");
+  assert.deepEqual([away.leave, away.home, away.resumes, away.note], ["09:00", "Wed, 20 Jan 18:00", "Wed, 20 Jan 00:00", "Away. The heater is Off."]);
+  assert.match(view({}, "Manual").note, /being switched off/);
+  assert.match(view({}, "unavailable").note, /unknown/);
+  const held = view({ waiting: "owner_hold" }, "Manual");
+  assert.match(held.note, /left as it is: hold is on\. Press Resume/);
+  assert.equal(held.warn, true);
+  assert.match(view({ status: "scheduled" }, "Manual").note, /Normal heating carries on until you leave/);
+  assert.equal(mod.overrideView(hass(st("none")), config, NOW).holiday, null);
 });

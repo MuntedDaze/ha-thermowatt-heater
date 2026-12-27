@@ -820,7 +820,32 @@ async def check_overrides(hass, entry):
         final.attributes,
         hass.states.get("sensor.thermann_shadow_automatic_control_state").state,
     )
-    return {"scheduled_persisted_across_reload": True, "overlap_refused": True}
+    # A holiday with times, through the same card sensor; the date entities show its days.
+    leave = (dt_util.now() + timedelta(days=5)).replace(hour=9, minute=30, second=0, microsecond=0)
+    home = (leave + timedelta(days=3)).replace(hour=18, minute=0)
+    await override_action(
+        hass, "set_holiday", departure=leave.isoformat(), **{"return": home.isoformat()}
+    )
+    holiday = hass.states.get(sensor).attributes["holiday"]
+    assert holiday["status"] == "scheduled", holiday
+    assert dt_util.parse_datetime(holiday["return"]) == home
+    assert dt_util.parse_datetime(holiday["heating_resumes"]) < home
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(sensor).attributes["holiday"] == holiday
+    try:
+        await override_action(hass, "set_holiday", **{"return": "2020-01-01 12:00"})
+    except ServiceValidationError as err:
+        assert "The return time has passed" in str(err), str(err)
+    else:
+        raise AssertionError("a holiday in the past was accepted")
+    await override_action(hass, "cancel_holiday")
+    assert hass.states.get(sensor).attributes["holiday"] is None
+    return {
+        "scheduled_persisted_across_reload": True,
+        "overlap_refused": True,
+        "holiday_with_times_persisted": True,
+    }
 
 
 async def check_controller(hass, entry, entity_for):
