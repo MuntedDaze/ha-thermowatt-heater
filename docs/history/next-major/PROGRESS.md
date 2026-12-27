@@ -120,7 +120,7 @@ Historical progress (superseded by the current checkpoint above):
 - No merge approval has been inferred; apply standing AGENTS owner gate to the
   actual full PR. Complete all authorised offline implementation and evidence.
 
-Python: `C:/Users/jacob/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe`.
+Python: `C:/Users/<user>/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe`.
 Local dependencies: absolute `.test-deps` in PYTHONPATH. Use UTF-8 stdout for
 Python scripts. Git writes/network use the configured sandbox escalation.
 

@@ -1,4 +1,4 @@
-# Jacob's existing-system upgrade: controller0.16 / bridge1.4
+# The owner's existing-system upgrade: controller0.16 / bridge1.4
 
 This guide is for the installed HA OS on Proxmox, bridge1.3.17 with persistent
 credentials/tokens/guards, MQTT/Mosquitto, controller0.15.1, Thermann315L/3kW,

@@ -223,7 +223,7 @@ views:
       path: energy
     weather:
       entity: weather.home
-      name: Rokeby, TAS
+      name: Local weather
     timezone: Australia/Hobart
 - title: Energy
   path: energy

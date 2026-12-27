@@ -55,7 +55,7 @@ Read this checkpoint, the source and relevant tests; do not repeat the audit.
 Audit sources inspected: ENGINEERING-AUDIT, DECISIONS-AND-PLAN,
 POLLING-AND-THERMAL and results in `review-1b29be1/`.
 Python 3.12 is available at
-`C:/Users/jacob/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe`.
+`C:/Users/<user>/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe`.
 Set `PYTHONPATH` to the absolute `.test-deps` directory for pytest/Ruff/mypy.
 Workflow definitions: tests.yml, shadow-controller.yml, deployment-readiness.yml.
 Native Docker/HA and Supervisor checks must run in isolated CI if Docker is absent.
@@ -183,5 +183,5 @@ or a live deployment. Do not merge PR #32 before the backend review/readiness ga
    authorised by this development work.
 
 Isolation independently verified: Fable's registered worktree is
-`C:/Users/jacob/Documents/ChatGPT/ha-thermowatt-heater-fable`, branch
+`C:/Users/<user>/Documents/ChatGPT/ha-thermowatt-heater-fable`, branch
 `fable/thermann-energy-dashboard`; this branch uses the original path exclusively.

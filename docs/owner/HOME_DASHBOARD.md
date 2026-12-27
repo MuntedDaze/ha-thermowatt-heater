@@ -18,6 +18,11 @@ The pictures in [`screenshots/`](screenshots/) show an earlier layout of the Hom
 | `homeowner/home_energy_package.yaml` | Optional package: kW sensors, daily energy, status |
 | `homeowner/generic/home.yaml`, `home_energy_package.yaml` | Generic-profile outputs (kept current by CI) |
 
+**Private details** do not belong in this public repository. The public files call the weather card *Local weather*. Keep your own place name in
+a file outside it (for example `place: My town`) and build your copy with
+`python tools/build_home_dashboard.py --private FILE --out-dir DIR`. Its entries replace those of `home_mapping.yaml`. This changes only the text
+shown: the weather itself comes from the location set in Home Assistant.
+
 The committed outputs are generated from the mapping files and checked in CI, so **nothing has to be searched
 and replaced by hand and the generator never needs to be run on your Home Assistant**. Verified owner mappings:
 GoodWe power and energy entities, `weather.home`, the original bathroom entities (`sensor.main_temp_humidity`, `sensor.main_temp_temperature`,

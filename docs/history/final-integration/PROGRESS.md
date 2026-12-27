@@ -1,7 +1,7 @@
 # Final integration checkpoint
 
 Branch `codex/thermann-final-integration`, original isolated worktree
-`C:/Users/jacob/Documents/ChatGPT/ha-thermowatt-heater`.
+`C:/Users/<user>/Documents/ChatGPT/ha-thermowatt-heater`.
 Base PR #34: `d3e26f8d54003586f9d75c29ee781231581af9cb` (1155 tests, 18 CI jobs).
 Confirmed remote PR heads on 2026-11-15: #27 `1b29be1`, #33 `cf97d5e`,
 #34 `d3e26f8`, #32 `4c078f0`. All remain drafts and unchanged. Fable's separate
@@ -124,7 +124,7 @@ then obtain independent review and separate owner approvals for merge/live work.
 No additional speculative features or public-release administration are needed.
 Do not switch/reset existing PR branches or touch Fable's worktree. Retain owner
 untracked `review-1b29be1/` and `uv.lock`. Python runtime:
-`C:/Users/jacob/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe`,
+`C:/Users/<user>/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe`,
 PYTHONPATH = absolute `.test-deps`. Use UTF-8 for text reads/writes.
 Do not print the existing application key or historical private-key material.
 Independent review and every physical/production approval remain outstanding.

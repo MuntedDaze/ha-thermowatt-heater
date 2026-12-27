@@ -54,8 +54,16 @@ BAD = "['unknown', 'unavailable', 'none', '']"
 
 
 # ------------------------------------------------------------------ mapping + contracts
-def load_mapping(path=None):
-    return yaml.safe_load(Path(path or MAPPING).read_text(encoding="utf-8"))
+def load_mapping(path=None, private=None):
+    """``private`` is a file kept outside this public repository. Its top-level entries
+    replace the mapping's, for example the place name shown on the weather card."""
+    mapping = yaml.safe_load(Path(path or MAPPING).read_text(encoding="utf-8"))
+    if private:
+        own = yaml.safe_load(Path(private).read_text(encoding="utf-8")) or {}
+        if unknown := set(own) - set(mapping):
+            raise SystemExit(f"unknown entries in the private file: {', '.join(sorted(unknown))}")
+        mapping.update(own)
+    return mapping
 
 
 def load_tapo_contract():
@@ -3304,8 +3312,8 @@ def dump(data, key):
     return HEADERS[key] + body
 
 
-def render_profile(mapping_path):
-    mapping = load_mapping(mapping_path)
+def render_profile(mapping_path, private=None):
+    mapping = load_mapping(mapping_path, private)
     home, _ = build_dashboard(True, mapping)
     native, _ = build_dashboard(False, mapping)
     return {
@@ -3357,15 +3365,18 @@ def main():
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--mapping", help="build only this mapping file")
-    parser.add_argument("--out-dir", help="with --mapping: where to write the three outputs")
+    parser.add_argument("--out-dir", help="with --mapping or --private: where to write the outputs")
+    parser.add_argument("--private", help="with --out-dir: a private file laid over the mapping")
     args = parser.parse_args()
+    if args.private and not args.out_dir:
+        parser.error("--private needs --out-dir: never write private details into the repository")
     if args.report:
         report(args.mapping)
         return
-    if args.mapping:
+    if args.mapping or args.private:
         out_dir = Path(args.out_dir or ".")
         out_dir.mkdir(parents=True, exist_ok=True)
-        for key, content in render_profile(args.mapping).items():
+        for key, content in render_profile(args.mapping, args.private).items():
             (out_dir / OUTPUT_FILES[key]).write_text(content, encoding="utf-8", newline="\n")
         return
     for relative, content in render_all().items():

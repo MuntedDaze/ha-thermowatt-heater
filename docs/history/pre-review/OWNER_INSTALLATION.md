@@ -3,7 +3,7 @@
 > [current in-place upgrade guide](../completion/UPGRADE.md); do not repeat an
 > installation, change the repository identity or reset working components.
 
-# Jacob’s normal CT-free installation, then Shelly later
+# The owner's normal CT-free installation, then Shelly later
 
 **Future instructions only. Nothing is merged or installed.** First obtain
 independent review and explicit approval for the integrated merge, installation,
@@ -216,7 +216,7 @@ automatic control before changing critical settings.
   Required tariff heating also works without forecasts/solar.
 - Adaptive/longer-check/learning flags: **off**. Fixed **30 minutes** initially.
 - **Owner notification service:** enter your actual mobile service name without
-  `notify.` (for example `mobile_app_jacobs_phone`). In Developer tools → Actions,
+  `notify.` (for example `mobile_app_my_phone`). In Developer tools → Actions,
   select that actual `notify` service, send a test, and confirm receipt on the
   phone while HA is not open. Record the date/service. A configured name alone
   is not a successful test. This is a mandatory Never-policy commissioning item.

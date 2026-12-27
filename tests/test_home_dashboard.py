@@ -252,7 +252,7 @@ def test_home_is_one_tablet_fitted_card_in_a_panel_view(home):
     assert set(card["flow"]["today"]) == {"solar", "import", "export", "used", "status"}
     assert card["flow"]["today"]["used"] == "sensor.home_solar_used_directly_today"
     assert card["flow"]["today"]["status"] == "sensor.home_energy_status"
-    assert card["weather"] == {"entity": "weather.home", "name": "Rokeby, TAS"}
+    assert card["weather"] == {"entity": "weather.home", "name": "Local weather"}
     tiles = card["tiles"]
     assert [b["name"] for b in tiles["bathrooms"]] == ["Main Bathroom", "Ensuite"]
     assert tiles["lights"]["discover"] is False
@@ -767,7 +767,7 @@ def test_homeowner_profile_is_fully_mapped_and_verified(home):
     assert ent.unresolved == []
     assert "mapping needed" not in json.dumps(data)
     weather = view(data, "home")["cards"][0]["weather"]
-    assert weather == {"entity": "weather.home", "name": "Rokeby, TAS"}
+    assert weather == {"entity": "weather.home", "name": "Local weather"}
     # only the listed household lights: nothing is added by discovery
     lights = next(c for c in walk(data) if c.get("type") == LIGHTS)
     assert lights["discover"] is False and lights["exclude_label"] == "hide_from_dashboard"
@@ -846,6 +846,19 @@ def test_a_custom_profile_can_be_built_without_touching_the_committed_outputs(tm
     path.write_text(yaml.safe_dump(mapping), encoding="utf-8")
     rendered = build.render_profile(path)
     assert "weather.elsewhere" in rendered["home"] and "weather.home" not in rendered["home"]
+
+
+def test_private_details_come_from_a_file_outside_the_repository(tmp_path):
+    path = tmp_path / "dashboard.private.yaml"
+    path.write_text("place: Somewhere\n", encoding="utf-8")
+    public, private = build.render_profile(build.MAPPING), build.render_profile(None, path)
+    assert public["package"] == private["package"]
+    for key in ("home", "native"):
+        assert private[key] == public[key].replace("name: Local weather\n", "name: Somewhere\n")
+        assert private[key] != public[key]
+    path.write_text("plaice: Somewhere\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="plaice"):
+        build.render_profile(None, path)
 
 
 def test_power_flow_uses_verified_measured_entities_and_native_fallback_has_no_custom_card(

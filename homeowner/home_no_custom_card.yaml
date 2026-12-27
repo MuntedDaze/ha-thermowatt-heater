@@ -258,7 +258,7 @@ views:
     cards:
     - type: weather-forecast
       entity: weather.home
-      name: Rokeby, TAS
+      name: Local weather
       show_current: true
       show_forecast: true
       forecast_type: daily

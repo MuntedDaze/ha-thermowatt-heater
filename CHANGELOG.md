@@ -43,6 +43,7 @@ Apart from the solar start threshold below, heating policy, timing, polling, sig
   override is no longer reported as not applied while the first reading is awaited.
 - **Switching optional boost off** during a solar boost in a peak carries on at 62 °C as intended, without an Off in between.
 - **Forms:** Back and Escape close only the form, and a confirmation covers exactly what was shown.
+- **Home page:** the public files name the weather card *Local weather*. A private file outside the repository can set the name shown.
 - **Maintenance guide** for looking after the system: `docs/MAINTENANCE.md`.
 - **Hot Water page:** clearer wording for heater mode, thermostat, commands and requests. The card file changes: use `?v=13`.
 - Credit: error-code and status-flag meanings from [m4dm4xcy/ha-thermowatt-smart](https://github.com/m4dm4xcy/ha-thermowatt-smart)

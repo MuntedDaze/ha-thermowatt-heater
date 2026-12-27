@@ -137,6 +137,10 @@ Assistant versions, and the whole dashboard in a browser. Do not merge without i
 - A new controller has to read the state of the previous one, and the previous one should survive the new state.
 - Missing data is never zero, and a requested value is never shown as confirmed.
 
+**Privacy.** The repository is public: no names, places, addresses, serial numbers, tokens, bills or real usage in files, screenshots, commit
+messages or pull requests. The household's own details, such as the place name on the weather card, are in a private file outside the
+repository. Build the dashboard you install with it: `python tools/build_home_dashboard.py --private FILE --out-dir DIR`.
+
 **Release.** Raise the version in `manifest.json` (controller) or `config.yaml` (app). Update `CHANGELOG.md` and its identical copy in `thermowatt-heater/`.
 Open one pull request from `dev` to `main`, wait for the checks, squash-merge with the owner's approval, tag it, and bring `dev` level with
 `main`. After a squash that takes a merge commit whose files are identical to `dev`. Merging offers a new **app** version to Home Assistant; the

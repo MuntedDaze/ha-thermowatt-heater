@@ -11,7 +11,7 @@ installation guide. No broad audit or speculative public release work.
 
 ## Isolation and protected checkpoints
 
-Original worktree `C:/Users/jacob/Documents/ChatGPT/ha-thermowatt-heater`, branch
+Original worktree `C:/Users/<user>/Documents/ChatGPT/ha-thermowatt-heater`, branch
 `codex/polling-owner-readiness`, created from PR #35 exact reviewed/tested head
 `8d2b1e4a8c2c52818b73ddb082b7625c789b4425`. PR #35 independently verified draft,
 unmerged and unchanged. Fable's distinct worktree `.../ha-thermowatt-heater-fable`
@@ -113,6 +113,6 @@ merge/install/authenticate/operate. Independent review, actual frontend and all
 physical/vendor/CT qualification remain outstanding; public distribution deferred.
 
 Python runtime:
-`C:/Users/jacob/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe`,
+`C:/Users/<user>/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe`,
 PYTHONPATH absolute `.test-deps`. UTF-8 for text. Never print the embedded API key
 (bridge line25) or historical keys. No subagents were requested/used.
