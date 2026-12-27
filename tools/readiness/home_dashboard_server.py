@@ -151,7 +151,17 @@ def seed(hass):
         ),
         "sensor.tapo_smart_controller_ensuite_fan_status": (
             "shower_active",
-            {"reason": "A shower was detected; the fan is running."},
+            {
+                "reason": "Drying the bathroom.",
+                "bathroom_status": "drying",
+                "last_run": {
+                    "started_at": "2026-12-27T20:00:00+00:00",
+                    "ended_at": "2026-12-27T20:30:00+00:00",
+                    "minutes": 30.0,
+                    "origin": "automatic",
+                    "reason": "Room dry",
+                },
+            },
         ),
         "sensor.tapo_smart_controller_ensuite_towel_rail_remaining_time": (
             "2h 40m",
@@ -169,6 +179,21 @@ def seed(hass):
             "on",
             {"summary": "On — drying after the shower"},
         ),
+        "button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule": (
+            "unknown",
+            {},
+        ),
+        "button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule": ("unknown", {}),
+        # household automation package, version 2
+        "input_boolean.household_door_alert": ("on", {}),
+        "input_boolean.household_door_alert_ring": ("on", {}),
+        "input_number.household_front_door_alert_delay": ("5", {"min": 0, "max": 120, "step": 1}),
+        "input_number.household_garage_door_alert_delay": ("10", {"min": 0, "max": 120, "step": 1}),
+        "input_datetime.household_door_alert_start": ("21:00:00", {}),
+        "input_datetime.household_door_alert_end": ("08:00:00", {}),
+        "input_text.household_door_alert_phone": ("notify.persistent_notification", {}),
+        "timer.household_door_alert_all_day": ("idle", {"duration": "24:00:00"}),
+        "binary_sensor.motion_sensor_battery_2": ("on", {"device_class": "battery"}),
         "switch.tapo_smart_controller_main_bathroom_fan_manual_override": (
             "off",
             {"configured_minutes": 20, "remaining_seconds": None},

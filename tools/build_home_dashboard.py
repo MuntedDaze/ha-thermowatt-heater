@@ -1356,7 +1356,7 @@ SYSTEM_PANEL_TEMPLATE = (
 {{ {
   'title': 'System status',
   'icon': 'mdi:stethoscope',
-  'attention': attention,
+  'attention': attention.list,
   'groups': attention_groups + tw_groups + [
     {'title': 'Tapo Smart Controller', 'rows': [
       {'label': 'Health', 'value': ('Problem reported' if is_state('@@HEALTH@@', 'on') else ('No problems detected' if is_state('@@HEALTH@@', 'off') else 'Unknown')) ~ ((' (' ~ w ~ ' active warnings)') if w not in bad else ''),
@@ -1393,7 +1393,7 @@ SYSTEM_HEALTH_ENERGY = """\
    'value': ((age | round(0) | int) ~ ' s') if age is not none else 'Unknown',
    'tone': 'ok' if (age is not none and age <= 120) else ('warn' if age is not none else 'idle')}
 ]}] %}
-{% if src == 'no_data' %}{% set attention = attention + [{'text': 'No whole-house energy measurement', 'tone': 'bad'}] %}{% elif src in bad %}{% set attention = attention + [{'text': 'Energy measurement status unknown', 'tone': 'warn'}] %}{% elif age is not none and age > 900 %}{% set attention = attention + [{'text': 'Energy measurement is stale', 'tone': 'warn'}] %}{% endif %}
+{% if src == 'no_data' %}{% set attention.list = attention.list + [{'text': 'No whole-house energy measurement', 'tone': 'bad'}] %}{% elif src in bad %}{% set attention.list = attention.list + [{'text': 'Energy measurement status unknown', 'tone': 'warn'}] %}{% elif age is not none and age > 900 %}{% set attention.list = attention.list + [{'text': 'Energy measurement is stale', 'tone': 'warn'}] %}{% endif %}
 """
 
 SYSTEM_HEALTH_SHELLY_ROW = """\
@@ -1403,7 +1403,7 @@ SYSTEM_HEALTH_SHELLY_ROW = """\
 {% set shelly_rows = shelly_rows + [{'label': '@@NAME@@',
    'value': 'Unavailable' if sgone else ('Reporting' if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int) ~ ' min'),
    'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}
-{% if sgone %}{% set attention = attention + [{'text': '@@NAME@@ unavailable', 'tone': 'warn'}] %}{% endif %}
+{% if sgone %}{% set attention.list = attention.list + [{'text': '@@NAME@@ unavailable', 'tone': 'warn'}] %}{% endif %}
 """
 
 SYSTEM_HEALTH_EMHASS = """\
@@ -1419,6 +1419,28 @@ SYSTEM_HEALTH_EMHASS = """\
 """
 
 
+def tapo_sensor_attention(cfg, use):
+    """Low batteries and offline sensors, by name and only when there is something to say.
+
+    A battery entity that is missing or disabled is ignored. When every door contact is offline the hub is the
+    problem and the controller already says so.
+    """
+    parts = []
+    contacts = [use(str(e)) for e in cfg.get("tapo_contacts") or []]
+    hub = " and ".join(f"is_state('{e}', 'unavailable')" for e in contacts) or "false"
+    for item in cfg.get("tapo_sensors") or []:
+        name = str(item["name"]).replace("'", "")
+        if item.get("battery"):
+            parts.append(
+                f"{{% if is_state('{use(item['battery'])}', 'on') %}}{{% set attention.list = attention.list + [{{'text': '{name}: battery low', 'tone': 'warn'}}] %}}{{% endif %}}"
+            )
+        if item.get("sensor"):
+            parts.append(
+                f"{{% if is_state('{use(item['sensor'])}', 'unavailable') and not ({hub}) %}}{{% set attention.list = attention.list + [{{'text': '{name} is offline', 'tone': 'warn'}}] %}}{{% endif %}}"
+            )
+    return parts
+
+
 def system_health_extra(ent):
     """Jinja for the System page's health groups. A group appears only when the mapping names its inputs."""
     cfg = ent.mapping.get("system_health") or {}
@@ -1428,16 +1450,21 @@ def system_health_extra(ent):
         return entity
 
     parts = [
-        "{% set attention = [] %}",
+        "{% set attention = namespace(list=[]) %}",
         "{% set health_groups = [] %}",
-        "{% if has_fault %}{% set attention = attention + [{'text': 'Heating control problem', 'tone': 'bad'}] %}{% endif %}",
-        "{% if fault in ['unknown', 'unavailable'] %}{% set attention = attention + [{'text': 'Heating controller status unknown', 'tone': 'warn'}] %}{% endif %}",
-        "{% if s == 'fault_locked' and not has_fault %}{% set attention = attention + [{'text': 'Heating supervision fault locked', 'tone': 'bad'}] %}{% endif %}",
-        "{% if is_state('@@HEALTH@@', 'on') %}{% set attention = attention + [{'text': 'Tapo controller problem', 'tone': 'bad'}] %}{% endif %}",
-        "{% if states('@@HEALTH@@') in bad %}{% set attention = attention + [{'text': 'Tapo controller status unknown', 'tone': 'warn'}] %}{% endif %}",
-        "{% if c in ['auth_locked', 'unavailable'] %}{% set attention = attention + [{'text': 'Hot water cloud connection', 'tone': 'bad'}] %}{% endif %}",
-        "{% if c in ['unknown', 'none', ''] %}{% set attention = attention + [{'text': 'Hot water cloud status unknown', 'tone': 'warn'}] %}{% endif %}",
-        "{% if s in bad %}{% set attention = attention + [{'text': 'Heating supervision status unknown', 'tone': 'warn'}] %}{% endif %}",
+        "{% if has_fault %}{% set attention.list = attention.list + [{'text': 'Heating control problem', 'tone': 'bad'}] %}{% endif %}",
+        "{% if fault in ['unknown', 'unavailable'] %}{% set attention.list = attention.list + [{'text': 'Heating controller status unknown', 'tone': 'warn'}] %}{% endif %}",
+        "{% if s == 'fault_locked' and not has_fault %}{% set attention.list = attention.list + [{'text': 'Heating supervision fault locked', 'tone': 'bad'}] %}{% endif %}",
+        # Controller 0.5.0 names the device; an older one only says that something is wrong.
+        "{% set issues = state_attr('@@WARN@@', 'issues') or [] %}",
+        "{% set named = issues | selectattr('device', 'defined') | selectattr('device') | list %}",
+        "{% if is_state('@@HEALTH@@', 'on') %}{% for i in named %}{% set attention.list = attention.list + [{'text': i.message | trim('.'), 'tone': 'bad' if i.severity == 'critical' else 'warn'}] %}{% endfor %}",
+        "{% if named | count < issues | count or not issues %}{% set attention.list = attention.list + [{'text': 'Tapo controller problem', 'tone': 'bad'}] %}{% endif %}{% endif %}",
+        *tapo_sensor_attention(cfg, use),
+        "{% if states('@@HEALTH@@') in bad %}{% set attention.list = attention.list + [{'text': 'Tapo controller status unknown', 'tone': 'warn'}] %}{% endif %}",
+        "{% if c in ['auth_locked', 'unavailable'] %}{% set attention.list = attention.list + [{'text': 'Hot water cloud connection', 'tone': 'bad'}] %}{% endif %}",
+        "{% if c in ['unknown', 'none', ''] %}{% set attention.list = attention.list + [{'text': 'Hot water cloud status unknown', 'tone': 'warn'}] %}{% endif %}",
+        "{% if s in bad %}{% set attention.list = attention.list + [{'text': 'Heating supervision status unknown', 'tone': 'warn'}] %}{% endif %}",
     ]
     source = cfg.get("energy_source")
     if source:
@@ -1477,8 +1504,8 @@ def system_health_extra(ent):
         )
     parts.append(
         "{% set attention_groups = [{'title': 'Needs attention', 'rows': [{'label': 'Right now', "
-        "'value': 'Nothing needs attention' if not attention else (attention | map(attribute='text') | join('; ')), "
-        "'tone': 'ok' if not attention else ('bad' if (attention | selectattr('tone', 'equalto', 'bad') | list) else 'warn')}]}] %}"
+        "'value': 'Nothing needs attention' if not attention.list else (attention.list | map(attribute='text') | join('; ')), "
+        "'tone': 'ok' if not attention.list else ('bad' if (attention.list | selectattr('tone', 'equalto', 'bad') | list) else 'warn')}]}] %}"
     )
     return "\n".join(parts)
 
@@ -1531,7 +1558,9 @@ ATTENTION_HEAD = (
 
 def attention_template(ent):
     """What needs attention, as JSON {'items': [{'text', 'tone'}]}: the System page's own attention logic."""
-    template = ATTENTION_HEAD + system_health_extra(ent) + "{{ {'items': attention} | tojson }}\n"
+    template = (
+        ATTENTION_HEAD + system_health_extra(ent) + "{{ {'items': attention.list} | tojson }}\n"
+    )
     template = _system_replacements(template, ent).replace(
         "@@HEALTH@@", ent.tapo("binary_sensor", "Controller Health Problem")
     )
@@ -2585,38 +2614,6 @@ def lights_page_card(ent):
     return bare(lights)
 
 
-def schedule_controls(ent):
-    """The optional evening-lights automations: present only when they exist, with their own confirmation."""
-    controls = []
-    for automation, name, icon in (
-        (
-            LIGHTING_AUTOMATIONS[0],
-            "Evening lights on (2 h before sunset)",
-            "mdi:weather-sunset-down",
-        ),
-        (LIGHTING_AUTOMATIONS[1], "Evening lights off (01:00)", "mdi:weather-night"),
-    ):
-        ent.used[automation] = "lighting_schedule_package"
-        known = [{"condition": "state", "entity": automation, "state": st} for st in ("on", "off")]
-        card = conditional(
-            [{"condition": "or", "conditions": known}],
-            tile(
-                automation,
-                name,
-                icon,
-                "orange",
-                content="state",
-                tap=call(
-                    "automation.toggle",
-                    automation,
-                    f'Switch the "{name}" schedule on or off?',
-                ),
-            ),
-        )
-        controls.append(native_control([card], optional=True))
-    return controls
-
-
 def build_views_designed(ent):
     """The designed dashboard: one responsive page container per view, built from the shared Thermowatt cards.
 
@@ -2901,20 +2898,14 @@ def build_views_designed(ent):
         "lights": lights_page_card(ent),
         "doors": doors_card_config(ent),
     }
-    schedule = schedule_controls(ent)
-    if schedule:
-        ld_cards["schedule"] = controls_card(
-            schedule, title="Lighting schedules", icon="mdi:calendar-clock"
-        )
-    sched = ["schedule"] if schedule else []
     lights_doors = page_view(
         "Lights & Doors",
         "lights-doors",
         ld_cards,
         {
-            "wide": {"columns": [["lights", *sched], ["doors"]]},
-            "mid": {"columns": [["lights", *sched], ["doors"]]},
-            "narrow": {"columns": [["lights", "doors", *sched]]},
+            "wide": {"columns": [["lights"], ["doors"]]},
+            "mid": {"columns": [["lights"], ["doors"]]},
+            "narrow": {"columns": [["lights", "doors"]]},
         },
     )
 

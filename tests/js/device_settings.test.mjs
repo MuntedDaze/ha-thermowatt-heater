@@ -262,3 +262,56 @@ test("outside light popup: a manual override hides the off countdown, as the til
   assert.ok(rowById(both, "paused"));
   assert.equal(rowById(both, "off-in"), undefined);
 });
+
+const version2 = (extra = {}) => home({
+  "input_number.household_front_door_alert_delay": num(5, 0, 120),
+  "input_number.household_garage_door_alert_delay": num(0, 0, 120),
+  "timer.household_door_alert_all_day": timer(0),
+  "input_text.household_front_door_alert_state": st(""),
+  "input_text.household_garage_door_alert_state": st("n20261202|3|1764662400|unconfirmed"),
+  "input_text.household_door_alert_phone": st("notify.mobile_app_example_phone"),
+  "input_boolean.household_toilet_hand_off": st("off"),
+  "input_boolean.household_toilet_night_ended": st("off"),
+  ...extra,
+});
+const doorPopup = (hass) => mod.sheetModel(hass, { kind: "door", door: null, doors: { garage_position: "sensor.g", front_open: "binary_sensor.f" }, household }, { now: NOW });
+
+test("each door has its own delay, and 24-hour monitoring starts, counts down and is cancelled", () => {
+  const model = doorPopup(version2());
+  assert.equal(rowById(model, "input_number.household_door_alert_delay"), undefined); // replaced by the two below
+  assert.equal(rowById(model, "input_number.household_front_door_alert_delay").text, "5 min");
+  assert.equal(rowById(model, "input_number.household_garage_door_alert_delay").text, "At once");
+  const id = "timer.household_door_alert_all_day";
+  assert.deepEqual([rowById(model, id).on, rowById(model, id).set(true)], [false, { domain: "timer", service: "start", data: { entity_id: id } }]);
+  const running = rowById(doorPopup(version2({ [id]: timer(3 * 3600 + 600) })), id);
+  assert.deepEqual([running.on, running.hint, running.set(false).service], [true, "Ends in 3h 10m", "cancel"]);
+  assert.equal(rowById(doorPopup(version2({ [id]: st("unavailable") })), id).disabled, true);
+  // the package installed today has one delay and no monitoring: nothing new is shown
+  assert.equal(rowById(doorPopup(home()), id), undefined);
+  assert.equal(rowById(doorPopup(home()), "input_number.household_door_alert_delay").text, "10 min");
+});
+
+test("the door popup says what became of an alert, and warns about a phone that does not exist", () => {
+  const model = doorPopup(version2());
+  assert.equal(rowById(model, "sent-front"), undefined); // no alert, nothing to say
+  assert.deepEqual([rowById(model, "sent-garage").value, rowById(model, "sent-garage").tone], ["Sent, but the phone has not confirmed it", "warn"]);
+  assert.equal(mod.doorAlertText("n20261202|1|1764662400|confirmed"), "Received by the phone");
+  assert.equal(mod.doorAlertText("unknown"), null);
+  assert.equal(rowById(model, "target"), undefined);
+  assert.match(rowById(doorPopup(version2({ "input_text.household_door_alert_phone": st("notify.mobile_app_gone") })), "target").value, /no such phone/);
+});
+
+test("a light switched off by hand says so, and when it works again", () => {
+  const hass = version2({ "input_boolean.household_toilet_hand_off": st("on"), "input_boolean.household_toilet_night_ended": st("on"), "timer.household_toilet_override": timer(0) });
+  assert.deepEqual(mod.lightMode(hass, household, "switch.toilet", NOW), { kind: "manual", text: "By hand" });
+  const model = light(hass, "switch.toilet");
+  assert.match(rowById(model, "hand-off").value, /clear for 30 seconds/);
+  assert.match(rowById(model, "night-ended").value, /next sunset/);
+  assert.equal(rowById(model, "input_number.household_toilet_override_minutes").label, "Switched on by hand, stays on for");
+  hass.states["switch.toilet"] = st("on"); // back on: no longer off by hand, whatever the helper still says
+  assert.equal(rowById(light(hass, "switch.toilet"), "hand-off"), undefined);
+  const own = { outside: ["switch.front_door_light", "switch.garage_outside_lights"] };
+  const outside = home({ "switch.front_door_light": st("off"), "switch.garage_outside_lights": st("off"), "input_boolean.household_front_light_hand_off": st("on"), "input_boolean.household_garage_light_hand_off": st("off"), "timer.household_outside_off": timer(0) });
+  assert.equal(mod.lightMode(outside, own, "switch.front_door_light", NOW).text, "By hand");
+  assert.equal(mod.lightMode(outside, own, "switch.garage_outside_lights", NOW).text, "Auto");
+});

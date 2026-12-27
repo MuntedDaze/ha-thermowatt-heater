@@ -1,5 +1,17 @@
 # Changelog
 
+## Dashboard: Tapo improvements (not released)
+
+Card file and dashboard only: use `?v=14`. Works with Tapo Smart Controller 0.4.4; made for 0.5.0 and household package 2.
+
+- **Bathrooms:** Shower, then Drying. **Stop drying** whenever a towel cycle is running or waiting. The last fan run, with
+  its length and why it stopped.
+- **System:** names the Tapo device and what is wrong with it. Low batteries and offline motion sensors appear only when
+  there are any.
+- **Door popup:** a delay for each door, 24-hour monitoring with a countdown, and whether the phone received the alert.
+- **Light popup:** says when a light was switched off by hand and when it works again.
+- **Lights & Doors:** the old evening schedule card is gone. The optional schedule file itself still works.
+
 ## Controller 0.20.0 and Thermann Hot Water 1.6.0 (not released)
 
 Apart from the solar start threshold below, heating policy, timing, polling, sign-in and restart behaviour are unchanged.

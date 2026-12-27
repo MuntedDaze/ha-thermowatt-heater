@@ -1478,6 +1478,16 @@ export const HOUSEHOLD = Object.fromEntries(
     door_alert: "input_boolean.door_alert",
     door_alert_ring: "input_boolean.door_alert_ring",
     door_alert_delay: "input_number.door_alert_delay",
+    // household package version 2 (with Tapo Smart Controller 0.5.0)
+    front_door_delay: "input_number.front_door_alert_delay",
+    garage_door_delay: "input_number.garage_door_alert_delay",
+    front_door_state: "input_text.front_door_alert_state",
+    garage_door_state: "input_text.garage_door_alert_state",
+    door_alert_all_day: "timer.door_alert_all_day",
+    toilet_hand_off: "input_boolean.toilet_hand_off",
+    toilet_night_ended: "input_boolean.toilet_night_ended",
+    front_light_hand_off: "input_boolean.front_light_hand_off",
+    garage_light_hand_off: "input_boolean.garage_light_hand_off",
     door_alert_start: "input_datetime.door_alert_start",
     door_alert_end: "input_datetime.door_alert_end",
     door_alert_send_to: "input_text.door_alert_phone",
@@ -1491,6 +1501,16 @@ export function householdKind(household, entityId) {
   if ((household.lamps || []).includes(entityId)) return "lamp";
   if ((household.outside || []).includes(entityId)) return "outside";
   return household.toilet === entityId ? "toilet" : null;
+}
+
+/** The helper that remembers a light was switched off by hand. The package names its two outside lights itself. */
+const HAND_OFF = {
+  "switch.front_door_light": HOUSEHOLD.front_light_hand_off,
+  "switch.garage_outside_lights": HOUSEHOLD.garage_light_hand_off,
+};
+function switchedOffByHand(hass, kind, entityId) {
+  const id = kind === "toilet" ? HOUSEHOLD.toilet_hand_off : kind === "outside" ? HAND_OFF[entityId] : null;
+  return Boolean(id) && stateOf(hass, id)?.state === "on" && stateOf(hass, entityId)?.state === "off";
 }
 
 /** Seconds left on a running Home Assistant timer, else null. */
@@ -1538,6 +1558,7 @@ export function lightMode(hass, household, entityId, now = Date.now()) {
     return hours === light ? { kind: "auto", text: "Auto" } : { kind: "manual", text: "Manual" };
   }
   if (!is(HOUSEHOLD[`${kind}_auto`], "on")) return null;
+  if (switchedOffByHand(hass, kind, entityId)) return { kind: "manual", text: "By hand" };
   const paused = timerLeft(stateOf(hass, HOUSEHOLD[`${kind}_pause_timer`]), now);
   if (paused !== null) return { kind: "manual", text: `Manual ${shortLeft(paused)}` };
   const off = timerLeft(stateOf(hass, HOUSEHOLD[`${kind}_off_timer`]), now);
@@ -1623,7 +1644,10 @@ function lightSheet(hass, request, now, timeZone) {
     const paused = timerLeft(stateOf(hass, HOUSEHOLD[`${kind}_pause_timer`]), now);
     const off = timerLeft(stateOf(hass, HOUSEHOLD[`${kind}_off_timer`]), now);
     const automatic = auto?.state === "on";
+    const byHand = automatic && switchedOffByHand(hass, kind, id);
     const status = !automatic ? [] : [
+      byHand ? info("hand-off", "Switched off by hand", kind === "toilet" ? "Works again once the room has been clear for 30 seconds" : "Works again at the next door opening or movement", "warn") : null,
+      kind === "toilet" && stateOf(hass, HOUSEHOLD.toilet_night_ended)?.state === "on" ? info("night-ended", "Stay on overnight", "Off until the next sunset: movement turns it on") : null,
       paused === null ? null : info("paused", "Manual override", `Automatic resumes in ${countdownText(paused)}`, "warn"),
       paused === null ? null : { type: "button", id: "resume", label: "Resume automatic now", call: call("timer", "cancel", { entity_id: HOUSEHOLD[`${kind}_pause_timer`] }) },
       // the outside lights share one timer: only a light that is on is "switching off"
@@ -1631,6 +1655,8 @@ function lightSheet(hass, request, now, timeZone) {
     ];
     const minutes = (v) => `${v} min`;
     const pause = (v) => (v === 0 ? "No pause" : `${v} min`);
+    // since version 2 of the package the pause is only for a light switched ON by hand
+    const pauseLabel = stateOf(hass, HOUSEHOLD.toilet_hand_off) ? "Switched on by hand, stays on for" : "Manual override lasts";
     const setTimes = stateOf(hass, HOUSEHOLD.outside_mode)?.state === "Set times";
     const settings = kind === "outside"
       ? [
@@ -1639,13 +1665,13 @@ function lightSheet(hass, request, now, timeZone) {
           setTimes ? h.time(HOUSEHOLD.outside_start, "From") : null,
           setTimes ? h.time(HOUSEHOLD.outside_end, "Until") : null,
           h.number(HOUSEHOLD.outside_off_delay, "Turn off after all clear", minutes),
-          h.number(HOUSEHOLD.outside_pause_minutes, "Manual override lasts", pause),
+          h.number(HOUSEHOLD.outside_pause_minutes, pauseLabel, pause),
         ]
       : [
           h.toggle(HOUSEHOLD.toilet_auto, "Automatic"),
           h.toggle(HOUSEHOLD.toilet_night_on, "Stay on overnight", "On from sunset to sunrise"),
           h.number(HOUSEHOLD.toilet_off_delay, "Turn off after no motion", minutes),
-          h.number(HOUSEHOLD.toilet_pause_minutes, "Manual override lasts", pause),
+          h.number(HOUSEHOLD.toilet_pause_minutes, pauseLabel, pause),
         ];
     if (status.some(Boolean)) sections.push(section("Right now", status));
     sections.push(section("Automatic", settings, auto ? (kind === "outside" ? `Shared by ${together(household.outside)}.` : "") : NOT_INSTALLED));
@@ -1687,7 +1713,7 @@ function bathroomSheet(hass, request) {
       ? { type: "button", id: "action", label: action.service === "turn_off" ? (towel ? "Cancel drying" : "Cancel timed run") : towel ? "Request drying" : "Run fan now", call: call(action.domain, action.service, { entity_id: action.entity_id }, { confirm: action.confirm, confirm_label: action.confirm_label }) }
       : null,
     cancelSchedule
-      ? { type: "button", id: "cancel-schedule", label: "Cancel drying schedule", call: call("button", "press", { entity_id: b.towel_cancel }, { confirm: "Cancel the drying this towel rail has scheduled?", confirm_label: "Cancel drying" }) }
+      ? { type: "button", id: "cancel-schedule", label: "Stop drying", call: call("button", "press", { entity_id: b.towel_cancel }, { confirm: STOP_DRYING_CONFIRM, confirm_label: "Stop drying" }) }
       : null,
   ];
   const settings = [
@@ -1706,7 +1732,13 @@ function bathroomSheet(hass, request) {
   };
 }
 
-function doorSheet(hass, request) {
+/** What became of the alert for one door, from the package's stored "night|times sent|when|result". */
+export function doorAlertText(value) {
+  const [, , , result] = String(value || "").split("|");
+  return { waiting: "Sent, waiting for the phone", confirmed: "Received by the phone", unconfirmed: "Sent, but the phone has not confirmed it", sent: "Sent" }[result] || null;
+}
+
+function doorSheet(hass, request, now = Date.now()) {
   const doors = doorTiles(hass, request.doors);
   const one = request.door ? doors.find((t) => t.id === `door:${request.door}`) : null;
   const tone = (looks) => (looks.every((look) => look === "ok") ? "ok" : looks.includes("on") ? "on" : "na");
@@ -1719,21 +1751,38 @@ function doorSheet(hass, request) {
   };
   const targets = [...new Set([...notify.map((n) => `notify.${n}`), ...(current.startsWith("notify.") ? [current] : [])])];
   const installed = Boolean(stateOf(hass, HOUSEHOLD.door_alert));
+  const split = stateOf(hass, HOUSEHOLD.front_door_delay) || stateOf(hass, HOUSEHOLD.garage_door_delay);
+  const after = (v) => (v === 0 ? "At once" : `${v} min`);
+  const allDay = stateOf(hass, HOUSEHOLD.door_alert_all_day);
+  const allDayLeft = timerLeft(allDay, now);
+  // Home Assistant only logs a message to a phone that does not exist, so say it here
+  const known = !current.startsWith("notify.") || Boolean(hass.services?.notify?.[current.trim().slice(7)]);
+  const sent = (key, label) => info(`sent-${key}`, label, doorAlertText(stateOf(hass, HOUSEHOLD[`${key}_door_state`])?.state), /unconfirmed$/.test(stateOf(hass, HOUSEHOLD[`${key}_door_state`])?.state || "") ? "warn" : "");
   const rows = [
+    sent("front", "Front door alert"),
+    sent("garage", "Garage door alert"),
     h.toggle(HOUSEHOLD.door_alert, "Alert when left open"),
     h.time(HOUSEHOLD.door_alert_start, "From"),
     h.time(HOUSEHOLD.door_alert_end, "Until"),
-    h.number(HOUSEHOLD.door_alert_delay, "Alert after open for", (v) => `${v} min`),
+    ...(split
+      ? [h.number(HOUSEHOLD.front_door_delay, "Front door: alert after", after), h.number(HOUSEHOLD.garage_door_delay, "Garage door: alert after", after)]
+      : [h.number(HOUSEHOLD.door_alert_delay, "Alert after open for", (v) => `${v} min`)]),
+    allDay
+      ? { type: "switch", id: HOUSEHOLD.door_alert_all_day, label: "24-hour monitoring", disabled: unusable(allDay), on: allDayLeft !== null,
+          hint: allDayLeft === null ? "Alert at any time of day, ends by itself" : `Ends in ${countdownText(allDayLeft)}`,
+          set: (on) => call("timer", on ? "start" : "cancel", { entity_id: HOUSEHOLD.door_alert_all_day }) }
+      : null,
     h.toggle(HOUSEHOLD.door_alert_ring, "Sound the hub alarm"),
     // with nothing saved the box says so, rather than showing the first choice as if it were in use
     h.select(HOUSEHOLD.door_alert_send_to, "Send to", [...(current.startsWith("notify.") ? [] : [["", "Not set"]]), ...targets.map((t) => [t, nameOf(t)])]),
+    known ? null : info("target", "Check this", "Home Assistant has no such phone. Choose another", "warn"),
   ];
   return {
     title: one ? one.name : "Door alerts",
     status: { text: one ? one.sub : doors.map((t) => `${t.name}: ${t.sub}`).join(" · "), tone: tone((one ? [one] : doors).map((t) => t.look)) },
     sections: [
       section("", [], "Monitoring only: there is no open, close or lock control here."),
-      section("Door left open alert", rows, installed ? "Shared by both doors. Tapo Smart Controller's own door alerts are separate." : NOT_INSTALLED),
+      section("Door left open alert", rows, !installed ? NOT_INSTALLED : split ? "Hours, alarm and phone are shared by both doors. The hub rings once for each alert." : "Shared by both doors. Tapo Smart Controller's own door alerts are separate."),
       section("", [
         ...(one ? [{ type: "link", id: "history", label: "Door history", path: request.doors.path || "lights-doors" }] : []),
         { type: "link", id: "options", label: "Controller door alerts (Tapo Smart Controller)", path: CONTROLLER_OPTIONS_PATH },
@@ -1744,7 +1793,7 @@ function doorSheet(hass, request) {
 
 /** What the popup shows for one request, from the live states alone. */
 export function sheetModel(hass, request, { now = Date.now(), timeZone = DEFAULT_TIMEZONE } = {}) {
-  if (request.kind === "door") return doorSheet(hass, request);
+  if (request.kind === "door") return doorSheet(hass, request, now);
   if (request.kind === "fan" || request.kind === "towel") return bathroomSheet(hass, request);
   return lightSheet(hass, request, now, timeZone);
 }
@@ -6711,10 +6760,35 @@ export function fanLine(fanState, fanStatusState) {
   return { text: on ? `Running${tail ? ` · ${tail}` : ""}` : "Off", tone: on ? "info" : "idle", on };
 }
 
-export function towelButton(towelRelay, towelSwitch, configuredHours) {
+/** The last completed fan run, as Tapo Smart Controller 0.5.0 publishes it; null when it does not. */
+export function lastFanRun(fanStatusState, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  const run = fanStatusState?.attributes?.last_run;
+  const start = Date.parse(run?.started_at);
+  const minutes = Number(run?.minutes);
+  if (!Number.isFinite(start) || !Number.isFinite(minutes)) return null;
+  const today = localDateKey(start, timeZone) === localDateKey(now, timeZone);
+  const day = today ? "" : `${new Date(start).toLocaleDateString("en-AU", { timeZone, weekday: "short" })} `;
+  return `${day}${clockAt(start, timeZone)} · ${minutes < 1 ? "under 1 min" : fmtDuration(minutes * 60)}${run.reason ? ` · ${run.reason}` : ""}`;
+}
+
+/** "Shower" while moisture is still rising, then "Drying" until the fan stops. */
+export function showerStage(shower, fanStatusState) {
+  if (shower === null) return { text: "Shower unknown", tone: "idle" };
+  if (!shower) return { text: "No shower", tone: "idle" };
+  const drying = fanStatusState?.attributes?.bathroom_status === "drying";
+  return { text: drying ? "Drying" : "Shower", tone: "info" };
+}
+
+export const STOP_DRYING_CONFIRM = "Stop this drying cycle? The time left is cleared, and the rail stays off until the next shower or request.";
+
+export function towelButton(towelRelay, towelSwitch, configuredHours, cancel, remaining) {
   const bad = (s) => !s || BAD_STATES.includes(String(s.state).toLowerCase());
   if (bad(towelSwitch) || bad(towelRelay)) return { kind: "inert", label: "Towel drying unavailable" };
   const hours = Number.isFinite(Number(configuredHours)) && Number(configuredHours) > 0 ? Number(configuredHours) : null;
+  // the button reads "unknown" until its first press: only "unavailable" or missing rules it out
+  const seconds = Number(remaining?.attributes?.remaining_seconds);
+  const drying = String(towelSwitch.state).toLowerCase() === "on" || seconds > 0;
+  if (drying && cancel && cancel.state !== "unavailable") return { kind: "cancel", label: "Stop drying", press: true };
   if (String(towelSwitch.state).toLowerCase() === "on") return { kind: "cancel", label: "Cancel towel drying" };
   return { kind: "run", label: `Dry towels${hours ? ` · ${hours % 1 ? hours.toFixed(1) : hours} h` : ""}` };
 }
@@ -6762,7 +6836,9 @@ class ThermowattBathroomCard extends TwBase {
       towel: towelLine(stateOf(h, c.towel_heating), stateOf(h, c.towel_remaining), towelSwitch),
       background: numberOf(c.background),
       fanButton: fanButtonModel,
-      towelButton: towelButton(stateOf(h, c.towel_heating), towelSwitch, towelHours),
+      towelButton: towelButton(stateOf(h, c.towel_heating), towelSwitch, towelHours, c.towel_cancel ? stateOf(h, c.towel_cancel) : null, stateOf(h, c.towel_remaining)),
+      stage: showerStage(base.shower, stateOf(h, c.fan_status)),
+      lastRun: c.compact ? null : lastFanRun(stateOf(h, c.fan_status), Date.now(), c.timezone),
       fanMinutes,
       towelHours,
     };
@@ -6785,7 +6861,7 @@ class ThermowattBathroomCard extends TwBase {
     const c = this._config;
     if (!c || !this._hass) return;
     const m = this._model();
-    const shower = m.shower === null ? { text: "Shower unknown", tone: "idle" } : m.shower ? { text: "Shower detected", tone: "info" } : { text: "No shower", tone: "idle" };
+    const shower = m.stage;
     const key = JSON.stringify([m, c.compact]);
     if (!this._r) {
       this._shadow().addEventListener("click", (event) => {
@@ -6800,6 +6876,10 @@ class ThermowattBathroomCard extends TwBase {
           const key = fan ? "fanButton" : "towelButton";
           const kind = mdl[key].kind;
           if (kind === "inert") return;
+          if (towel && mdl[key].press) {
+            runAction(this._hass, { domain: "button", service: "press", entity_id: c.towel_cancel, confirm: STOP_DRYING_CONFIRM, confirm_label: "Stop drying" }, { card: this, stillAllowed: () => Boolean(this._model()[key].press) });
+            return;
+          }
           runAction(this._hass, {
             domain: "switch",
             service: kind === "cancel" ? "turn_off" : "turn_on",
@@ -6829,7 +6909,7 @@ class ThermowattBathroomCard extends TwBase {
     </style><div class="head">${iconHtml("mdi:shower-head")}<div class="title">${escapeHtml(m.name)}</div><span class="chip${toneClass(shower.tone)}">${escapeHtml(shower.text)}</span></div>
       <div class="nums"><div><div class="big">${escapeHtml(m.humidity ?? "—")}${m.humidity === null ? "" : '<span class="unit">%</span>'}</div><div class="lab">Humidity${m.background === null ? "" : ` · background ${Math.round(m.background)}\u00a0%`}</div></div>
       <div><div class="big">${escapeHtml(m.temperature ?? "—")}${m.temperature === null ? "" : '<span class="unit">°C</span>'}</div><div class="lab">Temperature</div></div></div>
-      ${c.compact ? "" : `<div><div class="kv"><span class="k">Fan</span><span class="v${toneClass(m.fan.tone)}">${escapeHtml(m.fan.text)}</span></div><div class="kv"><span class="k">Towel rail</span><span class="v${toneClass(m.towel.tone)}">${escapeHtml(m.towel.text)}</span></div></div>`}
+      ${c.compact ? "" : `<div><div class="kv"><span class="k">Fan</span><span class="v${toneClass(m.fan.tone)}">${escapeHtml(m.fan.text)}</span></div><div class="kv"><span class="k">Towel rail</span><span class="v${toneClass(m.towel.tone)}">${escapeHtml(m.towel.text)}</span></div>${m.lastRun ? `<div class="kv"><span class="k">Last fan run</span><span class="v">${escapeHtml(m.lastRun)}</span></div>` : ""}</div>`}
       <div class="btns">${button(m.fanButton.kind, "data-fan", m.fanButton.label, "mdi:fan", c.compact ? { text: m.fan.on === null ? "Status unknown" : m.fan.on ? "Fan running" : "Fan is off", on: m.fan.on } : null)}${c.towel_switch ? button(m.towelButton.kind, "data-towel", m.towelButton.label, "mdi:radiator", c.compact ? { text: m.towel.short, on: m.towel.on } : null) : ""}</div>
       ${settings}${c.compact ? "" : '<div class="chart"></div>'}</ha-card>`;
     if (this._paint(key, html) && !c.compact && c.history) {
