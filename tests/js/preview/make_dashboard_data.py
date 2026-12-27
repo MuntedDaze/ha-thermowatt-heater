@@ -12,7 +12,7 @@ reports), long (long names, many lights, no history).
 
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -35,6 +35,105 @@ NOWS = {
 
 def A(state, **attrs):
     return {"state": state, "attributes": attrs}
+
+
+def household_states(s, scenario, now):
+    """The household automation package's helpers and timers (synthetic values), and the tariff sensors."""
+    evening = scenario == "deferred"
+    for key, state in (
+        ("lamps_auto", "on"),
+        ("outside_auto", "on"),
+        ("toilet_auto", "on"),
+        ("toilet_night_on", "on"),
+        ("door_alert", "on"),
+        ("door_alert_ring", "on"),
+    ):
+        s[f"input_boolean.household_{key}"] = A(state)
+    for key, state, low, high, step in (
+        ("lamps_on_offset", -60, -180, 180, 5),
+        ("lamps_off_offset", 0, -180, 180, 5),
+        ("outside_off_delay", 2, 1, 30, 1),
+        ("outside_override_minutes", 30, 0, 240, 5),
+        ("toilet_off_delay", 2, 1, 30, 1),
+        ("toilet_override_minutes", 10, 0, 240, 5),
+        ("door_alert_delay", 10, 1, 120, 1),
+    ):
+        s[f"input_number.household_{key}"] = A(str(float(state)), min=low, max=high, step=step)
+    s["input_select.household_outside_hours_mode"] = A(
+        "Sunset to sunrise", options=["Sunset to sunrise", "Set times"]
+    )
+    for key, state in (
+        ("outside_start", "18:00:00"),
+        ("outside_end", "06:00:00"),
+        ("door_alert_start", "21:00:00"),
+        ("door_alert_end", "08:00:00"),
+    ):
+        s[f"input_datetime.household_{key}"] = A(state)
+    s["input_text.household_door_alert_phone"] = A("notify.persistent_notification")
+    dark = scenario in ("night", "deferred", "faults", "unknown")
+    s["binary_sensor.household_lamp_hours"] = A("on" if dark and scenario != "night" else "off")
+    s["binary_sensor.household_outside_light_hours"] = A("on" if dark else "off")
+
+    def timer(name, seconds):
+        if not seconds:
+            s[f"timer.household_{name}"] = A("idle")
+        else:
+            s[f"timer.household_{name}"] = A(
+                "active", finishes_at=(now + timedelta(seconds=seconds)).isoformat()
+            )
+
+    timer("outside_off", 95 if evening else 0)
+    timer("outside_override", 0)
+    timer("toilet_off", 0)
+    timer("toilet_override", 480 if evening else 0)
+    peak = scenario in ("deferred", "faults", "unknown")
+    change = now.replace(hour=21, minute=0) if peak else now.replace(hour=16, minute=0)
+    if change <= now:
+        change += timedelta(days=1)
+    s["sensor.thermann_shadow_current_tariff"] = A("peak" if peak else "off_peak")
+    s["sensor.thermann_shadow_current_import_price"] = A("0.361878" if peak else "0.1702")
+    s["sensor.thermann_shadow_next_tariff_change"] = A(change.isoformat())
+
+
+def override_state(s, tw, scenario, now):
+    """The override sensor: an active free window at midday, a scheduled one at night, a missed one."""
+
+    def record(start, end, permission="free_window", reason="Free electricity offer"):
+        return {
+            "id": start.isoformat(),
+            "target_c": 70,
+            "permission": permission,
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "returns_to_normal_at": (end - timedelta(minutes=2)).isoformat(),
+            "reason": reason,
+            "applied": True,
+            "blocked": None,
+        }
+
+    start = now.replace(hour=11, minute=0)
+    tomorrow = start + timedelta(days=1)
+    state, attributes = "none", {"scheduled": [], "recent": [], "restore_pending": False}
+    if scenario == "midday":
+        state, attributes["active"] = "active", record(start, start + timedelta(hours=3))
+        attributes["scheduled"] = [
+            record(tomorrow, tomorrow + timedelta(hours=3), "paid_grid", "Visitors")
+        ]
+        s[tw("Hot water operating mode")] = A("guest")
+        s[tw("Thermann target")] = s[tw("Desired thermostat temperature")] = A("70")
+    elif scenario == "night":
+        state = "scheduled"
+        attributes["scheduled"] = [record(start, start + timedelta(hours=3))]
+    elif scenario == "faults":
+        attributes["recent"] = [
+            {
+                **record(start, start + timedelta(hours=3)),
+                "status": "missed",
+                "outcome": "home_assistant_was_not_running",
+                "ended_at": (start + timedelta(hours=3)).isoformat(),
+            }
+        ]
+    s[tw("Hot water override")] = A(state, **attributes)
 
 
 def build_states(ids, scenario):
@@ -62,7 +161,13 @@ def build_states(ids, scenario):
     s["sensor.home_solar_used_directly_today"] = A(
         "9.8" if sun else "0.0", unit_of_measurement="kWh"
     )
-    s["sun.sun"] = A("above_horizon" if sun else "below_horizon")
+    now = NOWS[scenario]
+    s["sun.sun"] = A(
+        "above_horizon" if sun else "below_horizon",
+        next_setting=(now.replace(hour=20, minute=35) + timedelta(days=now.hour >= 21)).isoformat(),
+        next_rising=(now.replace(hour=5, minute=30) + timedelta(days=now.hour >= 6)).isoformat(),
+    )
+    household_states(s, scenario, now)
     # hot water
     element_on = scenario == "midday"
     s[tw("Bottom temperature")] = A("43.0" if night else "58.4", unit_of_measurement="°C")
@@ -71,6 +176,7 @@ def build_states(ids, scenario):
     s[tw("Thermann target")] = A("45" if night else "62")
     s[tw("Desired thermostat temperature")] = A("45" if night else "62")
     s[tw("Hot water operating mode")] = A("automatic")
+    override_state(s, tw, scenario, now)
     s[tw("Current tariff")] = A("off_peak" if night or sun else "peak")
     s[tw("Solar boost status")] = A("Active" if element_on else "Waiting")
     s[tw("Solar boost reason")] = A(
@@ -210,6 +316,45 @@ def build_states(ids, scenario):
             supported_color_modes=["brightness"],
             brightness=255,
         )
+    # lights switched by relays: switches the owner has labelled as lights
+    if scenario in ("midday", "faults", "deferred"):
+        for key, name, on in (
+            ("toilet_main_light", "Toilet", False),
+            ("garage_outside_lights", "Garage outside", True),
+            ("front_door_light", "Front door outside", scenario != "faults"),
+        ):
+            state = (
+                "unavailable"
+                if scenario == "faults" and key == "toilet_main_light"
+                else "on"
+                if on
+                else "off"
+            )
+            s[f"switch.{key}"] = A(state, friendly_name=name, harness_labels=["show_as_light"])
+    # camera lights (never on the dashboard) and the controller's verified tariff settings
+    for camera in ("camera_a", "camera_b"):
+        for kind in ("infrared", "illuminator"):
+            s[f"light.{camera}_{kind}"] = A("on", friendly_name=f"{camera} {kind}")
+    for name, value in (
+        ("Tariff verification", "verified"),
+        ("Tariff periods mode", "aurora_93"),
+        ("Tariff clock", "standard"),
+        ("Use peak periods on weekends", "off"),
+        ("Peak morning start", "07:00:00"),
+        ("Peak morning end", "10:00:00"),
+        ("Peak evening start", "16:00:00"),
+        ("Peak evening end", "21:00:00"),
+        ("Off-peak import price", "0.1702"),
+        ("Peak import price", "0.361878"),
+        ("Configured feed in rate", "0.09276"),
+        ("Export compensation", "0.09276"),
+    ):
+        s[tw(name)] = A(value)
+    if sun:
+        s["light.living_room_light"] = A(
+            "off", friendly_name="Living room", supported_color_modes=["brightness"]
+        )
+        s[f"sensor.{tapo}_main_bathroom_fan_status"] = A("shower_active")
     # evening schedule automations
     s["automation.evening_lights_on"] = A("on")
     s["automation.evening_lights_off"] = A("on")
@@ -229,6 +374,8 @@ def build_states(ids, scenario):
         s["sensor.hot_water_meter_power"] = A("unavailable")
         s[f"sensor.{tapo}_garage_door_position"] = A("Not closed")
         s[f"binary_sensor.{tapo}_front_door_open"] = A("on")
+        s["light.bubble_lamp"] = A("unavailable", friendly_name="Bubble lamp")
+        s[f"sensor.{tapo}_ensuite_fan_status"] = A("fault_relay")
         s[f"binary_sensor.{tapo}_main_bathroom_towel_rail_heating"] = A("unavailable")
         s[f"sensor.{tapo}_main_bathroom_humidity"] = A("unavailable")
     if scenario == "deferred":
@@ -238,12 +385,17 @@ def build_states(ids, scenario):
         s[f"sensor.{prefix}_towel_rail_remaining_time"] = A(
             "3h 10m", waiting_for_off_peak=True, remaining_seconds=11400
         )
+        s[f"sensor.{prefix}_towel_rail_status"] = A("waiting_off_peak")
     if scenario == "unknown":
         for key in list(s):
             if key.startswith(
                 (
                     "sensor.thermann",
                     "switch.thermann",
+                    "number.thermann",
+                    "select.thermann",
+                    "time.thermann",
+                    "light.",
                     "binary_sensor.tapo",
                     "sensor.tapo",
                     "sensor.home_energy_source",

@@ -40,8 +40,10 @@
   const dashboard = await (await fetch("/__data/dashboard.json")).json();
   const { fixClock, buildHass } = await import("./dashboard_harness.mjs");
   fixClock(data.now);
-  customElements.define("ha-card", class extends HTMLElement {});
-  customElements.define("ha-icon", class extends HTMLElement {});
+  // Home Assistant's card frame and icon size themselves inside any shadow root, so the stand-ins must too
+  const standIn = (css, body) => class extends HTMLElement { connectedCallback() { if (!this.shadowRoot) this.attachShadow({ mode: "open" }).innerHTML = `<style>${css}</style>${body}`; } };
+  customElements.define("ha-card", standIn(":host{display:block;background:var(--card-background-color);border-radius:var(--ha-card-border-radius,12px);border:1px solid var(--divider-color);color:var(--primary-text-color);box-sizing:border-box}", "<slot></slot>"));
+  customElements.define("ha-icon", standIn(":host{display:inline-block;width:var(--mdc-icon-size,24px);height:var(--mdc-icon-size,24px);flex:none;vertical-align:middle}i{display:block;width:100%;height:100%;border-radius:50%;background:currentColor;opacity:.4}", "<i></i>"));
   window.loadCardHelpers = async () => ({ createCardElement: async (config) => { const el = document.createElement("div"); el.textContent = `native card ${config.type}`; return el; } });
   await import("/homeowner/www/thermowatt-power-flow-card.js");
 
@@ -61,7 +63,7 @@
 
   // ---- the view's card
   const view = dashboard.views.find((v) => v.path === page);
-  const hass = buildHass(data);
+  const hass = buildHass(data, { missingImport: scenario !== "midday" });
   window.__hass = hass;
   const cfg = view.cards[0];
   const tag = cfg.type.replace(/^custom:/, "");

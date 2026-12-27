@@ -154,6 +154,14 @@
     "number.tapo_smart_controller_ensuite_towel_drying_duration": {
       "name": "Ensuite Towel Drying Duration",
       "purpose": "cumulative off-peak drying hours after a shower (1-12, step 0.5); the integration's own option"
+    },
+    "button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule": {
+      "name": "Main Bathroom Towel Rail Cancel Drying Schedule",
+      "purpose": "cancel the towel rail's scheduled drying"
+    },
+    "button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule": {
+      "name": "Ensuite Towel Rail Cancel Drying Schedule",
+      "purpose": "cancel the towel rail's scheduled drying"
     }
   }
 }

@@ -110,6 +110,7 @@ CONTROLLER_SENSORS = {
     "fault": ("Controller fault", None),
     "operating_mode": ("Hot water operating mode", None),
     "guest_mode_ends": ("12hr Override ends", None),
+    "override_status": ("Hot water override", None),
     "request_budget_remaining": ("Cloud request budget remaining", "requests"),
     "desired_temperature": ("Desired thermostat temperature", "°C"),
     "heating_requirement": ("Heating requirement", None),
@@ -236,6 +237,15 @@ class ControllerSensor(ShadowSensor):
     def extra_state_attributes(self):
         if self.key == "controller_state":
             return self.runtime.executor.details()
+        if self.key == "override_status":
+            from homeassistant.util import dt as dt_util
+
+            controller = self.runtime.executor.controller
+            return {
+                **controller.override_view(dt_util.utcnow()),
+                "refusal": controller.refusal,
+                "time_zone": controller.time_zone,
+            }
         if self.key == "fault":
             base = super().extra_state_attributes or {}
             ctl = self.runtime.executor.controller

@@ -423,7 +423,7 @@ HOT_WATER_TEMPLATE = """\
 {% set poll = states('@@POLL@@') %}
 {% set last = states('@@LAST@@') %}
 {% set ends = states('@@ENDS@@') %}
-{% set ctrl_names = {'automatic': 'Automatic', 'guest': '12 h override', 'holiday': 'Holiday', 'disabled': 'Off'} %}
+{% set ctrl_names = {'automatic': 'Automatic', 'guest': 'Override', 'holiday': 'Holiday', 'disabled': 'Off'} %}
 {% set tariff_names = {'off_peak': 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder'} %}
 # {{ (t | float(0) | round(1) ~ ' °C') if t not in bad else '—' }}
 Water temperature · {{ ('updated ' ~ (age | int(0)) ~ ' min ago') if age not in bad else 'age unknown' }} · last poll {{ hhmm(last) if last not in bad else '—' }}
@@ -462,10 +462,10 @@ def override_toggle(ent, columns=12):
     cancel = ent.thermowatt("button", "Cancel 12hr Override")
     on_card = tile(
         mode,
-        "12-hour 62 °C override: ON",
+        "Hot water override: ON",
         "mdi:water-boiler",
         "blue",
-        tap=press(cancel, "Cancel the 12-hour 62 °C override? Normal automatic control resumes."),
+        tap=press(cancel, "Cancel the active override? Normal automatic control resumes."),
         hide_state=True,
     )
     off_card = tile(
@@ -1035,7 +1035,7 @@ HOT_WATER_PANEL_TEMPLATE = (
 {% set fault = states('@@FAULT@@') %}
 {% set has_fault = fault not in ['none', 'None', '', 'unknown', 'unavailable'] %}
 @@METER_SETS@@
-{% set ctrl_names = {'automatic': 'Automatic', 'guest': '12 h override', 'holiday': 'Holiday', 'disabled': 'Off'} %}
+{% set ctrl_names = {'automatic': 'Automatic', 'guest': 'Override', 'holiday': 'Holiday', 'disabled': 'Off'} %}
 {% set tariff_names = {'off_peak': 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder'} %}
 {% set qual_names = {'verified': 'Commissioned', 'unverified': 'Not yet commissioned', 'missing': 'No circuit meter qualified'} %}
 {% set groups = [
@@ -1057,10 +1057,10 @@ HOT_WATER_PANEL_TEMPLATE = (
 {% set stats = [
   {'label': 'Heater', 'value': nice(mode_r) if mode_r not in bad else none, 'detail': (target ~ desired) if target else none},
   {'label': 'Tariff', 'value': tariff_names.get(tariff, nice(tariff)) if tariff not in bad else none, 'tone': 'warn' if tariff == 'peak' else ('ok' if tariff == 'off_peak' else 'idle')},
-  {'label': 'Solar boost', 'value': nice(boost) if boost not in bad else none},
+  {'label': 'Solar boost', 'value': ('Selected, element off' if boost == 'ACTIVE' and el_state == 'off' else nice(boost)) if boost not in bad else none},
   {'label': 'Next', 'value': nice(nxt) if nxt not in bad else none, 'detail': ('Next poll ' ~ hhmm(poll)) if poll not in bad else none}
 ] %}
-{% if ctrl == 'guest' and ends not in bad %}{% set left = ((as_datetime(ends, none) - now()).total_seconds() // 60) | int(0) if as_datetime(ends, none) is not none else none %}{% set stats = stats + [{'label': '12 h override ends', 'value': hhmm(ends), 'tone': 'warn', 'detail': ((((left // 60) | string) ~ ' h ' ~ ((left % 60) | string) ~ ' min left') if left is not none and left > 0 else none)}] %}{% endif %}
+{% if ctrl == 'guest' and ends not in bad %}{% set left = ((as_datetime(ends, none) - now()).total_seconds() // 60) | int(0) if as_datetime(ends, none) is not none else none %}{% set stats = stats + [{'label': 'Override ends', 'value': hhmm(ends), 'tone': 'warn', 'detail': ((((left // 60) | string) ~ ' h ' ~ ((left % 60) | string) ~ ' min left') if left is not none and left > 0 else none)}] %}{% endif %}
 {{ {
   'title': 'Hot water',
   'icon': 'mdi:water-boiler',
@@ -1491,18 +1491,80 @@ def guarded(names, body):
     return f"{sets}{{{{ ({body}) if {condition} else none }}}}"
 
 
+def household_lights(mapping):
+    """The explicitly listed household lights as [(entity_id, name)]; empty = discover lights at run time."""
+    out = []
+    for entry in (mapping.get("lights") or {}).get("household") or []:
+        entity = str(entry.get("entity") or "") if isinstance(entry, dict) else ""
+        if not entity.startswith(("light.", "switch.", "input_boolean.")):
+            raise ValueError(f"lights.household needs light or switch entities, got {entry!r}")
+        out.append((entity, str(entry.get("name") or "")))
+    wrong = [entity for entity, _ in out if entity in never_lights(mapping)]
+    if wrong:
+        raise ValueError(f"lights.household lists relays that are not lights: {wrong}")
+    return out
+
+
+def never_lights(mapping):
+    """Relays that are never lights: `lights.never` plus the bathrooms' own fan and towel-rail relays."""
+    out = [str(x) for x in (mapping.get("lights") or {}).get("never") or []]
+    for bathroom in mapping.get("bathrooms") or []:
+        original = bathroom.get("original") or {}
+        for key in ("fan", "towel"):
+            entity = (original.get(key) or {}).get("entity")
+            if entity:
+                out.append(str(entity))
+    return list(dict.fromkeys(out))
+
+
+def household_block(ent):
+    """Which devices follow which rule of the household automation package (for the settings popups).
+
+    Explicit on purpose: nothing is inferred from names. Empty when the mapping does not say.
+    """
+    cfg = ent.mapping.get("household_automation") or {}
+    out = {}
+    for key in ("lamps", "outside"):
+        ids = [str(x) for x in cfg.get(key) or []]
+        if ids:
+            out[key] = ids
+    if cfg.get("toilet"):
+        out["toilet"] = str(cfg["toilet"])
+    if cfg.get("doors"):
+        out["doors"] = True
+    for entity in [*out.get("lamps", []), *out.get("outside", []), out.get("toilet")]:
+        if entity:
+            ent.used[entity] = "home_mapping"
+    return out
+
+
 def lights_card(ent, columns=12):
-    """Lights are DISCOVERED at run time; the mapping only holds exclusions and display names."""
+    """The household list when the mapping gives one (nothing else is shown), else discovery at run time.
+
+    Camera and security lights are excluded by the card itself in both modes.
+    """
     cfg = ent.mapping.get("lights") or {}
+    listed = household_lights(ent.mapping)
+    never = never_lights(ent.mapping)
     card = {
         "type": LIGHTS_CARD,
-        "discover": cfg.get("discover", True) is not False,
+        "discover": not listed and cfg.get("discover", True) is not False,
         "exclude_label": str(cfg.get("exclude_label", "hide_from_dashboard") or ""),
         **span(columns),
     }
+    if listed:
+        card["lights"] = [
+            {"entity": entity, **({"name": name} if name else {})} for entity, name in listed
+        ]
+        for entity, _ in listed:
+            ent.used[entity] = "home_mapping"
     exclude = [str(x) for x in cfg.get("exclude") or []]
     if exclude:
         card["exclude"] = exclude
+    if never:
+        card["never"] = never
+    if household_block(ent):
+        card["household"] = household_block(ent)
     names = {str(k): str(v) for k, v in (cfg.get("names") or {}).items()}
     if names:
         card["names"] = names
@@ -1511,11 +1573,33 @@ def lights_card(ent, columns=12):
     return card
 
 
+TILE_BATHROOM_KEYS = (
+    "name",
+    "fan_running",
+    "fan_switch",
+    "towel_heating",
+    "towel_remaining",
+    "towel_switch",
+    "fan_status",
+    "towel_status",
+    "fan_duration",
+    "towel_duration",
+    "towel_cancel",
+)
+
+
+def tile_bathroom(ent, name, index):
+    """What one bathroom's two Home tiles and their settings popups read and may call."""
+    full = bathroom_card_config(ent, name, index, compact=True)
+    return {key: full[key] for key in TILE_BATHROOM_KEYS}
+
+
 def home_page_card(ent):
-    """ONE card: the whole Home page, fitted to the space the browser gives it (see thermowatt-home-page)."""
+    """ONE card: the whole Home page, fitted to the space the browser gives it (see thermowatt-home-page).
+
+    Only everyday information and controls; detail lives on the dedicated pages.
+    """
     mapping = ent.mapping
-    last_poll = integration_config.DEFAULT_SOURCES["last_poll"]
-    ent.used[last_poll] = "thermann_bridge"
     flow = {
         k: v for k, v in power_flow_card(ent, True).items() if k not in ("type", "grid_options")
     }
@@ -1525,44 +1609,39 @@ def home_page_card(ent):
     card = {
         "type": HOME_PAGE_CARD,
         "flow": flow,
-        "hot_water": {
-            "temperature": ent.thermowatt("sensor", "Bottom temperature"),
-            "mode": ent.thermowatt("sensor", "Thermann mode"),
-            "target": ent.thermowatt("sensor", "Thermann target"),
-            "automatic": ent.thermowatt("switch", "Automatic heater control"),
-            "operating": ent.thermowatt("sensor", "Hot water operating mode"),
-            "tariff": ent.thermowatt("sensor", "Current tariff"),
-            "boost": ent.thermowatt("sensor", "Solar boost status"),
-            "boost_reason": ent.thermowatt("sensor", "Solar boost reason"),
-            "element_state": ent.thermowatt("sensor", "Hot water measured element state"),
-            "meter_quality": ent.thermowatt("sensor", "Hot water meter quality"),
-            **hot_water_meter_entities(ent),
-            "boost_enabled": ent.thermowatt("switch", "Enable optional solar boost"),
-            "next_action": ent.thermowatt("sensor", "Next intended action"),
-            "last_poll": last_poll,
-            "next_poll": ent.thermowatt("sensor", "Next cloud poll"),
-            "age": ent.thermowatt("sensor", "Status age"),
-            "control_state": ent.thermowatt("sensor", "Automatic control state"),
-            # the same authorised 12-hour override action and confirmations as the Hot water page
-            "override": native_control(override_toggle(ent)),
+        "tiles": {
+            "lights": lights,
+            "bathrooms": [
+                tile_bathroom(ent, b["name"], i) for i, b in enumerate(mapping["bathrooms"])
+            ],
+            "doors": {
+                "garage_position": ent.tapo("sensor", "Garage Door Position"),
+                "garage_status": ent.tapo("sensor", "Garage Door Status"),
+                "front_open": ent.tapo("binary_sensor", "Front Door Open"),
+                "path": "lights-doors",
+            },
         },
-        "doors": {
-            "garage_position": ent.tapo("sensor", "Garage Door Position"),
-            "front_open": ent.tapo("binary_sensor", "Front Door Open"),
-        },
-        "bathrooms": [
-            {
-                k: v
-                for k, v in bathroom_card_config(ent, b["name"], i, compact=True).items()
-                if k not in ("type", "compact")
-            }
-            for i, b in enumerate(mapping["bathrooms"])
-        ],
-        "lights": lights,
         # view paths are relative to this dashboard, so the same configuration works under any dashboard URL
-        "nav": {"hot_water": "hot-water", "doors": "lights-doors"},
         "health": {"template": attention_template(ent), "path": "system"},
+        # read only, exactly as the hot water controller publishes them
+        "status": {
+            "tariff": ent.thermowatt("sensor", "Current tariff"),
+            "price": ent.thermowatt("sensor", "Current import price"),
+            "next_change": ent.thermowatt("sensor", "Next tariff change"),
+            "tank": ent.thermowatt("sensor", "Bottom temperature"),
+        },
     }
+    if household_block(ent):
+        card["tiles"]["household"] = household_block(ent)
+    house = _house_sources(mapping) or {}
+    prices = price_config(ent)
+    if house.get("import") and house.get("export") and (prices["rates"] or "live_rates" in prices):
+        card["cost"] = {
+            "import": house["import"],
+            "export": house["export"],
+            **prices,
+            "path": "energy",
+        }
     if weather_entity:
         card["weather"] = {"entity": weather_entity, **({"name": place} if place else {})}
     if (mapping.get("device_energy") or {}).get("timezone"):
@@ -1700,16 +1779,82 @@ def _house_sources(mapping):
     return house
 
 
+def controller_tariff(ent):
+    """The Thermowatt controller's own tariff settings as the price source.
+
+    The card uses them only while the controller says its tariff is verified and its periods, clock and weekday
+    peak times are the ones this dashboard values energy with; otherwise costs are withheld with the reason.
+    """
+    tariff = tariff_from_energy_map()
+    windows = tariff["peak_windows"]
+    if len(windows) != 2 or any(sorted(w["days"]) != [0, 1, 2, 3, 4] for w in windows):
+        raise ValueError(
+            "device_energy.controller_tariff needs two weekday peak windows in the tariff map"
+        )
+    requires = {
+        ent.thermowatt("sensor", "Tariff verification"): "verified",
+        ent.thermowatt("select", "Tariff periods mode"): "aurora_93",
+        ent.thermowatt("select", "Tariff clock"): tariff["clock"],
+        ent.thermowatt("switch", "Use peak periods on weekends"): "off",
+    }
+    for name, window in zip(("morning", "evening"), windows, strict=True):
+        for edge in ("start", "end"):
+            requires[ent.thermowatt("time", f"Peak {name} {edge}")] = f"{window[edge]}:00"
+    return {
+        "offpeak": ent.thermowatt("number", "Off-peak import price"),
+        "peak": ent.thermowatt("number", "Peak import price"),
+        "feed_in": ent.thermowatt("sensor", "Configured feed in rate"),
+        "requires": requires,
+        "edit": {  # the controller's own editable prices, opened from the Energy page
+            "offpeak": ent.thermowatt("number", "Off-peak import price"),
+            "peak": ent.thermowatt("number", "Peak import price"),
+            "feed_in": ent.thermowatt("number", "Export compensation"),
+        },
+    }
+
+
+def _supply_charges(raw):
+    """Dated daily supply charges; empty when none is configured (then no bill total is estimated)."""
+    out = []
+    for entry in raw or []:
+        price = entry.get("per_day") if isinstance(entry, dict) else None
+        checked = _rate_entry(
+            {
+                "effective_from": entry.get("effective_from") if isinstance(entry, dict) else None,
+                "offpeak": price,
+                "peak": price,
+            }
+        )
+        out.append({"effective_from": checked["effective_from"], "per_day": checked["peak"]})
+    return out
+
+
+def price_config(ent):
+    """Everything that values energy, shared by the Home cost strip and the Energy and Device energy pages."""
+    cfg = ent.mapping.get("device_energy") or {}
+    out = {"tariff": tariff_from_energy_map(), "rates": _validated_rates(cfg.get("rates"))}
+    if cfg.get("controller_tariff"):
+        out["live_rates"] = controller_tariff(ent)
+    export = _validated_rates(cfg.get("export_rates"))
+    if export:
+        out["export_rates"] = export
+    supply = _supply_charges(cfg.get("daily_supply_charge"))
+    if supply:
+        out["daily_supply_charge"] = supply
+    if cfg.get("tariff_records"):
+        out["tariff_store"] = True
+    return out
+
+
 def device_energy_card(ent):
     cfg = ent.mapping.get("device_energy") or {}
-    rates = _validated_rates(cfg.get("rates"))
-    if not rates:
+    prices = price_config(ent)
+    if not prices["rates"] and "live_rates" not in prices:
         ent.unresolved.append("device_energy.rates")
         return mapping_needed("Device energy rates", "device_energy.rates", 12)
     card = {
         "type": DEVICE_ENERGY_CARD,
-        "tariff": tariff_from_energy_map(),
-        "rates": rates,
+        **prices,
         "platforms": platforms_setting(cfg.get("platforms")),
         "history_months": int(cfg.get("history_months", 6)),
         **span(12),
@@ -1765,18 +1910,21 @@ def build_views_native(ent):
         else mapping_needed("Weather", "weather.entity", 12)
     )
     lights = []
-    light_names = (mapping.get("lights") or {}).get("names") or {}
+    light_names = (
+        dict(household_lights(mapping)) or (mapping.get("lights") or {}).get("names") or {}
+    )
     for light, label in light_names.items():
         ent.used[str(light)] = "home_mapping"
+        domain = str(light).split(".")[0]
         lights.append(
             tile(
                 str(light),
                 str(label),
                 "mdi:lightbulb",
                 "blue",
-                tap=call("light.toggle", str(light)),
+                tap=call(f"{domain}.toggle", str(light)),
                 columns=6,
-                features=[{"type": "light-brightness"}],
+                features=[{"type": "light-brightness"}] if domain == "light" else None,
             )
         )
     if not lights:
@@ -2085,6 +2233,25 @@ def chart_card(title, icon, lanes, ent, hours=24, window=None, note=None):
     return card
 
 
+def override_card(ent):
+    """The override card: controller readings and the integration's own override actions."""
+    names = {
+        "override": "Hot water override",
+        "mode": "Hot water operating mode",
+        "temperature": "Bottom temperature",
+        "status_age": "Status age",
+        "heater_mode": "Thermann mode",
+        "target": "Thermann target",
+        "desired": "Desired thermostat temperature",
+        "element": "Hot water measured element state",
+    }
+    return {
+        "type": "custom:thermowatt-override-card",
+        "entities": {key: ent.thermowatt("sensor", name) for key, name in names.items()},
+        **_timezone(ent),
+    }
+
+
 def controls_card(controls, title=None, icon=None, columns=1, note=None):
     card = {"type": CONTROLS_CARD, "controls": controls, "columns": columns}
     if title:
@@ -2119,6 +2286,9 @@ def bathroom_card_config(ent, name, index, compact=False):
         "background": ent.tapo("sensor", name, "Background Humidity"),
         "fan_duration": ent.tapo("number", name, "Manual Fan Duration"),
         "towel_duration": ent.tapo("number", name, "Towel Drying Duration"),
+        "fan_status": ent.tapo("sensor", name, "Fan Status"),
+        "towel_status": ent.tapo("sensor", name, "Towel Rail Status"),
+        "towel_cancel": ent.tapo("button", name, "Towel Rail Cancel Drying Schedule"),
         **_timezone(ent),
     }
     if compact:
@@ -2194,6 +2364,9 @@ def doors_card_config(ent):
     }
     ent.used[ent.tapo("sensor", "Garage Door Status")] = "tapo_smart_controller"
     ent.used[ent.tapo("sensor", "Front Door Lock Status")] = "tapo_smart_controller"
+    card["garage_status"] = ent.tapo("sensor", "Garage Door Status")
+    if household_block(ent):
+        card["household"] = household_block(ent)
     for key, field in (("garage_contact", "garage_contact"), ("front_contact", "front_contact")):
         node = (mapping.get("doors") or {}).get(key) or {}
         if node.get("entity"):
@@ -2506,11 +2679,11 @@ def build_views_designed(ent):
             [
                 native_control(automatic_toggle(ent)),
                 native_control(solar_boost_toggle(ent)),
-                native_control(override_toggle(ent)),
             ],
             title="Everyday controls",
             icon="mdi:tune-variant",
         ),
+        "override": override_card(ent),
         "plan": bare(hot_water_plan_panel(ent)),
         "boost": bare(
             hot_water_panel(
@@ -2574,14 +2747,14 @@ def build_views_designed(ent):
         {
             "wide": {
                 "columns": [
-                    ["status", "controls", "advanced"],
-                    ["plan", "boost", "settings"],
+                    ["status", "override"],
+                    ["plan", "boost", "controls", "advanced", "settings"],
                     ["chart", *meter_history, "diag"],
                 ]
             },
             "mid": {
                 "columns": [
-                    ["status", "controls", "boost", "advanced"],
+                    ["status", "override", "controls", "boost", "advanced"],
                     ["plan", "chart", *meter_history, "diag", "settings"],
                 ]
             },
@@ -2589,6 +2762,7 @@ def build_views_designed(ent):
                 "columns": [
                     [
                         "status",
+                        "override",
                         "controls",
                         "plan",
                         "boost",
@@ -3033,8 +3207,11 @@ class _PlainDumper(yaml.SafeDumper):
 
 
 def _quote_clock_times(dumper, data):
-    """Always quote HH:MM so no YAML parser can read a time as a number (sexagesimal)."""
-    style = "'" if re.fullmatch(r"\d{1,2}:\d{2}", data) else None
+    """Always quote HH:MM[:SS] so no YAML parser can read a time as a number (sexagesimal).
+
+    Home Assistant's dashboard editor reads a plain 07:00:00 as 25200; PyYAML does not (leading zero).
+    """
+    style = "'" if re.fullmatch(r"\d{1,2}(:\d{2}){1,2}", data) else None
     return dumper.represent_scalar("tag:yaml.org,2002:str", data, style=style)
 
 

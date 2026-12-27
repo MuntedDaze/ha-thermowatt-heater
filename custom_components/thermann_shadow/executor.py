@@ -22,6 +22,7 @@ command topic is configured and the four-state qualification is false.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import re
 from dataclasses import replace
@@ -263,6 +264,24 @@ class Executor:
         self._notify_listeners()
         return done
 
+    async def async_override(self, action: str, **request) -> bool:
+        """Start, schedule or cancel an override. Persisted before anything acts
+        on it; commands still go through the normal evaluation and gates."""
+        async with self.lock:
+            call = {
+                "start": self.controller.start_override,
+                "schedule": self.controller.schedule_override,
+                "cancel": self.controller.cancel_override,
+            }[action]
+            before = copy.deepcopy(self.controller)
+            done = call(dt_util.utcnow(), **request)
+            if done and not await self._save():
+                # Not persisted: it would not survive a restart, so refuse it.
+                before.refusal = "controller_state_could_not_be_saved"
+                self.controller, done = before, False
+        self._notify_listeners()
+        return done
+
     # ------------------------------------------------------------------ evaluation
     def observe(self, now: datetime) -> Observation:
         states, sources = self.hass.states, self.runtime.sources
@@ -453,6 +472,11 @@ class Executor:
             when = _dt(stamp)
             if when is not None and when >= now:
                 moments.append(when)
+        # Scheduled override starts: read just before acting on them.
+        for when in self.controller.override_moments():
+            lead = when - TRANSITION_POLL_LEAD
+            if when >= now:
+                moments.append(lead if lead >= now else when)
         # Flat/no-afternoon-peak service windows also have known local transitions.
         zone = ZoneInfo(self.runtime.settings.time_zone)
         today = now.astimezone(zone).date()
@@ -653,6 +677,7 @@ class Executor:
             holiday=controller.holiday_active(now),
             override_12h=controller.guest_active(now),
             override_target_c=controller.guest_target_c,
+            override_restore=controller.restore_for_policy(),
             weekend_latched=controller.weekend_heat_date
             == now.astimezone(ZoneInfo(runtime.settings.time_zone)).date().isoformat(),
             weekend_ended=controller.weekend_end_date
@@ -718,6 +743,9 @@ class Executor:
             )
             obs = self.observe(now)
             self.last_observation = obs
+            # Before the policy looks: an override that starts or ends now must
+            # be visible to this evaluation.
+            self.controller.tick_overrides(now, obs)
             decision, state = self.decide(now, obs)
             self._record_shadow(now, decision, state)
             day = now.astimezone(ZoneInfo(self.runtime.settings.time_zone)).date().isoformat()
@@ -1003,6 +1031,7 @@ class Executor:
             "morning_availability": self.runtime.values.get("morning_availability"),
             "operating_mode": summary["operating_mode"],
             "guest_mode_ends": _parse(summary["guest_until"]),
+            "override_status": self.controller.override_view(now)["status"],
             "desired_temperature": decision.plan.get("desired_target_c") if decision else None,
             "heating_requirement": decision.plan.get("heating_role") if decision else None,
             "boost_eligibility": "eligible"

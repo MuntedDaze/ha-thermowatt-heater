@@ -1,0 +1,96 @@
+start_override:
+  name: Start hot water override
+  description: >-
+    Heat to 62 or 70 °C from now, drawing from the grid if needed for the whole
+    period. The heater has no timer of its own: if Home Assistant, the cloud or
+    the command fails when the override ends, it stays at this temperature until
+    control returns, which may need your action. Surplus solar needs no override; the automatic boost uses it.
+  fields:
+    target_temperature:
+      name: Temperature
+      required: true
+      selector:
+        select:
+          options: ["62", "70"]
+    permission:
+      name: Heating permission
+      description: >-
+        free_window (you confirm power is free for the period) or paid_grid (you
+        accept paying for grid power, peak rates included).
+      required: true
+      selector:
+        select:
+          options: [free_window, paid_grid]
+    duration_hours:
+      name: Duration (hours)
+      description: Give either a duration or an end time.
+      selector:
+        number:
+          min: 0.5
+          max: 24
+          step: 0.5
+          unit_of_measurement: h
+    end:
+      name: End time
+      description: Local time, for example 2027-01-15 14:00.
+      selector:
+        text:
+    reason:
+      name: Reason
+      selector:
+        text:
+schedule_override:
+  name: Schedule hot water override
+  description: >-
+    Set up an override for later, or replace a scheduled one. Times are local.
+    It does not start while the heater is on Hold, on holiday or faulted, and
+    never starts after its end time.
+  fields:
+    start:
+      name: Start time
+      description: Local time, for example 2027-01-15 11:00.
+      required: true
+      selector:
+        text:
+    end:
+      name: End time
+      description: Give either an end time or a duration.
+      selector:
+        text:
+    duration_hours:
+      name: Duration (hours)
+      selector:
+        number:
+          min: 0.5
+          max: 24
+          step: 0.5
+          unit_of_measurement: h
+    target_temperature:
+      name: Temperature
+      required: true
+      selector:
+        select:
+          options: ["62", "70"]
+    permission:
+      name: Heating permission
+      required: true
+      selector:
+        select:
+          options: [free_window, paid_grid]
+    reason:
+      name: Reason
+      selector:
+        text:
+    override_id:
+      name: Override to replace
+      description: The id of a scheduled override, to edit it.
+      selector:
+        text:
+cancel_override:
+  name: Cancel hot water override
+  description: Cancel one scheduled override, or the active one when no id is given.
+  fields:
+    override_id:
+      name: Override id
+      selector:
+        text:

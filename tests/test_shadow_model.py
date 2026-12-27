@@ -117,7 +117,12 @@ def test_only_the_executor_can_actuate_and_no_network_imports():
             assert 'if key == "cloud_poll_interval":' in source
             assert "SensorStateClass.MEASUREMENT" in source
             assert "SensorStateClass.TOTAL" not in source
-    assert seen == {"executor.py": {"async_publish", "async_call"}}
+    # services.py registers the override actions. They only record owner
+    # instructions; it may not publish to the heater or call a service.
+    assert seen == {
+        "executor.py": {"async_publish", "async_call"},
+        "services.py": {"async_register"},
+    }
     executor = (PACKAGE / "executor.py").read_text()
     # One command, one guarded refresh and one bounded scheduling-plan publish.
     # Plans use a separate topic and cannot operate HTTP or heater commands.
@@ -125,7 +130,7 @@ def test_only_the_executor_can_actuate_and_no_network_imports():
     assert "refresh_topic(self.cfg.command_topic)" in executor
     assert '"notify",' in executor and executor.count(".async_call(") == 1
     manifest = json.loads((PACKAGE / "manifest.json").read_text())
-    assert manifest["requirements"] == [] and manifest["version"] == "0.18.5"
+    assert manifest["requirements"] == [] and manifest["version"] == "0.19.0"
     assert manifest["integration_type"] == "hub"
     assert "mqtt" not in manifest.get("dependencies", [])  # loads without MQTT
 

@@ -23,11 +23,13 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
+from . import overrides as ov
 from .solar import PROTECTIVE_REASONS, SPACING, WITHDRAWAL_REASONS
 
 OFF, BASELINE, STORAGE = "off", "baseline", "storage"  # simple_policy states
 NORMAL = "normal_storage"
 TARGET_C = {BASELINE: 45.0, NORMAL: 62.0, STORAGE: 70.0}
+HEAT_RANK = {OFF: 0, BASELINE: 1, NORMAL: 2, STORAGE: 3}
 # Bridge 1.3.13 payload: "<target>@<prior>"; the bridge re-checks <prior> on a
 # fresh status and refuses anything else (owner changes are never overwritten).
 PAYLOAD_TARGET = {OFF: "off", BASELINE: "Manual:45", NORMAL: "Manual:62", STORAGE: "Manual:70"}
@@ -160,11 +162,16 @@ RECOVERY = {
     "mode_or_target_changed_outside_controller": "The Thermann mode or target changed without a controller command (for example in the app). Automatic control stays paused until you press Resume automatic control.",
     "unexpected_mode_or_target": "The heater is not OFF or a supported Manual 45/62/70 °C target (for example it is in Schedule, Eco or another Manual target). Automatic control will not touch it. To return to the agreed operating policy, select in the Thermann app the state the policy wants now (Manual 45 °C overnight, Manual 62 °C in the weekday daytime or the weekend comfort window, OFF during a peak; if unsure, any of these is safe because the controller then applies the policy), then press Resume automatic control.",
     "owner_hold": "You placed the heater on hold. Automatic control sends nothing until you press Resume automatic control.",
-    "guest_mode_not_applied": "The 12hr Override wants Manual at 62 °C but the controller could not apply it (see the reason and gate failures). Check the Thermann Hot Water app and the Thermann app; you can select the intended temperature in the app yourself.",
+    "guest_mode_not_applied": "A hot water override could not be applied (see the reason and gate failures). Check the Thermann Hot Water app and the Thermann app; you can select the intended temperature in the app yourself.",
+    "heater_not_restored": "A hot water override has ended but the heater has not been returned to normal operation, so it may still be heating from the grid at the override temperature. Check the Thermann app and select the temperature normal operation wants (Manual 45 °C overnight, Manual 62 °C in the weekday daytime, OFF during a peak).",
 }
 HOBART = ZoneInfo("Australia/Hobart")
 GUEST_HOURS = 12.0
 GUEST_ALERT_AFTER = timedelta(minutes=10)
+# Longer than the bridge's confirmation window.
+SETTLED_AFTER_COMMAND = timedelta(minutes=10)
+OVERRIDE_REASON = "12hr_override"  # the policy's reason for every override command
+RESTORE_ALERT_AFTER = timedelta(minutes=10)
 HOLIDAY_MAX_DAYS = 60
 
 
@@ -363,6 +370,13 @@ class Controller:
     guest_started: str | None = None
     guest_until: str | None = None
     guest_target_c: int = 62  # active pre-0.16 overrides retain their original target
+    # Override records (overrides.py). The running one also drives the guest_*
+    # fields above, so an older controller still expires it on time.
+    override_records: list = field(default_factory=list)
+    # The override state the heater may still be in after an override ended.
+    # Lowering it back is never held back by the daily limits.
+    override_restore_from: str | None = None
+    override_restore_since: str | None = None
     weekend_heat_date: str | None = None
     weekend_end_date: str | None = None
     holiday_start: str | None = None
@@ -394,6 +408,21 @@ class Controller:
             controller.guest_target_c = 70  # preserve an active legacy instruction/expiry
         if controller.guest_target_c not in (62, 70):
             controller.guest_target_c = 62
+        records = controller.override_records
+        controller.override_records = (
+            [item for item in records if ov.valid_record(item)] if isinstance(records, list) else []
+        )
+        # An owed restore is never dropped because its saved form is damaged.
+        if controller.override_restore_from is None:
+            controller.override_restore_since = None
+        else:
+            if controller.override_restore_from != STORAGE:
+                controller.override_restore_from = NORMAL
+            if _valid_iso(controller.override_restore_since) is None:
+                controller.override_restore_since = "1970-01-01T00:00:00+00:00"
+        active = [r for r in controller.override_records if r["status"] == ov.ACTIVE]
+        for extra in active[1:]:
+            controller.override_records.remove(extra)
         if controller.state not in STATES:
             controller.state = OBSERVING
         # 0.7-0.8 stored dates AND times; 0.9.0 keeps each Hobart date (00:00).
@@ -435,6 +464,8 @@ class Controller:
         state. Re-inspect from a NEW status; an unresolved intent is reconciled
         from observed status only and is never re-sent."""
         self.solar_session_active = False  # local qualification history was interrupted
+        # Home Assistant forgets its notifications on restart: raise this one again.
+        self.alerts.pop("heater_not_restored", None)
         if (seen := _dt(self.last_poll_seen)) is not None and seen > now:
             self.last_poll_seen = None
         self.inspect_after = _iso(now)
@@ -517,10 +548,10 @@ class Controller:
     def operating_mode(self, now: datetime) -> str:
         if not self.enabled:
             return "disabled"
-        if self.guest_active(now):
-            return "guest"
         if self.holiday_active(now):
             return "holiday"
+        if self.guest_active(now):
+            return "guest"
         return "automatic"
 
     def _reinspect(self, now: datetime, reason: str) -> None:
@@ -530,22 +561,222 @@ class Controller:
         self.reason = reason
         self.inspect_after = _iso(now)
 
-    def start_guest(self, now: datetime, hours: float = GUEST_HOURS) -> bool:
-        """Owner: Manual 62 °C for ``hours`` (the 12hr Override). An explicit
-        owner instruction, so it also releases Hold (the heater is re-inspected
-        first; an app-selected other mode still pauses control)."""
+    # ------------------------------------------------------------------ overrides
+    def active_override(self) -> dict | None:
+        return next((r for r in self.override_records if r["status"] == ov.ACTIVE), None)
+
+    def pending_overrides(self) -> list[dict]:
+        return sorted(
+            (r for r in self.override_records if r["status"] == ov.PENDING),
+            key=lambda r: ov.window(r)[0],
+        )
+
+    def _refuse(self, code: str) -> bool:
+        self.refusal = code
+        return False
+
+    def _override_refusal(self) -> str | None:
         if not self.enabled:
-            self.refusal = "automatic_control_is_off"
-            return False
+            return "automatic_control_is_off"
         if self.state == FAULT_LOCKED or self.fault is not None:
-            self.refusal = "acknowledge_the_controller_fault_first"
+            return "acknowledge_the_controller_fault_first"
+        return None
+
+    def _overlaps_holiday(self, record: dict) -> bool:
+        start, back = _dt(self.holiday_start), _dt(self.holiday_return)
+        if start is None or back is None:
             return False
+        first, last = ov.window(record)
+        return first < back and start < last
+
+    def start_guest(self, now: datetime, hours: float = GUEST_HOURS) -> bool:
+        """Owner: Manual 62 °C for ``hours`` with grid heating permitted (the
+        original 12hr Override button)."""
+        return self.start_override(now, hours=hours)
+
+    def start_override(
+        self,
+        now: datetime,
+        *,
+        hours: float | None = None,
+        end: datetime | None = None,
+        target_c: int = 62,
+        permission: str = ov.PAID_GRID,
+        reason: str = "",
+    ) -> bool:
+        """An immediate override. An explicit owner instruction, so it releases
+        Hold (the heater is re-inspected first; an app-selected other mode still
+        pauses control) and replaces whatever override is already running."""
+        if refusal := self._override_refusal():
+            return self._refuse(refusal)
         if self.holiday_active(now):
-            self.refusal = "cancel_holiday_mode_first"
-            return False
+            return self._refuse("cancel_holiday_mode_first")
+        try:
+            if end is None:
+                if hours is None or not 0 < hours <= 24:
+                    raise ov.OverrideError("override_duration_invalid")
+                end = now + timedelta(hours=hours)
+            record = ov.new_record(now, now, end, target_c, permission, reason, scheduled=False)
+        except ov.OverrideError as err:
+            return self._refuse(str(err))
+        if self._overlaps_holiday(record):
+            return self._refuse("override_overlaps_holiday")
+        if any(ov.overlaps(record, other) for other in self.pending_overrides()):
+            return self._refuse("override_overlaps_scheduled_override")
+        current = self.active_override()
+        if current is not None:
+            self._finish_override(current, now, ov.CANCELLED, "replaced")
+        elif self.guest_until is not None:
+            # An override persisted by an earlier controller has no record.
+            self._end_grid_override(now, self.guest_target_c, "guest_mode_cancelled_reinspecting")
         self.refusal = None
-        self.guest_started, self.guest_until = _iso(now), _iso(now + timedelta(hours=hours))
-        self.guest_target_c = 62
+        if self.hold or self.state == OWNER_OVERRIDE:
+            self.hold = False
+            self._reinspect(now, "guest_mode_started_reinspecting")
+        self.override_records.append(record)
+        self._activate_override(record, now)
+        return True
+
+    def schedule_override(
+        self,
+        now: datetime,
+        *,
+        start: datetime,
+        end: datetime,
+        target_c: int = 62,
+        permission: str = ov.PAID_GRID,
+        reason: str = "",
+        override_id: str | None = None,
+    ) -> bool:
+        """Add, or with ``override_id`` replace, a future override. A refusal
+        changes nothing."""
+        if not self.enabled:
+            return self._refuse("automatic_control_is_off")
+        editing = None
+        if override_id is not None:
+            editing = next((r for r in self.pending_overrides() if r["id"] == override_id), None)
+            if editing is None:
+                return self._refuse("override_not_pending")
+        try:
+            record = ov.new_record(now, start, end, target_c, permission, reason, scheduled=True)
+        except ov.OverrideError as err:
+            return self._refuse(str(err))
+        others = [r for r in self.pending_overrides() if r is not editing]
+        if len(others) >= ov.MAX_PENDING:
+            return self._refuse("override_too_many_scheduled")
+        active = self.active_override()
+        if active is not None:
+            others.append(active)
+        elif self.guest_active(now):
+            others.append(
+                {
+                    "start": self.guest_started or _iso(now),
+                    "end": self.guest_until,
+                    "permission": ov.PAID_GRID,
+                }
+            )
+        if any(ov.overlaps(record, other) for other in others):
+            return self._refuse("override_overlaps_another")
+        if self._overlaps_holiday(record):
+            return self._refuse("override_overlaps_holiday")
+        if editing is not None:
+            record["id"] = editing["id"]
+            record["created_at"] = editing["created_at"]
+            self.override_records = [r for r in self.override_records if r is not editing]
+        self.override_records.append(record)
+        self.refusal = None
+        self.tick_overrides(now)
+        return True
+
+    def override_moments(self) -> list[datetime]:
+        """Times, besides ``guest_until``, when an override changes behaviour."""
+        return [ov.window(r)[0] for r in self.pending_overrides()]
+
+    def override_view(self, now: datetime) -> dict:
+        """Owner-facing override state: active, scheduled and recent records."""
+
+        def shape(record: dict) -> dict:
+            keys = (
+                "id source start end target_c permission reason status blocked applied "
+                "outcome ended_at"
+            ).split()
+            return {key: record.get(key) for key in keys}
+
+        record = self.active_override()
+        active = shape(record) if record else None
+        if record:
+            active["returns_to_normal_at"] = _iso(ov.effective_end(record))
+        elif self.guest_active(now):
+            active = {
+                "id": None,
+                "source": "immediate",
+                "start": self.guest_started,
+                "end": self.guest_until,
+                "returns_to_normal_at": self.guest_until,
+                "target_c": self.guest_target_c,
+                "permission": ov.PAID_GRID,
+                "reason": "",
+                "status": ov.ACTIVE,
+                "blocked": None,
+                "applied": None,
+            }
+        pending = [shape(r) for r in self.pending_overrides()]
+        finished = sorted(
+            (r for r in self.override_records if r["status"] not in ov.OPEN),
+            key=lambda r: r.get("ended_at") or "",
+            reverse=True,
+        )
+        return {
+            "status": "active"
+            if active
+            else "restoring"
+            if self.override_restore_from
+            else "scheduled"
+            if pending
+            else "none",
+            "active": active,
+            "scheduled": pending,
+            "recent": [shape(r) for r in finished[:5]],
+            "restore_pending": self.override_restore_from is not None,
+            "restore_from_c": {NORMAL: 62, STORAGE: 70}.get(self.override_restore_from),
+        }
+
+    def cancel_override(self, now: datetime, override_id: str | None = None) -> bool:
+        """Cancel one scheduled or active override; without an id, the active one."""
+        if override_id is None:
+            return self.cancel_guest(now)
+        record = next(
+            (r for r in self.override_records if r["id"] == override_id and r["status"] in ov.OPEN),
+            None,
+        )
+        if record is None:
+            return self._refuse("override_not_found")
+        if record["status"] == ov.ACTIVE:
+            return self.cancel_guest(now)
+        record.update(status=ov.CANCELLED, ended_at=_iso(now), outcome="cancelled_before_start")
+        self.override_records = ov.trimmed(self.override_records)
+        self.refusal = None
+        return True
+
+    def cancel_guest(
+        self, now: datetime, reason: str = "guest_mode_cancelled_reinspecting"
+    ) -> bool:
+        """End the active override now."""
+        record = self.active_override()
+        if record is None and self.guest_until is None:
+            return self._refuse("guest_mode_is_not_active")
+        self.refusal = None
+        if record is not None:
+            self._finish_override(record, now, ov.CANCELLED, "cancelled_by_owner", reason)
+        else:
+            self._end_grid_override(now, self.guest_target_c, reason)
+        return True
+
+    def _activate_override(self, record: dict, now: datetime) -> None:
+        record.update(status=ov.ACTIVE, blocked=None)
+        self.guest_started = _iso(now)
+        self.guest_until = _iso(ov.effective_end(record))
+        self.guest_target_c = record["target_c"]
         # The owner's explicit Override supersedes a pending solar protective
         # exit (audit M1, 20 Nov 2026). Otherwise it stayed latched for 12 h:
         # a false "protective OFF unconfirmed" alert, phantom exposure, and an
@@ -554,25 +785,120 @@ class Controller:
         # peak OFF again and the exit re-latches from the observed state.
         self.protective_exit = None
         self.solar_session_active = False
-        if self.hold or self.state == OWNER_OVERRIDE:
-            self.hold = False
-            self._reinspect(now, "guest_mode_started_reinspecting")
-        return True
 
-    def cancel_guest(
-        self, now: datetime, reason: str = "guest_mode_cancelled_reinspecting"
-    ) -> bool:
-        if self.guest_until is None:
-            self.refusal = "guest_mode_is_not_active"
-            return False
+    def _await_restore(self, target_c: int, since: datetime) -> None:
+        """The heater may be left at this temperature or higher. Lowering it is
+        not held back by limits, and only a confirmed heater state ends that."""
+        state = NORMAL if target_c == 62 else STORAGE
+        previous = self.override_restore_from
+        if previous is None or HEAT_RANK[state] < HEAT_RANK[previous]:
+            self.override_restore_from = state
+        self.override_restore_since = _iso(since)
+
+    def _end_grid_override(
+        self,
+        now: datetime,
+        target_c: int,
+        reason: str,
+        since: datetime | None = None,
+        *,
+        restore: bool = True,
+    ) -> None:
         self.guest_started = self.guest_until = None
-        self.refusal = None
+        if restore:
+            self._await_restore(target_c, since or now)
         # 0.9.1 (audit M1): a steady controller knows the heater state (every
         # status is checked against it), so the policy resumes at once. Waiting
         # for a new poll left Manual 70 °C on peak grid for up to 30 minutes.
         if self.enabled and self.state not in {FAULT_LOCKED, OWNER_OVERRIDE, *STEADY}:
             self._reinspect(now, reason)
-        return True
+
+    def _finish_override(
+        self,
+        record: dict,
+        now: datetime,
+        status: str,
+        outcome: str,
+        reason: str = "guest_mode_cancelled_reinspecting",
+    ) -> None:
+        record.update(status=status, ended_at=_iso(now), outcome=outcome, blocked=None)
+        # A restore is owed only if the heater was, or may have been, told to heat.
+        owed = bool(record["applied"] or record.get("sent"))
+        since = min(now, ov.effective_end(record))
+        self._end_grid_override(now, record["target_c"], reason, since, restore=owed)
+        self.override_records = ov.trimmed(self.override_records)
+
+    def tick_overrides(self, now: datetime, observed: Observation | None = None) -> bool:
+        """Expire and start overrides. Idempotent; True if anything changed.
+
+        ``observed`` lets a scheduled start see an app change that arrives in
+        the same evaluation, before it is classified."""
+        changed = False
+        record = self.active_override()
+        if record is not None and now >= ov.effective_end(record):
+            if record["applied"]:
+                status, outcome = ov.COMPLETED, "ended_as_planned"
+            else:
+                status, outcome = ov.FAILED, "heater_target_never_confirmed"
+            self._finish_override(record, now, status, outcome, "guest_mode_ended_reinspecting")
+            changed = True
+        until = _dt(self.guest_until)
+        if until is not None and now >= until:
+            # An override persisted by an earlier controller has no record.
+            self._end_grid_override(
+                now, self.guest_target_c, "guest_mode_ended_reinspecting", until
+            )
+            changed = True
+        for record in self.pending_overrides():
+            start = ov.window(record)[0]
+            if now >= ov.effective_end(record):
+                record.update(
+                    status=ov.MISSED,
+                    ended_at=_iso(now),
+                    outcome=record["blocked"] or "home_assistant_was_not_running",
+                    blocked=None,
+                )
+                self.override_records = ov.trimmed(self.override_records)
+                changed = True
+                continue
+            if now < start:
+                continue
+            if ov.effective_end(record) - now < ov.LAST_START:
+                record.update(
+                    status=ov.MISSED,
+                    ended_at=_iso(now),
+                    outcome=record["blocked"] or "too_little_time_left",
+                    blocked=None,
+                )
+                self.override_records = ov.trimmed(self.override_records)
+                changed = True
+                continue
+            blocked = self._override_refusal()
+            if blocked is None and self.holiday_active(now):
+                blocked = "cancel_holiday_mode_first"
+            app_changed = (
+                observed is not None
+                and self.state in STEADY
+                and self.intent is None
+                and observed.mode is not None
+                and observed.heater_state != self.heater
+                and self._fresh_after_inspection(observed)
+            )
+            if blocked is None and (self.hold or self.state == OWNER_OVERRIDE or app_changed):
+                # A scheduled start never releases Hold or overrides the app.
+                blocked = "owner_hold"
+            if blocked is None and self.active_override() is not None:
+                blocked = "another_override_is_active"
+            if blocked is None and self.state in {OBSERVING, CONFIRMING}:
+                blocked = "waiting_for_new_heater_status"
+            if blocked:
+                if record["blocked"] != blocked:
+                    record["blocked"] = blocked
+                    changed = True
+                continue
+            self._activate_override(record, now)
+            changed = True
+        return changed
 
     def holiday_start_date(self) -> date | None:
         start = _dt(self.holiday_start)
@@ -618,15 +944,34 @@ class Controller:
         self.refusal = None
         return True
 
-    def _expire_modes(self, now: datetime) -> None:
-        until = _dt(self.guest_until)
-        if until is not None and now >= until:
-            self.cancel_guest(now, "guest_mode_ended_reinspecting")
+    def _expire_modes(self, now: datetime, observed: Observation | None = None) -> None:
+        self.tick_overrides(now, observed)
         back = _dt(self.holiday_return)
         if back is not None and now >= back:
             self.holiday_start = self.holiday_return = None
 
     # ------------------------------------------------------------------ main step
+    def _left_override_temperature(self, obs: Observation) -> bool:
+        """A pending restore is already done: the heater is seen lowered or
+        changed in the app. Only a reading that cannot be out of date counts:
+        taken after the override ended, after any restart, and well clear of the
+        last command (a read just before the bridge sends one shows the old state)."""
+        if self.override_restore_from is None or self.intent is not None:
+            return False
+        if not self._fresh_after_inspection(obs):
+            return False
+        after = _dt(self.override_restore_since)
+        if (sent := self.last_command_at()) is not None:
+            after = max(after, sent + SETTLED_AFTER_COMMAND)
+        if obs.poll_at < after:
+            return False
+        if obs.mode in {"Off", "Eco", "Schedule", "Holiday"}:
+            return True
+        if obs.mode != "Manual":
+            return False  # unknown or unavailable proves nothing
+        limit = 62 if self.override_restore_from == NORMAL else 70
+        return obs.target_c is not None and obs.target_c < limit
+
     def last_command_at(self) -> datetime | None:
         return _dt(self.commands[-1]) if self.commands else None
 
@@ -657,7 +1002,9 @@ class Controller:
         }
         self.commands = [item for item in self.commands if now - _dt(item) < COMMAND_WINDOW]
         self.active_alerts = []
-        self._expire_modes(now)
+        self._expire_modes(now, obs)
+        if self._left_override_temperature(obs):
+            self.override_restore_from = self.override_restore_since = None
 
         # A required-storage hold outside peak is no longer an optional solar
         # session. Do not carry an old morning permission into a later peak.
@@ -690,6 +1037,9 @@ class Controller:
                     price, self.protective_exit.get("price_aud_per_kwh", 0)
                 )
 
+        # The policy looked past a pending command; what it wanted then says
+        # nothing about the heater as it is.
+        commanding = self.intent is not None
         if self.state == CONFIRMING and self.intent:
             self._confirm(obs, cfg, new_poll, effects)
         if (
@@ -740,6 +1090,7 @@ class Controller:
 
         if self.protective_exit and not self.guest_active(now):
             want = Want(OFF, self.protective_exit["reason"], 4, want.plan)
+        self._track_override(None if commanding else want)
         self._decide(obs, want, cfg, effects)
         self._supervise_alerts(obs, want, cfg, effects)
         return effects
@@ -930,6 +1281,10 @@ class Controller:
             intent["confirmed_at"] = _iso(obs.poll_at)
             self._resolve("confirmed", obs)
             self._settle(target, f"{target}_confirmed")
+            self._mark_applied(target)
+            if intent.get("reason") != OVERRIDE_REASON:
+                # Normal operation put the heater here: nothing is left to restore.
+                self.override_restore_from = self.override_restore_since = None
             self.last_transition_at = _iso(obs.poll_at)
             return
         if conclusive and observed != intent.get("prior"):
@@ -1022,7 +1377,22 @@ class Controller:
         ):
             # The policy applies the same rule; this is the backstop.
             failures.append("command_spacing")
-        if target != OFF:
+        if (
+            reason == "12hr_override"
+            and self.guest_active(now)
+            and _dt(self.guest_until) - now < ov.LAST_START
+            and self.heater is not None
+            and HEAT_RANK[target] > HEAT_RANK[self.heater]
+        ):
+            failures.append("override_about_to_end")
+        # Returning the heater from an ended override to a lower state is
+        # never held back by the daily limits, like a park.
+        restoring = (
+            self.override_restore_from is not None
+            and self.heater is not None
+            and HEAT_RANK[target] < HEAT_RANK[self.heater]
+        )
+        if target != OFF and not restoring:
             # A park (OFF) is never held back by either limit.
             sent = len(self.commands)
             if reason in OPTIONAL_REASONS:
@@ -1033,7 +1403,7 @@ class Controller:
         used = self.requests_last_24h(now)
         if used is None:
             failures.append("request_accounting_unavailable")
-        elif used >= cfg.max_requests_per_day and target != OFF:
+        elif used >= cfg.max_requests_per_day and target != OFF and not restoring:
             failures.append("daily_cloud_request_budget_reached")
         elif (
             used is not None
@@ -1105,7 +1475,45 @@ class Controller:
         self.intent = asdict(intent)
         self.commands.append(_iso(obs.now))
         self.state, self.reason = CONFIRMING, f"confirming_{want.state}"
+        self._note_published(want.state)
         effects.append(Effect("publish", key=intent.id, topic=cfg.command_topic, payload=payload))
+
+    def _mark_applied(self, state: str | None) -> None:
+        record = self.active_override()
+        if record is not None and state == (NORMAL if record["target_c"] == 62 else STORAGE):
+            record["applied"] = True
+
+    def _note_published(self, target: str) -> None:
+        record = self.active_override()
+        if record is not None and target == (NORMAL if record["target_c"] == 62 else STORAGE):
+            record["sent"] = True
+
+    def restore_for_policy(self) -> bool:
+        """Whether the policy should plan as a return from an ended override.
+        While a command normal operation decided is confirming, it plans as
+        usual: that confirmation ends the restore."""
+        if self.override_restore_from is None:
+            return False
+        return (
+            self.state != CONFIRMING
+            or self.intent is None
+            or self.intent.get("reason") == OVERRIDE_REASON
+        )
+
+    def _track_override(self, want: Want | None) -> None:
+        """Record what the confirmed heater state says about overrides."""
+        current = self.heater
+        if current is None:
+            return
+        self._mark_applied(current)
+        if self.override_restore_from is None:
+            return
+        # Restored once the heater is lower, or normal operation itself wants
+        # the state it is in (the pre-peak reservation is not such a choice).
+        if HEAT_RANK[current] < HEAT_RANK[self.override_restore_from] or (
+            want is not None and want.state == current and want.reason != "peak_command_reserved"
+        ):
+            self.override_restore_from = self.override_restore_since = None
 
     def publish_failed(self, now: datetime) -> list[Effect]:
         """The executor could not hand the message to MQTT. Never retried."""
@@ -1126,7 +1534,9 @@ class Controller:
         self, obs: Observation, want: Want, cfg: ControllerConfig, effects: list[Effect]
     ) -> None:
         now = obs.now
-        if not self.enabled and not (self.fault or self.protective_exit):
+        if not self.enabled and not (
+            self.fault or self.protective_exit or self.override_restore_from
+        ):
             self.parked_off_restore_since = None
             self.cloud_problem_since = self.peak_lockout_since = None
             for key in list(self.alerts):
@@ -1334,6 +1744,7 @@ class Controller:
         started = _dt(self.guest_started)
         if (
             self.guest_active(now)
+            and not self.holiday_active(now)
             and started is not None
             and now - started >= GUEST_ALERT_AFTER
             and self.state
@@ -1346,16 +1757,31 @@ class Controller:
             alerts.append(
                 (
                     "guest_mode_not_applied",
-                    "Hot water: 12hr Override not applied",
-                    f"The 12hr Override wants Manual at {self.guest_target_c} °C but the controller could not "
+                    "Hot water: override not applied",
+                    f"The hot water override wants Manual at {self.guest_target_c} °C but the controller could not "
                     f"apply it ({detail}). {RECOVERY['guest_mode_not_applied']}",
                 )
             )
+        ended = _dt(self.override_restore_since)
+        # The key must not start with an event prefix: this alert stands until resolved.
+        if (
+            ended is not None
+            and now - ended >= RESTORE_ALERT_AFTER
+            and not self.guest_active(now)  # a running override has its own alert
+        ):
+            detail = ", ".join(self.gate_failures) or self.reason
+            alerts.append(
+                (
+                    "heater_not_restored",
+                    "Hot water: heater not yet returned from an override",
+                    f"Still waiting to leave the override temperature ({detail}). "
+                    f"{RECOVERY['heater_not_restored']}",
+                )
+            )
         if not self.enabled:
-            alerts = [alert for alert in alerts if alert[0] == "protective_exit_unresolved"]
-            self.active_alerts = [
-                key for key in self.active_alerts if key == "protective_exit_unresolved"
-            ]
+            kept = ("protective_exit_unresolved", "heater_not_restored")
+            alerts = [alert for alert in alerts if alert[0] in kept]
+            self.active_alerts = [key for key in self.active_alerts if key in kept]
             self.cloud_problem_since = self.peak_lockout_since = None
         notified = {key for key, _, _ in alerts}
         for key, title, message in alerts:

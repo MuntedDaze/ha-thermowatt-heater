@@ -28,8 +28,8 @@ WHY = {
     "peak_solar_qualified": "Experimental solar heating during peak is qualified by local measurements.",
     "solar_opportunity_import": "Sustained grid import ended optional solar heating.",
     "solar_measurement_unavailable": "Required solar measurements are unavailable; withdraw optional heating.",
-    "guest_mode": "The owner's 12-hour comfort override is active.",
-    "12hr_override": "The owner's 12-hour comfort override is active.",
+    "guest_mode": "The owner's hot water override is active.",
+    "12hr_override": "The owner's hot water override is active.",
     "holiday": "Holiday mode is active.",
     "owner_override": "An owner change or deliberate hold has priority.",
 }
@@ -325,7 +325,7 @@ def build(runtime, now, ha_version="unknown"):
     report = {
         "schema": 1,
         "versions": {
-            "controller": "0.18.5",
+            "controller": "0.19.0",
             "bridge": attrs.get("bridge_version")
             if attrs.get("bridge_version") in {"1.3.17", "1.4.0", "1.4.1", "1.5.0", "1.5.1"}
             else "unreported",

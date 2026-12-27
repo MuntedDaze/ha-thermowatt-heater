@@ -31,10 +31,15 @@ A change reversed entirely between reads can be missed. Use Hold for deliberate
 intervention. Automatic OFF stops new routine commands, not an already-sent
 command or the physical electricity supply.
 
-**12hr Override62°C** requests Manual62 for12 hours, including peak, unless
-cancelled. Expiry/cancellation reassesses the permitted policy. An already-active
-legacy70 override keeps its target and expiry; a new press selects62. Unresolved
-commands are reconciled, not replaced or replayed. Holiday dates use the household
+**Hot water overrides** (Hot water page, or the `thermann_shadow` actions) hold 62 or
+70 °C for 30 minutes to 24 hours, now or on a chosen date. You choose what the heater
+may use: a free electricity window, or paid grid heating including peak. The **12hr
+Override62°C** button still works and means paid grid heating. Surplus solar needs no
+override; the automatic boost already uses it. The heater has no timer of its own: if
+Home Assistant, the cloud or the command fails when an override ends, it stays at that
+temperature, sometimes until you act. Details:
+[OVERRIDES.md](../OVERRIDES.md). An already-active legacy70 override keeps its target
+and expiry. Unresolved commands are reconciled, not replaced or replayed. Holiday dates use the household
 zone; departure parks OFF and return reassesses. Owner holds and faults retain
 their precedence. Existing entity IDs remain unchanged.
 

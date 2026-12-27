@@ -132,16 +132,11 @@ section shows both totals. (A device whose own day does not start at Hobart midn
 * **Allocated when consumed:** every statistics bucket (5 minutes for the last ~10 days, 1 hour before that) is
   assigned to the tariff in force at the start of that bucket, not the current tariff. Windows are hour-aligned,
   so allocation is exact at these resolutions.
-* **Rates in one place:** `device_energy.rates` in `homeowner/home_mapping.yaml` (currently off-peak **$0.1419** and
-  peak **$0.1907** per kWh). The list is **append-only**: when prices change, add an entry with its `effective_from`
-  date; earlier periods keep the rate that applied then, so history is never silently recalculated. Every entry
-  is validated (finite, non-negative prices; a real `YYYY-MM-DD` date; no duplicate dates), by the generator and again by
-  the card.
-* **Assumed historical rates:** only the *current* prices are confirmed, not the date they started, so the owner
-  entry has `effective_from: null`. Costs for any period before a dated entry (here: all of them) are valued at the
-  earliest listed price and marked **≈** with an explanatory note; they are **not verified historical costs**. kWh
-  are never affected. If no rate is configured the card shows kWh and withholds cost (never $0). Once the start date
-  of the current prices is known, put it in the entry: periods from that date become verified.
+* **One dated price list, shared by every money figure:** current prices are set on the Thermowatt controller; the
+  dashboard keeps the dates. See [Tariffs](#tariffs) below.
+* **Days before the first confirmed date** are valued at the earliest listed price and marked **≈**: they are **not
+  verified historical costs**. kWh are never affected. If no price exists the card shows kWh and withholds cost (never
+  $0).
 * **Estimated tariff-valued operating costs, not Aurora charges.** No daily supply charge, no solar feed-in credit,
   and no assumption that device energy came from the grid (there is no device-level solar attribution). Household
   grid spending remains separate on the Energy view.
@@ -239,19 +234,46 @@ generation in those hours is physically reasonable for solar, but it would chang
 is left as a separate, explicit decision. The Home page "Imported/Exported today" figures already show a lower bound (`≥`)
 when a day is not fully covered.
 
-## Cost figures: tariff-valued estimates, and the rates they use
+## Tariffs
 
-Costs are **estimated tariff-valued operating costs** (consumption times the peak or off-peak price in force when it
-was used). They are **not Aurora charges**: no supply charge, no feed-in credit, no assumption that the energy was
-bought from the grid. They are labelled "estimated" and, because the date the current prices started has not been
-confirmed (`effective_from: null`), every historical figure is shown with `≈` as an **assumed** rate.
+Aurora **Residential Time of Use (Tariff 93)**, confirmed by the owner from 4 November 2026
+(AUD, GST included; the feed-in credit carries no GST):
 
-**Please check the prices:** `homeowner/home_mapping.yaml` lists off-peak $0.1419 and peak $0.1907 per kWh for this
-card, while the Thermowatt controller's own tariff settings (`custom_components/thermann_shadow/config.py`, used for
-heater economics) are off-peak $0.1702 and peak $0.361878. The two sets of prices disagree and I cannot verify either
-against your Aurora account. They are left as they are, and the costs stay labelled as assumptions until you confirm
-the correct rates and the date they started (then add an entry with that `effective_from`).
+| Price | Rate |
+| --- | --- |
+| Peak import | 0.361878 per kWh |
+| Off-peak import | 0.170200 per kWh |
+| Solar feed-in credit | 0.092760 per kWh |
+| Daily supply charge | 1.723469 per day |
 
+Peak is Monday to Friday 07:00–10:00 and 16:00–21:00 **standard time** (in daylight saving 08:00–11:00 and
+17:00–22:00 on the clock); everything else, weekends included, is off-peak. No public-holiday exception is applied.
+
+**Where each thing is set**
+
+| What | Set it | Used by |
+| --- | --- | --- |
+| Current peak, off-peak and feed-in prices; peak times | Thermowatt controller settings (Energy page → Tariff → tap a price, or *Controller settings*) | heater decisions and the dashboard |
+| Start date of a price, supply charge, earlier prices | Energy page → **Record a tariff change** (administrators) | dashboard money only |
+| EMHASS import prices | its own copy, `load_cost_forecast` in `configuration.yaml`, and its options | EMHASS only |
+
+**When Aurora changes your prices:** set the new prices on the controller, record the change with its first day
+(the form starts from the controller's prices), and update EMHASS. Records are kept in Home Assistant's shared
+storage, are included in Home Assistant backups and apply to every device. Earlier periods keep their prices. A record
+with the same date replaces it; a mistaken record can be removed under *Tariff history*.
+
+If you put a **new** price on the controller and have not recorded it, today uses the controller's price marked `≈`,
+earlier days keep the recorded price, and the card says so. If the controller still holds an older recorded price
+(you recorded a change but have not updated it), the recorded price is used and the card asks you to check. A change of **peak
+times** also needs the dashboard regenerated (`energy_monitoring/entity_map.yaml`); until then the card warns that
+they differ.
+
+**Variable energy and estimated total** are kept apart. *Net energy* = export credit − import cost. *Est. total* = net
+energy − supply charge, counted once per local calendar day including today. Payments, rebates, concessions and
+account credit are not part of either.
+
+**Checking against a bill:** the dashboard prices what Home Assistant recorded from the inverter or meter, so it
+differs from a retailer's bill wherever recording has gaps or that meter differs from the retailer's.
 
 ## Periods, coverage and the subset balance (December 2026)
 
@@ -272,8 +294,9 @@ only ever summed over whole hours.
   household use beyond the measurement error withholds the unmeasured figure with the reason.
 * **The hour in progress is provisional** and kept out of the diagram; it is shown on its own line.
 * **Costs** are variable energy only. Import cost uses the peak/off-peak rates (≈ marks an assumed start date).
-  Export credit appears **only** when a feed-in rate is configured (`device_energy.export_rates` in the mapping, same
-  shape as `rates`); otherwise it says so. Net = import cost minus export credit, only when both exist. None of it is a bill.
+  Export credit appears **only** when a feed-in price exists (`device_energy.export_rates` in the mapping, same shape as
+  `rates`, or the controller's verified feed-in setting); otherwise it says so. Net = export credit minus import cost
+  (negative = money spent), only when both exist. None of it is a bill.
 
 Custom date ranges use the hourly history configured by `device_energy.history_months`. The device detail still
 shows Recorder lifetime energy when available. A disagreement where the Recorder lifetime result falls below known

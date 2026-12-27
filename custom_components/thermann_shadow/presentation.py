@@ -65,6 +65,11 @@ HELP = {
         "Why heating is waiting",
         "Technical blocking reason; Copy diagnostic report explains the current plan and safeguards.",
     ),
+    "override_status": (
+        "Hot water override",
+        "Owner override: active, scheduled or none, with its permission and times. "
+        "The heater has no timer of its own.",
+    ),
     "policy_state": (
         "Requested heater mode",
         "Policy's intended mode, subject to owner holds, faults and confirmed exact-prior commands.",
@@ -193,7 +198,7 @@ REASON_TEXT = {
         "Automatic control is paused because you put the heater on Hold or changed it outside the controller."
     ),
     "owner_hold": "Automatic control is paused because Hold is switched on.",
-    "12hr_override": "Your 12-hour override is in control.",
+    "12hr_override": "Your hot water override is in control.",
     "holiday": "Holiday mode is active. Heating is switched off.",
     "peak_command_reserved": "Keeping a cloud command available for the upcoming peak period.",
     "cloud_or_freshness_gate": (
@@ -293,6 +298,7 @@ REASON_TEXT = {
     "daily_cloud_request_budget_reached": "Daily Thermann cloud request budget has been reached.",
     "daily_command_limit_reached": "Daily optional heater command limit has been reached.",
     "daily_essential_command_limit_reached": "Daily essential heater command limit has been reached.",
+    "override_about_to_end": "The override ends too soon to be worth starting to heat.",
     "forecast_unavailable": "Solar and load forecast is unavailable.",
     "four_state_commands_not_qualified": "Heater command states have not been commissioned yet.",
     "heater_meter_unavailable": "The commissioned hot water circuit meter is unavailable.",
