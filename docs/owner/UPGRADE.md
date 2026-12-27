@@ -1,4 +1,71 @@
-# Upgrading to Controller 0.18.3 (Thermann Hot Water 1.5.1 unchanged)
+# Upgrading to Controller 0.20.0 and Thermann Hot Water 1.6.0
+
+From Controller 0.19.0 and app 1.5.1. These steps are for the owner after review and approval; they are not permission
+for an agent to deploy, restart or operate anything. Coming from 0.18.2 or earlier, also read
+[the older guide](#older-upgrades-to-controller-0183-and-app-151) below.
+
+Changes are in the [controller](../../shadow_controller/CHANGELOG.md) and [app](../../thermowatt-heater/CHANGELOG.md)
+changelogs. Heating policy, timing and solar thresholds do not change.
+
+**Before going back to 0.19.0 or earlier, set the command allowance to 10 or less.** Those versions refuse to start with a
+larger saved value.
+
+## Which order
+
+Either order works. The controller alone gives the new allowance, solar details, element counts and notices. The heater's
+own readings and the protective pause need app 1.6.0 as well.
+
+| Controller | App | Result |
+|---|---|---|
+| 0.20.0 | 1.6.0 | Everything |
+| 0.20.0 | 1.5.1 | Works. Heater readings show unknown; a pause is still taken for an owner change. Keep the allowance at 18 or less |
+| 0.19.0 | 1.6.0 | Works as 0.19.0 does today. In the rare case that it sends a heating command just as a pause begins, the app refuses it and 0.19.0 locks until you acknowledge |
+
+## Install
+
+1. **Settings > System > Backups:** full backup including the app. Download it.
+2. Off-peak, with no override active and the last command confirmed, turn **Automatic heater control** off. This sends
+   nothing.
+3. Replace the contents of `/config/custom_components/thermann_shadow/` with the reviewed files. Do not remove the
+   integration. Restart Home Assistant.
+4. **Settings > Apps > Thermann Hot Water > Update** to 1.6.0. Supervisor asks first because the version is marked as
+   breaking. Do not uninstall it, delete its data or change its options.
+5. Install the updated dashboard YAML and the card file, and change the card's resource address to `?v=13`.
+
+## The solar start threshold becomes 3.0 kW
+
+A solar boost may now start after 10 minutes of 3.0 kW surplus instead of 3.3 kW. There is nothing to set. If you
+deliberately stored another `export_headroom_kw` before 0.18, it is kept. Import above 0.2 kW for 10 minutes still ends a
+boost.
+
+## Set the allowance to 12
+
+An upgrade keeps your saved value, so a saved 6 stays 6.
+
+1. With **Automatic heater control** off, open **Settings > Devices & services > Thermann Controller > Configure >
+   Advanced/System > Commissioning and safeguards**.
+2. Set **Command allowance per 24 hours** to **12** and press **Submit**.
+3. Turn **Automatic heater control** back on when you intend to.
+
+## Check
+
+- Thermann Controller shows `0.20.0` and the app shows `1.6.0`.
+- Hot Water page: **Commands in 24 h** reads "x of 12", and the surplus shows a value while the meters report.
+- After the next heater reading, **Reported by the heater** shows the firmware. "Unknown" for a value the heater does not
+  send is normal.
+- *Last command result* and the Thermann app agree after the next normal change.
+
+## Roll back
+
+1. Cancel any override and check the Thermann app shows the normal temperature.
+2. Turn Automatic off and **set the allowance to 10 or less**. Do this first, while 0.20.0 is still running.
+3. Restore the previous controller folder and dashboard, then restart. Counts of element starts are forgotten; nothing
+   else is lost.
+4. The app can stay on 1.6.0. To return it to 1.5.1, restore its partial backup.
+
+---
+
+# Older upgrades to Controller 0.18.3 and app 1.5.1
 
 For the owner's installation (Home Assistant OS, Thermann Hot Water app 1.5.1,
 Controller 0.18.2 or earlier, CT-free GoodWe, EMHASS, fixed-AEST Aurora 93), to

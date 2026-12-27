@@ -4,7 +4,7 @@ import json
 import re
 
 from .model import Settings, Tariff, number, validate_tariffs, validate_settings
-from .solar import SOLAR_START_HEADROOM_KW
+from .solar import FORMER_SOLAR_START_HEADROOM_KW, SOLAR_START_HEADROOM_KW
 
 DOMAIN = "thermann_shadow"
 # Legacy IDs remain solely for migration and documented household examples.
@@ -68,7 +68,7 @@ DEFAULT_OPTIONS = {
     "weekend_peak": False,
     "tariff_periods": '[{"days":[0,1,2,3,4],"start":"00:00","end":"07:00","kind":"off_peak"},{"days":[0,1,2,3,4],"start":"07:00","end":"10:00","kind":"peak"},{"days":[0,1,2,3,4],"start":"10:00","end":"16:00","kind":"off_peak"},{"days":[0,1,2,3,4],"start":"16:00","end":"21:00","kind":"peak"},{"days":[0,1,2,3,4],"start":"21:00","end":"00:00","kind":"off_peak"},{"days":[5,6],"start":"00:00","end":"00:00","kind":"off_peak"}]',
     "controller_command_topic": "",
-    "controller_max_commands_per_day": 6.0,
+    "controller_max_commands_per_day": 12.0,
     "controller_confirmation_timeout_minutes": 65.0,
     "controller_max_requests_per_day": 220.0,
     "controller_notify_service": "",
@@ -203,7 +203,7 @@ NEXT_RANGES = (
 )
 
 CONTROLLER_BOUNDS = {
-    "controller_max_commands_per_day": (4, 10),
+    "controller_max_commands_per_day": (4, 24),
     "controller_confirmation_timeout_minutes": (35, 120),
     "controller_max_requests_per_day": (160, 400),
 }
@@ -258,10 +258,10 @@ def _periods(raw, rates, clock, zone="Australia/Hobart"):
 def solar_start_headroom_kw(options) -> float:
     """Export headroom above element power for a solar start (decision D3).
 
-    The agreed value is the constant SOLAR_START_HEADROOM_KW (0.3 kW: 3.3 kW for
+    The agreed value is the constant SOLAR_START_HEADROOM_KW (none: 3.0 kW for
     the 3 kW element). Only an installation whose stored pre-0.18 value differed
-    keeps that value (migrate_0_18_0), so the upgrade cannot silently change
-    solar qualification; diagnostics report which basis applies.
+    from the 0.3 kW default keeps it (migrate_0_18_0), so an upgrade cannot change
+    a deliberately chosen value; diagnostics report which basis applies.
     """
     value = options.get("export_headroom_kw")
     return SOLAR_START_HEADROOM_KW if value is None else number(value)
@@ -475,7 +475,7 @@ def migrate_0_18_0(options):
     Restore/undo snapshot entries for retired keys move with them.
 
     Decision D3: a valid stored ``export_headroom_kw`` that differs from the
-    agreed 0.3 kW stays active (top level), so solar qualification is not changed
+    former 0.3 kW default stays active (top level), so a chosen value is not changed
     silently; the caller logs it and diagnostics report it.
     """
     result = dict(options)
@@ -487,7 +487,11 @@ def migrate_0_18_0(options):
             value = number(result["export_headroom_kw"])
         except (TypeError, ValueError, OverflowError):
             value = None
-        if value is not None and 0 <= value <= 3 and abs(value - SOLAR_START_HEADROOM_KW) > 1e-9:
+        if (
+            value is not None
+            and 0 <= value <= 3
+            and abs(value - FORMER_SOLAR_START_HEADROOM_KW) > 1e-9
+        ):
             kept = value
     moved = []
     for key in sorted(RETIRED_OPTIONS):

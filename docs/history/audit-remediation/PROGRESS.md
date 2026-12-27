@@ -36,7 +36,7 @@ all accompanying evidence read from `.audit-2026-11-15/REVIEW_REPORT.md`,
 `test_adv_review.py`, `adv_output.txt` and `week_replay_summary.txt`. Preserve
 those independent files, PR36 at 6494913 and all older draft heads.
 
-Worktree: `C:/Users/jacob/Documents/ChatGPT/ha-thermowatt-heater`, new isolated
+Worktree: `C:/Users/<user>/Documents/ChatGPT/ha-thermowatt-heater`, new isolated
 branch `codex/audit-remediation-normal-install`. Fable remains separately at
 `.../ha-thermowatt-heater-fable`, branch `fable/thermann-energy-dashboard`, 4c078f0.
 Owner untracked audit and uv.lock are untouched. No live access/merge/install/
@@ -94,6 +94,6 @@ GitHub main/default branch were verified at04a8d3d on15 November; main and Fable
 all preserved heads and final mergeability before reporting readiness; merge
 requires separate owner approval. No public release/licence work.
 
-Python: C:/Users/jacob/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe;
+Python: C:/Users/<user>/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe;
 PYTHONPATH absolute .test-deps. Git mutations require approved tool escalation.
 Never print embedded app key or private audit payloads. No subagents requested.

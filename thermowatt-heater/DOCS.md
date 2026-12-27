@@ -2,7 +2,7 @@
 
 *Unofficial community software, not a Thermann product. Formerly "Thermowatt Smart Boiler": only the display name changed; the app slug, options, MQTT topics and entity IDs are the same.*
 
-Reads a Thermann / Thermowatt water heater from the MyThermowatt cloud (the API used by the Thermann Control app) and publishes it to Home Assistant over MQTT. Optionally, it accepts a closed set of guarded OFF / Manual 45 / 62 / 70°C transitions from the Thermann Controller. Version 1.5.1 keeps the single Smart/Fixed polling option (with automatic fixed 30-minute fallback), explicit backoff command refusals (never silently discarding queued commands), and no longer accepts obsolete 1.3.11 command forms. Requirements: [operating policy](../docs/OPERATING_POLICY.md); updating: [upgrade guide](../docs/owner/UPGRADE.md). Existing credentials, guards, IDs and command settings are preserved. No live installation or physical behaviour is verified by development; public distribution is deferred.
+Reads a Thermann / Thermowatt water heater from the MyThermowatt cloud (the API used by the Thermann Control app) and publishes it to Home Assistant over MQTT. Optionally, it accepts a closed set of guarded OFF / Manual 45 / 62 / 70°C transitions from the Thermann Controller. Version 1.6.0 passes on more of what the heater already reports, recognises its protective pause, and allows 36 pre-command readings a day; cloud requests, polling, sign-in and options are unchanged from 1.5.1. Requirements: [operating policy](../docs/OPERATING_POLICY.md); updating: [upgrade guide](../docs/owner/UPGRADE.md). Existing credentials, guards, IDs and command settings are preserved. No live installation or physical behaviour is verified by development; public distribution is deferred.
 
 **Defaults are safe:** cloud access off, commands off; Smart polling with a fixed 30-minute fallback.
 
@@ -27,7 +27,7 @@ auth_retry_generation: 0
 | `command_policy` | `automation` (default) accepts only the exact-prior transition allowlist below and refuses everything else before a cloud request. `legacy` is the owner's manual-control protocol (plain modes and temperature writes, for example from the Home Assistant water-heater card); only choose it deliberately. |
 | `cloud_polling` | `smart` (default, the single normal mode): reads when the Thermann Controller's expiring plans say a reading is useful (up to 8 hours apart for a confirmed quiet 45 or OFF overnight); the controller follows this choice automatically. Whenever no valid plan is in force — startup, communication problems, a missing or rejected plan, scheduler failure — reads are clock-aligned every 30 minutes. `fixed`: recovery only, always every 30 minutes. Neither changes command freshness, confirmation, request protections or authentication locks. |
 | `min_cloud_retry_minutes` | First wait after an ordinary cloud error, 5–1440 minutes (default 60). Repeated errors double it, up to 24 hours. A success resets it. |
-| `on_demand_refresh_enabled` | Optional read-only refresh on `P/<serial>/refresh`, at most one read per 5 minutes. Off by default; the controller does not need it. |
+| `on_demand_refresh_enabled` | Optional read-only refresh on `P/<serial>/refresh`, at most one read per 5 minutes. Off by default. The controller works without it. With it, a protective pause that ends in a peak is noticed sooner (at most three extra reads per pause). |
 | `auth_retry_generation` | Increase by one to allow **one** new authentication attempt after a lock (see below). 0 starts locked. |
 
 Options are read from `/data/options.json` (`!secret` works). Credentials are never logged or passed on the command line.
@@ -37,6 +37,8 @@ Options are read from `/data/options.json` (`!secret` works). Credentials are ne
 - **Water heater:** current reading, target, and mode (`off`, `eco`, `performance` = Manual; Schedule and Holiday show as unknown).
 - **Vendor mode sensor:** Manual, Schedule, Eco, Holiday, Off, or Unknown, with the raw `Cmd` and `WaterHeaterSts` as attributes. On the tested heater OFF is `Cmd` 8; `Cmd` 16 is also treated as OFF.
 - **Diagnostics:** last successful poll, status age, cloud health, last error, request counts, and command state (`commands_enabled`, `command_policy`, `last_command`).
+- **Extra heater readings (1.6.0):** a `telemetry` attribute on the vendor mode sensor, taken from the status reply that is already read: volatile and non-volatile error codes, surrounding air temperature, Wi-Fi signal, the heater's own target, firmware versions, and `protective_pause`. Every one is optional. A missing or malformed value is left out and never causes a poll error, a backoff or a lock.
+- **`protective_pause`:** only on firmware `07.00.09.06`, `true` when the heater shows Off (`Cmd` 8) together with non-volatile flag `0x02`, otherwise `false`. Based on another owner's measurements of two heaters, not on manufacturer documentation. On other firmware it is absent, meaning not known.
 - **"Heating" binary sensor:** always unknown. The status bit has no published definition. Use the controller's meter-based element state instead.
 
 The reading comes from a sensor near the **bottom** of the tank. It can drop sharply during a shower while the top is still hot, so it is not the temperature of all the water.
@@ -68,7 +70,7 @@ an older app version from a Manual 62°C state, read the
 [upgrade and rollback guide](../docs/owner/UPGRADE.md).
 
 How a command is carried out:
-1. **Fresh status first.** A command needs status no older than 60 s. If it is older, the bridge reads once first, after checking the policy, the command's age (≤ 30 s), the device, authentication, quota and backoff. It allows at most 24 such reads a day.
+1. **Fresh status first.** A command needs status no older than 60 s. If it is older, the bridge reads once first, after checking the policy, the command's age (≤ 30 s), the device, authentication, quota and backoff. It allows at most 36 such reads a day.
 2. **Sent once.** The command is recorded privately, then sent **once**, never repeated.
 3. **Confirmed from the heater's reported state.** The cloud reports changes late (about 2–63 s on the tested heater), so from 1.3.13 there is no read straight after the POST: the command is *awaiting confirmation* until one of two reads, at 60 s and 300 s (or any poll in between), decides it:
    - `observed_in_status`: confirmed;
@@ -111,6 +113,7 @@ Never delete `/data/auth_state.json`, and do not restore an old backup to "reset
 | `cloud_success_false`, `cloud_error_nonempty`, `cloud_result_missing`, `cloud_envelope_not_object`, `cloud_invalid_json` | The cloud returned an unusable response | Usually temporary; it retries after the backoff |
 | `refused_by_policy` | A command outside the allowlist | Expected; nothing was sent |
 | `refused_mode_mismatch`, `refused_target_mismatch` | The heater is not in the state the command expects (often an app change) | Check the app |
+| `refused_protective_pause` | The heater has paused itself, so a heating command was not sent | Wait; it normally resumes by itself. Check the air around the heater if it lasts for hours |
 | `not_confirmed_within_limit` | Sent once, not confirmed in 6 minutes | Check the app; nothing is repeated |
 
 Logs never contain credentials, tokens or response bodies.

@@ -1,4 +1,4 @@
-"""Actions for hot water overrides (docs/OVERRIDES.md).
+"""Actions for hot water overrides and holidays (docs/OVERRIDES.md).
 
 They record the owner's instruction; the controller's own evaluation and command
 gates decide what is sent to the heater.
@@ -16,7 +16,13 @@ from homeassistant.util import dt as dt_util
 from . import overrides as ov
 from .config import DOMAIN
 
-SERVICES = ("start_override", "schedule_override", "cancel_override")
+SERVICES = (
+    "start_override",
+    "schedule_override",
+    "cancel_override",
+    "set_holiday",
+    "cancel_holiday",
+)
 
 _WINDOW = {
     vol.Required("target_temperature"): vol.All(vol.Coerce(int), vol.In(ov.TARGETS)),
@@ -24,24 +30,41 @@ _WINDOW = {
     vol.Exclusive("duration_hours", "until"): vol.All(vol.Coerce(float), vol.Range(0.5, 24)),
     vol.Exclusive("end", "until"): cv.string,
     vol.Optional("reason", default=""): vol.All(cv.string, vol.Length(max=ov.REASON_LIMIT)),
+    vol.Optional("override_id"): cv.string,
 }
 SCHEMAS = {
-    "start_override": vol.Schema(_WINDOW),
-    "schedule_override": vol.Schema(
-        {**_WINDOW, vol.Required("start"): cv.string, vol.Optional("override_id"): cv.string}
+    "start_override": vol.Schema(
+        {
+            **_WINDOW,
+            vol.Optional("confirm", default=[]): vol.All(
+                cv.ensure_list, [vol.In(ov.CONFIRMATIONS)]
+            ),
+        }
     ),
+    "schedule_override": vol.Schema({**_WINDOW, vol.Required("start"): cv.string}),
     "cancel_override": vol.Schema({vol.Optional("override_id"): cv.string}),
+    "set_holiday": vol.Schema(
+        {vol.Optional("departure"): cv.string, vol.Required("return"): cv.string}
+    ),
+    "cancel_holiday": vol.Schema({}),
 }
 
 
 def _refused(code: str) -> ServiceValidationError:
-    return ServiceValidationError(f"Not done: {code.replace('_', ' ')}.")
+    return ServiceValidationError(ov.message(code))
 
 
 def _request(service: str, data: dict, zone: str) -> tuple[str, dict]:
     """The executor action and its arguments. Times without an offset are local."""
     if service == "cancel_override":
         return "cancel", {"override_id": data.get("override_id")}
+    if service == "cancel_holiday":
+        return "holiday_cancel", {}
+    if service == "set_holiday":
+        return "holiday", {
+            "start": ov.parse_when(data["departure"], zone) if "departure" in data else None,
+            "arrival": ov.parse_when(data["return"], zone),
+        }
     if "duration_hours" not in data and "end" not in data:
         raise ov.OverrideError("override_needs_a_duration_or_an_end")
     end = ov.parse_when(data["end"], zone) if "end" in data else None
@@ -49,8 +72,10 @@ def _request(service: str, data: dict, zone: str) -> tuple[str, dict]:
         "target_c": data["target_temperature"],
         "permission": data["permission"],
         "reason": data["reason"],
+        "override_id": data.get("override_id"),
     }
     if service == "start_override":
+        request["confirm"] = data["confirm"]
         if end is None:
             request["hours"] = data["duration_hours"]
         else:
@@ -60,7 +85,6 @@ def _request(service: str, data: dict, zone: str) -> tuple[str, dict]:
     request.update(
         start=start,
         end=end if end is not None else start + timedelta(hours=data["duration_hours"]),
-        override_id=data.get("override_id"),
     )
     return "schedule", request
 

@@ -284,7 +284,7 @@ def build():
                         "surplus make heating to 70 °C cheapest while still finishing by the "
                         "**soft target** (30 minutes before the peak). From the **latest start** "
                         "it heats on off-peak power regardless. The soft target is a planning "
-                        "buffer, not a shutdown. In a peak only measured solar (3.3 kW for 10 "
+                        "buffer, not a shutdown. In a peak only measured solar (3.0 kW for 10 "
                         "minutes) may heat. Manual 70 °C is the *setpoint*; the tank is reported "
                         "as reached only at 70 °C."
                     ),

@@ -261,7 +261,8 @@ def test_the_daily_backstop_never_holds_back_a_park():
     # have their own higher cap; see test_audit_regressions_0_9_1.py).
     d = ready(now)
     d.commands = [(now - timedelta(minutes=30 + i)).isoformat() for i in range(8)]
-    assert publishes(d.step(obs(now), want("storage", "peak_solar_qualified"), cfg())) == []
+    limited = cfg(max_commands_per_day=8)
+    assert publishes(d.step(obs(now), want("storage", "peak_solar_qualified"), limited)) == []
     assert "daily_command_limit_reached" in d.gate_failures
 
 

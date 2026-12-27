@@ -5,7 +5,7 @@ Last updated: 15 Nov 2026. Update this file at the end of each working session.
 ## Where the work lives
 
 - Branch: `fable/thermann-energy-dashboard`, cut from the audited baseline `1b29be1` (PR #27).
-- Worktree: `C:\Users\jacob\Documents\ChatGPT\ha-thermowatt-heater-fable`. **Not** the shared `ha-thermowatt-heater` directory, which Codex uses on `codex/smart-controller-next`.
+- Worktree: `C:\Users\<user>\Documents\ChatGPT\ha-thermowatt-heater-fable`. **Not** the shared `ha-thermowatt-heater` directory, which Codex uses on `codex/smart-controller-next`.
 - Files owned: `energy_monitoring/**`, `tests/test_energy_monitoring_*.py`, `tests/energy_template_shim.py`, `.github/workflows/energy-monitoring.yml`. Nothing else is touched.
 - Local test run (Python 3.11, shared `.test-deps` read-only):
   `PYTHONPATH=../ha-thermowatt-heater/.test-deps python3.11 -m pytest -p no:cacheprovider`

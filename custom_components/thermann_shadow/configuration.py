@@ -262,8 +262,8 @@ FIELDS = {
         "Commissioning gate, default off. Confirm only using real qualified measurements, never synthetic tests. Changing the power mapping, its commissioned units, tank capacity or element rating clears this gate.",
     ),
     "controller_max_commands_per_day": (
-        "Optional command budget per 24 hours",
-        "Whole commands in a rolling 24 hours; 6 is the existing starting value. Optional solar starts stop at this budget. Essential transitions have the existing extra allowance, and OFF is not blocked by this optional budget. This is not a new permission to issue commands.",
+        "Command allowance per 24 hours",
+        "Heater commands in any 24 hours, 4 to 24; 12 suits normal use. It guards against a runaway fault and is not a manufacturer limit. Every command counts. Solar starts stop at this number; required heating and overrides may go 6 further. Switching off, and lowering the heater after an override, are never stopped by it.",
     ),
     "controller_max_requests_per_day": (
         "Cloud request budget per 24 hours",
@@ -275,7 +275,7 @@ FIELDS = {
     ),
     "controller_notify_service": (
         "Phone notification service",
-        "Optional Home Assistant notify service name, for example mobile_app_jacobs_phone, without notify. in front. Blank keeps Home Assistant's persistent notifications only. Choose an existing notification service; saving this field sends no message.",
+        "Optional Home Assistant notify service name, for example mobile_app_my_phone, without notify. in front. Blank keeps Home Assistant's persistent notifications only. Choose an existing notification service; saving this field sends no message.",
     ),
 }
 for _key, _label in (

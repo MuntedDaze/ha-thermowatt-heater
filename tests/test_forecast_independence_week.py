@@ -117,10 +117,10 @@ def test_no_forecast_week_keeps_the_fixed_temperature_and_tariff_rules(runs):
         if local.weekday() < 5 and (local.hour >= 21 or local.hour < 7):
             assert target in ("Manual:45", "off"), (at, payload)  # overnight 45, no top-up
         if target == "Manual:70":
-            # Only measured surplus qualifies: PV must cover house 0.5 kW + 3.3 kW start.
+            # Only measured surplus qualifies: PV must cover house 0.5 kW + 3.0 kW start.
             for minutes in range(0, 11):
                 pv = week.weather((at - timedelta(minutes=minutes)).astimezone(m.HOBART))
-                assert pv - 0.5 >= 3.3 - 0.01, (at, minutes, pv)
+                assert pv - 0.5 >= 3.0 - 0.01, (at, minutes, pv)
     # 0.18.1: measured surplus alone still qualifies boosts without forecasts.
     assert any(p.startswith("Manual:70@") for _, p in sent)
     weekend = [(at, p) for at, p in sent if at.astimezone(m.HOBART).weekday() >= 5]

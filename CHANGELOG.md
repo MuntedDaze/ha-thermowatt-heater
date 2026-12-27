@@ -1,5 +1,54 @@
 # Changelog
 
+## Controller 0.20.0 and Thermann Hot Water 1.6.0 (not released)
+
+Apart from the solar start threshold below, heating policy, timing, polling, sign-in and restart behaviour are unchanged.
+
+- **Solar boost starts at 3.0 kW** of measured surplus held for 10 minutes (was 3.3 kW), in and out of peaks. The element can
+  draw slightly more, so a boost starting at the limit may import a little. Import above 0.2 kW for 10 minutes, lost readings
+  and the peak rules still end it, exactly as before.
+
+- **Command allowance:** default 12 in any 24 hours (was 6), adjustable from 4 to 24 (was 4 to 10). Required heating and
+  overrides may still go 6 further. A saved value is kept on upgrade. The app's allowance for a fresh reading before a
+  command rises from 24 to 36 a day so it cannot run out first. The allowance guards against a runaway fault; it is not a
+  manufacturer limit. **Before going back to 0.19.0, set it to 10 or less**, or that version will not start.
+- **Protective pause:** on firmware 07.00.09.06 the heater can switch itself off for a while in hot surroundings. This was
+  mistaken for someone changing it in the Thermann app, which stopped automatic control until resumed. The controller now
+  waits, sends no heating command, and carries on by itself afterwards. A real change by the owner still takes over. If the
+  heater starts again while heat is not wanted, up to three early readings per pause look for the end of it.
+- **Solar surplus** now shows in peaks and at weekends too, with how long it has lasted, the lowest recent value, what is
+  needed and everything that is holding a boost back.
+- **From the heater itself**, using the reply already read: error codes, antibacterial cycle, unsettled reading, remote
+  control, surrounding air temperature, Wi-Fi signal and firmware. Optional, and no extra cloud requests. The meanings come
+  from other owners, not the manufacturer. The antibacterial flag does not prove hygiene.
+- **Element starts and short bursts** over 24 hours, from the circuit meter. Counting only.
+- **Repairs notices** for conditions that need the owner: controller fault, app signed out, lost connection, heater not
+  returned from an override, circuit meter silent for an hour, and a pause longer than 4 hours. They clear by themselves.
+- **Scheduling an override:** the form checks times as you choose them. A start that has passed is never moved silently: it
+  offers *Activate now*, which keeps the finish. Expired, too short, too late and too soon after another command are each
+  explained, and the controller applies the same checks. A waiting override can be edited or started in its own place.
+  Before, a 30-minute window submitted seconds after its start was refused as too short.
+- **Starting an override now** asks first, and names it, if it would release Hold, end the pause after a change in the Thermann
+  app, replace a running override or end a holiday. The action takes these in `confirm`. The 12-hour button is unchanged.
+- **Override card:** *Scheduled*, *Due, waiting* and *Active* are separate, and an active override shows the heater target and the
+  element on their own lines, with the reason when the heater has not been changed yet. The form shows the length as you choose,
+  with the 30-minute minimum, and never changes a time. Requested target, confirmed target, water and element are labelled apart.
+- **While an override or holiday is in control,** the solar boost section says it is paused and by what, instead of "No decision has
+  been reported yet", and a confirmation names the override target instead of the solar boost target.
+- **Holiday on the Hot Water page:** leave now or book a departure, with a return date and time; change or cancel it. It is the
+  existing Holiday mode, which switches the heater Off. Heating starts again at 00:00 on the day of return (5 hours before a
+  return earlier than 05:00), so there is hot water. New actions `set_holiday` and `cancel_holiday`; the date entities still work.
+- **After a restart** the first decision is made from the new reading, not from the remembered heater setting. If the heater had been
+  changed meanwhile, the first command could be wrong. Alerts about possible heating are raised again. A confirmed
+  override is no longer reported as not applied while the first reading is awaited.
+- **Switching optional boost off** during a solar boost in a peak carries on at 62 °C as intended, without an Off in between.
+- **Forms:** Back and Escape close only the form, and a confirmation covers exactly what was shown.
+- **Home page:** the public files name the weather card *Local weather*. A private file outside the repository can set the name shown.
+- **Maintenance guide** for looking after the system: `docs/MAINTENANCE.md`.
+- **Hot Water page:** clearer wording for heater mode, thermostat, commands and requests. The card file changes: use `?v=13`.
+- Credit: error-code and status-flag meanings from [m4dm4xcy/ha-thermowatt-smart](https://github.com/m4dm4xcy/ha-thermowatt-smart)
+  (MIT). No code was copied.
+
 ## Controller 0.19.0: hot water overrides (not released)
 
 - Immediate and scheduled overrides to 62 or 70 °C for 30 minutes to 24 hours, each with an explicit heating
@@ -233,8 +282,8 @@ existing optional economics and command guards. Bridge runtime/version stays
 
 Bridge 1.3.17 is already installed and remains unchanged. The controller's
 completion changes and compatible in-place upgrade are documented in
-[its changelog](shadow_controller/CHANGELOG.md) and
-[the current guide](docs/history/completion/UPGRADE.md). No bridge version bump is needed.
+[its changelog](https://github.com/MuntedDaze/ha-thermowatt-heater/blob/main/shadow_controller/CHANGELOG.md) and
+[the current guide](https://github.com/MuntedDaze/ha-thermowatt-heater/blob/main/docs/history/completion/UPGRADE.md). No bridge version bump is needed.
 
 ## [1.3.17] - Independent-audit remediation (merged; owner-installed baseline)
 

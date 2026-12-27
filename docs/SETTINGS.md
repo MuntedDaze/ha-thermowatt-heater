@@ -377,11 +377,11 @@ Stored key: `learning_hardware_qualified`. Default: `False`. Allowed: On / Off. 
 
 Commissioning gate, default off. Confirm only using real qualified measurements, never synthetic tests. Changing the power mapping, its commissioned units, tank capacity or element rating clears this gate.
 
-### Optional command budget per 24 hours
+### Command allowance per 24 hours
 
-Stored key: `controller_max_commands_per_day`. Default: `6.0`. Allowed: 4–10. Units: none. Turn Automatic off before changing.
+Stored key: `controller_max_commands_per_day`. Default: `12.0`. Allowed: 4–24. Units: none. Turn Automatic off before changing.
 
-Whole commands in a rolling 24 hours; 6 is the existing starting value. Optional solar starts stop at this budget. Essential transitions have the existing extra allowance, and OFF is not blocked by this optional budget. This is not a new permission to issue commands.
+Heater commands in any 24 hours, 4 to 24; 12 suits normal use. It guards against a runaway fault and is not a manufacturer limit. Every command counts. Solar starts stop at this number; required heating and overrides may go 6 further. Switching off, and lowering the heater after an override, are never stopped by it.
 
 ### Cloud request budget per 24 hours
 
@@ -399,7 +399,7 @@ Minutes before an unconfirmed command fault-locks automatic control; 65 is the e
 
 Stored key: `controller_notify_service`. Default: ``. Allowed: as described. Units: none. Existing active-control guard applies where relevant.
 
-Optional Home Assistant notify service name, for example mobile_app_jacobs_phone, without notify. in front. Blank keeps Home Assistant's persistent notifications only. Choose an existing notification service; saving this field sends no message.
+Optional Home Assistant notify service name, for example mobile_app_my_phone, without notify. in front. Blank keeps Home Assistant's persistent notifications only. Choose an existing notification service; saving this field sends no message.
 
 ## Sensor mappings
 

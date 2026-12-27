@@ -27,6 +27,7 @@ HOBART = ZoneInfo("Australia/Hobart")
 MODE = "sensor.thermann_shadow_hot_water_operating_mode"
 START = "button.thermann_shadow_start_guest_mode_12_h"
 CANCEL = "button.thermann_shadow_cancel_guest_mode"
+NO_HOLIDAY = "button.thermann_shadow_cancel_holiday_mode"
 HOLD = "button.thermann_shadow_hold_heater_owner_override"
 RESUME = "button.thermann_shadow_resume_automatic_control"
 ACK = "button.thermann_shadow_acknowledge_controller_fault"
@@ -251,7 +252,7 @@ def test_home_is_one_tablet_fitted_card_in_a_panel_view(home):
     assert set(card["flow"]["today"]) == {"solar", "import", "export", "used", "status"}
     assert card["flow"]["today"]["used"] == "sensor.home_solar_used_directly_today"
     assert card["flow"]["today"]["status"] == "sensor.home_energy_status"
-    assert card["weather"] == {"entity": "weather.home", "name": "Rokeby, TAS"}
+    assert card["weather"] == {"entity": "weather.home", "name": "Local weather"}
     tiles = card["tiles"]
     assert [b["name"] for b in tiles["bathrooms"]] == ["Main Bathroom", "Ensuite"]
     assert tiles["lights"]["discover"] is False
@@ -507,7 +508,7 @@ def test_hot_water_view_has_one_override_control_and_one_hold_resume_control(nat
         a["target"]["entity_id"] for a in actions(hot) if a.get("perform_action") == "button.press"
     ]
     # one state-aware control each (a tile has the card and icon action): no duplicate big buttons
-    assert sorted(set(pressed)) == sorted([START, CANCEL, HOLD, RESUME])
+    assert sorted(set(pressed)) == sorted([START, CANCEL, HOLD, RESUME, NO_HOLIDAY])
     assert not [c for c in walk(hot) if c.get("type") == "button"]
     held, active, inert = [
         c for c in walk(hot) if c.get("type") == "conditional" and CONTROL in json.dumps(c)
@@ -636,8 +637,8 @@ def test_hot_water_summary_is_compact_and_plain_english():
     text = hot_water_text()
     assert text.splitlines()[0] == "# 52.4 °C"
     assert "updated 7 min ago" in text and "last poll 14:05" in text
-    assert "**Heater** Manual · target 62 °C" in text
-    assert "desired" not in text  # identical reported/desired values are shown once
+    assert "**Heater** Manual · confirmed target 62 °C" in text
+    assert "requested" not in text  # identical reported/desired values are shown once
     assert "**Control** Automatic" in text and "**Tariff** Off-peak" in text
     assert "**Solar boost** Idle" in text and "**Next** Wait for off peak" in text
     assert "next poll 14:30" in text
@@ -648,7 +649,7 @@ def test_hot_water_summary_is_compact_and_plain_english():
 
 def test_reported_and_desired_targets_both_show_when_they_differ():
     text = hot_water_text(**{"sensor.thermann_shadow_desired_thermostat_temperature": "45.0"})
-    assert "target 62 °C · desired 45 °C" in text
+    assert "confirmed target 62 °C · requested 45 °C" in text
 
 
 def test_override_expiry_shows_only_while_an_override_is_active():
@@ -766,7 +767,7 @@ def test_homeowner_profile_is_fully_mapped_and_verified(home):
     assert ent.unresolved == []
     assert "mapping needed" not in json.dumps(data)
     weather = view(data, "home")["cards"][0]["weather"]
-    assert weather == {"entity": "weather.home", "name": "Rokeby, TAS"}
+    assert weather == {"entity": "weather.home", "name": "Local weather"}
     # only the listed household lights: nothing is added by discovery
     lights = next(c for c in walk(data) if c.get("type") == LIGHTS)
     assert lights["discover"] is False and lights["exclude_label"] == "hide_from_dashboard"
@@ -845,6 +846,19 @@ def test_a_custom_profile_can_be_built_without_touching_the_committed_outputs(tm
     path.write_text(yaml.safe_dump(mapping), encoding="utf-8")
     rendered = build.render_profile(path)
     assert "weather.elsewhere" in rendered["home"] and "weather.home" not in rendered["home"]
+
+
+def test_private_details_come_from_a_file_outside_the_repository(tmp_path):
+    path = tmp_path / "dashboard.private.yaml"
+    path.write_text("place: Somewhere\n", encoding="utf-8")
+    public, private = build.render_profile(build.MAPPING), build.render_profile(None, path)
+    assert public["package"] == private["package"]
+    for key in ("home", "native"):
+        assert private[key] == public[key].replace("name: Local weather\n", "name: Somewhere\n")
+        assert private[key] != public[key]
+    path.write_text("plaice: Somewhere\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="plaice"):
+        build.render_profile(None, path)
 
 
 def test_power_flow_uses_verified_measured_entities_and_native_fallback_has_no_custom_card(
@@ -1551,7 +1565,8 @@ def test_hot_water_panel_is_large_type_plain_english(home):
     }
     by_label = {s["label"]: s for s in m["stats"]}
     assert (
-        by_label["Heater"]["value"] == "Manual" and by_label["Heater"]["detail"] == "Target 62 °C"
+        by_label["Heater mode"]["value"] == "Manual"
+        and by_label["Heater mode"]["detail"] == "Confirmed target 62\u00a0°C"
     )
     assert by_label["Tariff"]["value"] == "Off-peak" and by_label["Tariff"]["tone"] == "ok"
     assert by_label["Solar boost"]["value"] == "Idle"
@@ -1619,6 +1634,45 @@ def test_hot_water_panel_explains_element_boost_and_controller_from_controller_a
     }  # polling and command counts live on their own card
 
 
+def test_hot_water_panel_shows_solar_progress_and_the_heaters_own_thermostat(home):
+    data, ent = home
+    ids = {name: eid for eid, name in ent.thermowatt_names.items()}
+    progress = {
+        "current_kw": 4.4,
+        "lowest_kw": 2.3,
+        "required_kw": 3.3,
+        "qualified_minutes": 6,
+        "needed_minutes": 10,
+    }
+    states = {
+        **HW_STATES,
+        ids["Measured surplus excluding element"]: {"state": "4.2", "attributes": progress},
+        ids["Solar boost reason"]: {
+            "state": "sustained_full_solar_required",
+            "attributes": {
+                "why": "Waiting for surplus.",
+                "blockers": ["needs more surplus", "waiting for probe", "cooling down"],
+            },
+        },
+    }
+    groups = _hot_water_group_rows(panel_json(hot_status(data), states))
+    boost, element = groups["Solar boost"], groups["Heating element"]
+    assert boost["Surplus before the heater"]["value"] == "4.4 kW (needs 3.3)"
+    assert boost["Held at that level"]["value"] == "6 of 10 minutes"
+    assert boost["Lowest in 10 minutes"]["value"] == "2.3 kW"
+    assert boost["Also waiting for"]["value"] == "waiting for probe, cooling down"
+    assert (
+        element["Heater thermostat"]["value"]
+        == (
+            "Set to 62\u00a0°C. Heats when the bottom falls to about 54\u00a0°C"  # the unit never wraps alone
+        )
+    )
+    assert "Protective pause" not in element
+    states[ids["Heater protective pause"]] = "yes"
+    paused = _hot_water_group_rows(panel_json(hot_status(data), states))["Heating element"]
+    assert paused["Protective pause"]["tone"] == "warn"
+
+
 def test_hot_water_panel_does_not_show_stale_or_unexpected_units_as_live(home):
     card = hot_status(home[0])
     states = {
@@ -1658,9 +1712,9 @@ def test_hot_water_panel_reported_and_desired_targets_and_override_expiry(home):
     differ = panel_json(
         card, {**HW_STATES, "sensor.thermann_shadow_desired_thermostat_temperature": "45.0"}
     )
-    assert {s["label"]: s for s in differ["stats"]}["Heater"][
+    assert {s["label"]: s for s in differ["stats"]}["Heater mode"][
         "detail"
-    ] == "Target 62 °C · desired 45 °C"
+    ] == "Confirmed target 62\u00a0°C · requested 45\u00a0°C"
     active = panel_json(
         card,
         {
@@ -1971,15 +2025,22 @@ def test_hot_water_polling_card_shows_age_polls_and_collapses_old_faults(home):
     assert rows["Last command"]["value"] == "Confirmed"
     assert rows["Heating control problem"]["tone"] == "ok"
     # a previous acknowledged fault is secondary (collapsed); an ACTIVE fault is a visible row, never collapsed
-    assert [g["title"] for g in m["groups"]] == ["Previous acknowledged fault"] and m["groups"][0][
-        "collapsed"
-    ] is True
+    titles = [g["title"] for g in m["groups"]]
+    assert titles == [
+        "Previous acknowledged fault",
+        "Element activity in 24 h",
+        "Reported by the heater",
+    ]
+    assert all(g["collapsed"] for g in m["groups"])
+    # An app that reports nothing extra is shown as such, never as "no problem".
+    assert {r["value"] for r in m["groups"][2]["rows"]} == {"Not reported"}
+    assert m["groups"][0]["collapsed"] is True
     active = panel_json(
         card, {**states, "sensor.thermann_shadow_controller_fault": "command_not_applied"}
     )
     assert {r["label"]: r for r in active["rows"]}["Heating control problem"][
         "tone"
-    ] == "bad" and active["groups"] == []
+    ] == "bad" and "Previous acknowledged fault" not in [g["title"] for g in active["groups"]]
     stale = panel_json(card, {**states, "sensor.thermann_shadow_status_age": "58"})
     assert {r["label"]: r for r in stale["rows"]}["Heater status age"]["tone"] == "warn"
     blank = {r["label"]: r["value"] for r in panel_json(card, {})["rows"]}
@@ -2295,8 +2356,8 @@ def test_custom_controls_are_rule_for_rule_the_native_tiles(home, native):
     native_hw = {t for t in _native_taps(view(native[0], "hot-water")) if "settings" not in t[0]}
     native_system = _native_taps(view(native[0], "system"))
     # replaced on the custom page by the override card, which asks its own questions
-    replaced = {t for t in native_hw if t[1] in {START, CANCEL}}
-    assert {t[1] for t in replaced} == {START, CANCEL}
+    replaced = {t for t in native_hw if t[1] in {START, CANCEL, NO_HOLIDAY}}
+    assert {t[1] for t in replaced} == {START, CANCEL, NO_HOLIDAY}
     assert native_hw - replaced <= custom and native_system <= custom
     # the only extra custom actions are the optional evening-light schedules (with their confirmation)
     extra = custom - native_hw - native_system

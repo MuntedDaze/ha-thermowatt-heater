@@ -329,6 +329,60 @@ POLL_REUSE_SECONDS = 180
 PROACTIVE_REFRESH_AGE = 1200
 
 
+# Optional heater telemetry (1.6.0). These fields arrive in the SAME /status
+# reply as the four required ones, so reading them costs no request. They are
+# never required: a missing, malformed or absurd value is simply left out and can
+# never fail a poll, start a backoff or change what a command does.
+_FIRMWARE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,23}")
+# Firmware on which the high-ambient protective pause was observed (see DOCS.md).
+PAUSE_FIRMWARE = frozenset({"07.00.09.06"})
+PAUSE_BIT = 0x02  # NonVolatileErrors
+
+
+def _mask(value):
+    """A small non-negative integer bit mask, or None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or number != int(number) or not 0 <= number < 2**31:
+        return None
+    return int(number)
+
+
+def _within(value, low, high):
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and low <= number <= high else None
+
+
+def optional_telemetry(result):
+    """Validated optional /status fields only. Never raises."""
+    values = {
+        "volatile_errors": _mask(result.get("VolatileErrors")),
+        "non_volatile_errors": _mask(result.get("NonVolatileErrors")),
+        "ambient_c": _within(result.get("TAmb"), -40, 100),
+        "wifi_dbm": _within(result.get("Rssi"), -127, 0),
+        "heater_target_c": _within(result.get("T_dsrd"), 0, 100),
+    }
+    for name, key in (("firmware", "Tmec_SW_Version"), ("wifi_firmware", "Wifi_SW_Version")):
+        text = result.get(key)
+        values[name] = text if isinstance(text, str) and _FIRMWARE.fullmatch(text) else None
+    lasting = values["non_volatile_errors"]
+    if lasting is not None and values["firmware"] in PAUSE_FIRMWARE:
+        # The heater's own pause while its electronics are too hot: Off (Cmd 8)
+        # together with the flag. True or False only on firmware where this was
+        # observed; otherwise it is left out.
+        values["protective_pause"] = bool(lasting & PAUSE_BIT) and _mask(result.get("Cmd")) == 8
+    return {key: value for key, value in values.items() if value is not None}
+
+
 class MyThermowattBridge:
     API_KEY = _APP_API_KEY  # Existing embedded app identifier; never log it.
     BASE_URL = "https://myapp-connectivity.com/api/v1"
@@ -343,7 +397,9 @@ class MyThermowattBridge:
     # command, never sooner than this after any earlier status read of the
     # heater, and at most this many per rolling 24 hours.
     COMMAND_REFRESH_MIN_SPACING = 60
-    COMMAND_REFRESH_DAILY_LIMIT = 24
+    # 36 = the controller's highest allowance (24, plus 6 essential) and room for
+    # the OFF and restore commands that no command limit holds back.
+    COMMAND_REFRESH_DAILY_LIMIT = 36
 
     def __init__(
         self,
@@ -380,6 +436,7 @@ class MyThermowattBridge:
         self.command_state_path = self.data_dir / "command_state.json"
         self._load_command_state()
         self.last_success = {}
+        self.telemetry = {}
         self.last_error = safe_diagnostic(self.usage.last_error) if self.usage.last_error else None
         self.quota_signal = None
         self.cloud_health = "starting" if options.get("cloud_enabled", False) else "disabled"
@@ -794,7 +851,7 @@ class MyThermowattBridge:
             "state_topic": f"P/{serial}/STATUS",
             "value_template": "{{ value_json.result.vendor_mode | default('Unknown') }}",
             "json_attributes_topic": f"P/{serial}/STATUS",
-            "json_attributes_template": "{{ {'Cmd': value_json.result.Cmd, 'WaterHeaterSts': value_json.result.WaterHeaterSts, 'heating_status_verified': false} | tojson }}",
+            "json_attributes_template": "{{ {'Cmd': value_json.result.Cmd, 'WaterHeaterSts': value_json.result.WaterHeaterSts, 'heating_status_verified': false, 'telemetry': value_json.result.telemetry | default({})} | tojson }}",
             "availability": availability,
             "availability_mode": "all",
             "device": device,
@@ -856,7 +913,7 @@ class MyThermowattBridge:
             timestamp = self.last_success.get(serial)
             schedule = self.poll_schedule.summary(serial)
             payload = {
-                "bridge_version": "1.5.1",
+                "bridge_version": "1.6.0",
                 "last_successful_poll": datetime.fromtimestamp(timestamp, timezone.utc).isoformat()
                 if timestamp is not None
                 else None,
@@ -1179,6 +1236,7 @@ class MyThermowattBridge:
         safe["setpoint_valid"] = setpoint_valid
         # WaterHeaterSts is an opaque diagnostic value, not proven element feedback.
         safe["heating"] = None
+        self.telemetry[serial] = safe["telemetry"] = optional_telemetry(result)
         self.confirmed[serial] = (self.monotonic(), values)
         self.read_this_tick.add(serial)
         self.mqtt_client.publish(f"P/{serial}/STATUS", json.dumps({"result": safe}), retain=True)
@@ -1504,6 +1562,13 @@ class MyThermowattBridge:
         if payload in TRANSITIONS and kind == "MODE":
             target, prior = TRANSITIONS[payload]
             is_off, is_manual = mode in OFF_CODES, mode == 9
+            if prior == "off" and is_off and self.telemetry.get(serial, {}).get("protective_pause"):
+                # "Off" here is the heater's own pause, or at least includes it. A
+                # heating command could not be confirmed and would work against the
+                # protection. OFF and lowering commands are not affected.
+                LOG.warning("Heating command refused: the heater reports a protective pause.")
+                self._command_result(kind, payload, "refused_protective_pause", refresh=refresh)
+                return
 
             def shows(state):
                 return is_off if state == "off" else is_manual and observed == state

@@ -509,10 +509,11 @@ test("the refinement layer uses targeted recorder and history requests and never
   assert.deepEqual([...new Set([...layer.matchAll(/type: "((?:history|weather|recorder)\/[a-z_]+)"/g)].map((m) => m[1]))].sort(), ["history/history_during_period", "recorder/statistics_during_period", "weather/subscribe_forecast"]);
   assert.ok(layer.includes('type: "render_template"')); // read only: the same template subscription the markdown card uses
   const services = [...layer.matchAll(/callService\(([^,]+), ([^,]+),/g)].map((m) => `${m[1]}|${m[2]}`);
-  // Besides the configured actions, only the hot water override card calls services: the integration's own
-  // three override actions (start/schedule from its form, cancel after a confirmation).
-  assert.deepEqual(services, ['"thermann_shadow"|request.service', '"thermann_shadow"|"cancel_override"', "domain|service"].sort((a, b) => services.indexOf(a) - services.indexOf(b)));
-  assert.equal(services.length, 3);
+  // Besides the configured actions, only the hot water override and holiday card calls services, all through one
+  // function that refuses anything but the integration's own five actions.
+  assert.deepEqual([...services].sort(), ['"thermann_shadow"|service', "domain|service"]);
+  assert.ok(layer.includes('const HOT_WATER_ACTIONS = ["start_override", "schedule_override", "cancel_override", "set_holiday", "cancel_holiday"];'));
+  assert.ok(layer.includes("if (!HOT_WATER_ACTIONS.includes(service)) throw"));
   // the doors card has no control of any kind
   const doors = layer.slice(layer.indexOf("class ThermowattDoorsCard"), layer.indexOf("class ThermowattWeatherCard"));
   assert.ok(!doors.includes("callService") && !doors.includes("runAction"));

@@ -1,4 +1,4 @@
-# Hot water overrides
+# Hot water overrides and holidays
 
 An override is a time window with a **target** (Manual 62 or 70 °C) and a
 **heating permission**. It is part of the existing controller: the same policy,
@@ -29,12 +29,60 @@ override at 62 °C.
 
 Times without an offset are local. A time that daylight saving skips or repeats
 is refused. Windows are stored as instants, 30 minutes to 24 hours long, up to
-60 days ahead. A scheduled start more than 5 minutes in the past is refused; use
-`start_override` for something that should run now.
+60 days ahead. The form checks all of this as you choose; the controller checks it
+again.
+
+**A start that has passed is never moved for you.** If the finish is still ahead,
+the form says so and offers *Activate now*, which keeps the finish. If both have
+passed it is refused. A time inside the current minute counts as now. A waiting
+override can be edited without changing the start it is waiting on, and
+`start_override` with its `override_id` starts it now in its own place.
+
+**Starting now never ends something else silently.** If it would release Hold, end
+the pause after a change in the Thermann app, replace a running override or end a
+holiday, it is refused until that item is named in `confirm`; the form explains it
+and asks. A tick covers exactly what is on screen: if that changes while the form is
+open, it has to be read and ticked again. The 12-hour button keeps its meaning: it releases Hold and replaces a
+running override, and is refused during a holiday.
 
 No command **raises** the heater in the last 20 minutes of a window, so the
 command that lowers it again is not held back by the 15-minute command spacing.
-A scheduled window reached with less than 20 minutes left is marked missed.
+A scheduled window reached with less than 20 minutes left is marked missed, and a
+start now needs 20 minutes before the finish. If the heater was changed less than
+15 minutes ago, those 20 minutes count from the next possible change. The same goes
+for a schedule that starts within those 15 minutes, and for an edit of a waiting
+override: one that could never start is refused, not saved and then missed.
+
+## Holiday
+
+A holiday uses the controller's own Holiday mode, which has existed since 0.9: the
+heater is switched **Off** when you leave, and the normal policy takes over again.
+Since 0.20.0 it takes a departure and a return **time**, from the Hot water page or
+the actions `thermann_shadow.set_holiday` (also changes the one that is set) and
+`thermann_shadow.cancel_holiday`. The two date entities still work; they mean 00:00.
+
+* **Hot water when you are back.** Normal heating starts again at 00:00 on the day you
+  return, or 5 hours before a return earlier than 05:00. The usual overnight heat to
+  45 °C is then done by the morning, and the usual daytime heat follows. It is the
+  ordinary policy, so it still avoids weekday peaks. A tank that went cold needs about
+  3 hours of heating for 45 °C.
+* **Home sooner:** change the return to today and heating starts at once.
+* **At most 60 days**, one at a time, and never over an override: whichever is set first
+  must be changed first. Starting an override now during a holiday ends the holiday, and
+  asks first.
+* **Hold, a change in the Thermann app or a controller fault** come before a holiday. The
+  heater is then left as it is and the card says so.
+* **Home Assistant must be running** to switch heating back on. If it is not, the heater
+  stays Off and you come home to cold water; nothing is lost and it starts when Home
+  Assistant does.
+* **Hygiene and protection:** the Thermann guide says the antibacterial cycle and the
+  heater's protections run in every mode, Off included. The controller only selects Off
+  and changes none of them. While Off, the heater may therefore still use some power.
+
+**Why not the heater's own Holiday mode?** It exists, and would end by itself without Home
+Assistant. The app can read it but has never written it: the command and its date format
+come only from other owners, an unexplained change to and from that mode has been
+reported, and nothing has been tested on this heater. Off is confirmed on it every day.
 
 ## Precedence, highest first
 
@@ -53,11 +101,12 @@ has, and replaces the running one. A **scheduled** start never releases Hold.
 
 | Status | Meaning |
 |---|---|
-| pending | Scheduled. `blocked` says why it has not started inside its window. |
-| active | Running. `applied` becomes true once the heater confirms the target. |
+| restoring | Shown by the status sensor after the end, while the heater still has to be returned to normal. |
+| pending | Scheduled. Once its start is reached it is *due and waiting*, and `blocked` says why. |
+| active | Running, also when the heater already has the target (nothing is sent then). `applied` becomes true once the heater confirms the target; until then `waiting` says why not. |
 | completed | Ended as planned. |
 | cancelled | Cancelled, or replaced by a new immediate override. |
-| failed | The heater never confirmed the override's target. |
+| failed | The heater never confirmed the override's target, or nothing could be sent in time. |
 | missed | The window passed without starting. It is never run late. |
 
 ## Ending and recovery
@@ -70,7 +119,8 @@ has, and replaces the running one. A **scheduled** start never releases Hold.
   less than 15 minutes earlier delays the lowering command until then.
 * **Restoring is never blocked by the daily limits.** A command that lowers the
   heater after an override ignores the command and request budgets, as OFF does.
-  Command spacing, freshness, bridge and fault gates still apply.
+  Command spacing, freshness, bridge and fault gates still apply; the
+  [full list](OPERATING_POLICY.md#28-budgets-and-confirmation) is in the operating policy.
 * **The restore stays owed** until a confirmed heater state shows it: a command
   that was sent, refused or never confirmed does not end it. It is saved with the
   controller state, so it survives restarts, and it is kept while automatic
@@ -83,6 +133,9 @@ has, and replaces the running one. A **scheduled** start never releases Hold.
   restored.
 * **Cloud or bridge outage:** nothing is sent; when it returns the controller
   sends what is wanted *then*.
+* **Protective pause:** if the heater pauses itself, nothing is sent until it
+  resumes. The window is not extended. A restore stays owed until a reading after
+  the pause shows the heater lowered.
 * **Failed or unconfirmed command:** the existing fault lock applies. No retry.
   A locked controller does not restore until you press *Acknowledge*.
 

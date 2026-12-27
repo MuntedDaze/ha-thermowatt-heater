@@ -387,7 +387,7 @@ def test_an_override_whose_target_is_never_confirmed_is_failed():
     c.tick_overrides(now + HOUR)
     record = c.override_records[0]
     assert record["status"] == ov.FAILED
-    assert record["outcome"] == "heater_target_never_confirmed"
+    assert record["outcome"] == "no_command_could_be_sent"  # not "never confirmed": none was sent
 
 
 def test_the_pre_peak_reservation_does_not_end_a_restore():
@@ -516,9 +516,9 @@ def test_a_scheduled_start_in_the_past_is_refused():
     now = at(MON, 11, 30)
     c = ready(now)
     assert not schedule(c, now, at(MON, 11), at(MON, 14))
-    assert c.refusal == "override_start_in_the_past" and not c.override_records
+    assert c.refusal == "override_start_passed" and not c.override_records
     assert not schedule(c, now, now - 24 * HOUR, now + HOUR)
-    assert c.refusal == "override_start_in_the_past"
+    assert c.refusal == "override_start_passed"
 
 
 def test_a_record_that_cannot_be_acted_on_is_dropped_on_load():
@@ -624,7 +624,12 @@ def test_the_heater_is_never_left_at_the_boost_target_after_a_window(
         rig.executor.controller.gate_failures,
     )
     rig.run(end + 90 * MIN)
-    assert rig.tank.setpoint != 70 or rig.tank.mode == "Off"
+    # Only a solar boost of its own, qualified after the override, may be at 70 again.
+    assert (
+        rig.tank.setpoint != 70
+        or rig.tank.mode == "Off"
+        or rig.executor.controller.solar_session_active
+    )
     assert len(rig.executor.controller.commands) <= 5  # no command loop
     assert rig.executor.controller.override_restore_from is None
 

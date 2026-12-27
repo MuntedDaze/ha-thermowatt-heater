@@ -11,10 +11,36 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from .naming import RETIRED_SENSORS as RETIRED  # noqa: F401 (re-exported)
 from .naming import device_info_fields, entity_id
 from .config import DOMAIN
-from .presentation import HELP, STATE_LABELS, Heartbeat, explain, short_reason
+from . import telemetry
+from .presentation import (
+    BOOST_SUPERSEDED,
+    HELP,
+    STATE_LABELS,
+    WAITING_FOR_READING,
+    Heartbeat,
+    confirming_override,
+    explain,
+    short_reason,
+)
 
 # Sensors that publish a raw reason code. Each also carries a plain-language ``why`` attribute.
 REASON_KEYS = frozenset({"decision", "controller_reason", "boost_reason"})
+# 0.20.0: what the heater reports about itself, and what its circuit meter counts.
+DIAGNOSTIC_KEYS = frozenset(
+    {
+        "solar_qualified_minutes",
+        "heater_error_codes",
+        "heater_protective_pause",
+        "heater_antibacterial_cycle",
+        "heater_temperature_unsettled",
+        "heater_remote_control",
+        "heater_ambient_temperature",
+        "heater_wifi_signal",
+        "heater_firmware",
+        "element_starts_24h",
+        "element_short_bursts_24h",
+    }
+)
 
 SENSORS = {
     "plan_summary": ("Current heating plan", None),
@@ -83,6 +109,17 @@ SENSORS = {
     "peak_heating_policy": ("Peak heating policy", None),
     "optional_boost_enabled": ("Optional solar boost enabled", None),
     "circuit_measurement_mode": ("Circuit measurement mode", None),
+    "solar_qualified_minutes": ("Solar qualifying time", "min"),
+    "heater_error_codes": ("Heater error codes", None),
+    "heater_protective_pause": ("Heater protective pause", None),
+    "heater_antibacterial_cycle": ("Heater antibacterial cycle", None),
+    "heater_temperature_unsettled": ("Heater temperature unsettled", None),
+    "heater_remote_control": ("Heater remote control", None),
+    "heater_ambient_temperature": ("Heater ambient temperature", "°C"),
+    "heater_wifi_signal": ("Heater WiFi signal", "dBm"),
+    "heater_firmware": ("Heater firmware", None),
+    "element_starts_24h": ("Element starts in last 24 hours", None),
+    "element_short_bursts_24h": ("Short heating bursts in last 24 hours", None),
 }
 TIMESTAMPS = {
     "peak_start",
@@ -172,6 +209,10 @@ class ShadowSensor(SensorEntity):
         if key == "cloud_poll_interval":
             self._attr_device_class = SensorDeviceClass.DURATION
             self._attr_state_class = SensorStateClass.MEASUREMENT
+        if key in DIAGNOSTIC_KEYS:
+            from homeassistant.const import EntityCategory
+
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
     async def async_added_to_hass(self):
         self.async_on_remove(self.runtime.subscribe(self.async_write_ha_state))
@@ -193,12 +234,66 @@ class ShadowSensor(SensorEntity):
             attributes = {**(attributes or {}), "why": self._why()}
             if self.key == "boost_reason" and short_reason(self.native_value):
                 attributes["short"] = short_reason(self.native_value)
-        return attributes
+        extra = self._details()
+        return {**(attributes or {}), **extra} if extra else attributes
+
+    def _details(self) -> dict:
+        """Extra read-only facts for a few sensors. Never raises: display only."""
+        runtime, key = self.runtime, self.key
+        try:
+            if key == "measured_surplus_kw":
+                return runtime.executor.solar_details()
+            if key == "boost_reason":
+                codes = runtime.executor.boost_blockers()
+                instead = runtime.executor.boost_superseded_by()
+                return {
+                    "blockers": [short_reason(code) or explain(code) for code in codes],
+                    **(
+                        {"superseded_by": instead, "short": short_reason(instead)}
+                        if instead
+                        else {}
+                    ),
+                }
+            if key == "commands_last_24h":
+                return runtime.executor.usage()["commands"]
+            if key == "requests_last_24h":
+                return runtime.executor.usage()["requests"]
+            if key == "element_starts_24h":
+                from homeassistant.util import dt as dt_util
+
+                return runtime.activity.summary(dt_util.utcnow())
+            report = runtime.heater_reports
+            if key == "heater_error_codes":
+                return {
+                    "reported": telemetry.errors(report)[1],
+                    "volatile_errors": report["volatile_errors"],
+                    "non_volatile_errors": report["non_volatile_errors"],
+                    "status_flags": report["status_flags"],
+                }
+            if key == "heater_firmware":
+                return {"wifi_firmware": report["wifi_firmware"]}
+        except Exception:  # noqa: BLE001 - an attribute must never remove the sensor
+            return {}
+        return {}
 
     def _why(self) -> str:
         """The controller's own plain-language reason for the code this sensor shows."""
         try:
-            s = self.runtime.executor.policy.s
+            executor = self.runtime.executor
+            if self.key == "boost_reason" and (instead := executor.boost_superseded_by()):
+                return BOOST_SUPERSEDED[instead]
+            if self.key == "controller_reason" and (
+                target := executor.confirming_override_target()
+            ):
+                return confirming_override(target)
+            if (
+                self.key == "decision"
+                and self.native_value == "heater_state_not_controlled"
+                and executor.controller.enabled
+                and executor.controller.state == "observing"
+            ):
+                return WAITING_FOR_READING
+            s = executor.policy.s
             qualify, doubtful = (
                 s.qualify.total_seconds() / 60,
                 s.qualify_doubtful.total_seconds() / 60,

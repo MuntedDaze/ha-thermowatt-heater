@@ -52,6 +52,6 @@ operation occurred. Human novice testing, other themes/browsers and any owner
 installation are separate follow-up work, not claimed complete here.
 
 Preserve owner untracked `review-1b29be1/` and `uv.lock`. Python executable:
-`C:/Users/jacob/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe`.
+`C:/Users/<user>/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe`.
 Set `PYTHONPATH` to the absolute `.test-deps` directory locally. Git mutations/
 network use the configured sandbox escalation. No subagents were requested.

@@ -1,4 +1,4 @@
-# HOMEOWNER profile: this household's verified entity mapping (Rokeby, Tasmania; battery-free solar).
+# HOMEOWNER profile: this household's verified entity mapping (battery-free solar).
 # Edit this file, then regenerate:   python tools/build_home_dashboard.py
 # The committed outputs (homeowner/home.yaml etc.) are generated from this file and checked in CI, so
 # upgrading never needs entity names to be searched and replaced by hand.
@@ -10,7 +10,7 @@
 #         unmapped        = empty on purpose: the matching card becomes a "mapping needed" note
 version: 2
 profile: homeowner
-place: Rokeby, TAS
+place: Local weather
 energy:
   grid_power: {entity: sensor.home_energy_grid_power, status: verified}          # W, signed (import-positive, inverter/HK1000 selector)
   grid_export_positive: false           # shared Home Energy selector convention: positive = importing
@@ -24,7 +24,7 @@ energy:
   # cannot be calculated from import, export and generation, so the package withholds them.
   battery_present: false
 weather:
-  entity: weather.home                  # Open-Meteo (Rokeby, TAS)
+  entity: weather.home                  # Open-Meteo (the owner's own location)
   status: verified
 # The household lights, in the order shown. ONLY these appear on the Home and Lights pages: nothing is added
 # automatically. A relay-wired light can be listed by its switch entity. Camera infrared lights and

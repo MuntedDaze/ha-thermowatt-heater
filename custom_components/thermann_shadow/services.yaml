@@ -32,19 +32,36 @@ start_override:
           unit_of_measurement: h
     end:
       name: End time
-      description: Local time, for example 2027-01-15 14:00.
+      description: Local time, for example 2027-01-15 14:00. At least 20 minutes from now.
       selector:
         text:
     reason:
       name: Reason
       selector:
         text:
+    override_id:
+      name: Scheduled override to start now
+      description: The id of a scheduled override that this one takes the place of.
+      selector:
+        text:
+    confirm:
+      name: What this may end
+      description: >-
+        Starting now is refused if it would end one of these and you have not
+        ticked it. release_hold: Hold. release_app_change: the pause after a
+        change in the Thermann app. replace_active: the running override.
+        end_holiday: the holiday.
+      selector:
+        select:
+          multiple: true
+          options: [release_hold, release_app_change, replace_active, end_holiday]
 schedule_override:
   name: Schedule hot water override
   description: >-
     Set up an override for later, or replace a scheduled one. Times are local.
-    It does not start while the heater is on Hold, on holiday or faulted, and
-    never starts after its end time.
+    A start that has passed is refused; use Start hot water override to start
+    now. It does not start while the heater is on Hold, on holiday or faulted,
+    and never starts after its end time.
   fields:
     start:
       name: Start time
@@ -94,3 +111,24 @@ cancel_override:
       name: Override id
       selector:
         text:
+set_holiday:
+  name: Set a holiday
+  description: >-
+    Switch the heater Off while you are away, or change the holiday that is set.
+    Normal heating starts again at 00:00 on the day you return (5 hours before,
+    if you return before 05:00), so there is hot water when you are back.
+  fields:
+    departure:
+      name: Leave
+      description: Local time, for example 2027-01-15 09:00. Leave empty to start now.
+      selector:
+        text:
+    return:
+      name: Return
+      description: Local time, for example 2027-01-22 18:00.
+      required: true
+      selector:
+        text:
+cancel_holiday:
+  name: Cancel the holiday
+  description: Remove the holiday. If it is on, normal heating starts again.

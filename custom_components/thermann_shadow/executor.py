@@ -33,12 +33,20 @@ from homeassistant.util import dt as dt_util
 
 from .config import DOMAIN, solar_start_headroom_kw
 from .controller import (
+    COMMAND_WINDOW,
     CONFIRMING,
+    ESSENTIAL_EXTRA_COMMANDS,
+    HEAT_RANK,
+    OBSERVING,
+    PROTECTIVE_PAUSE,
+    RECOVERY,
     STEADY,
+    TARGET_C,
     Controller,
     ControllerConfig,
     Observation,
     OPTIONAL_REASONS,
+    OVERRIDE_REASON,
     Want,
     OPTIONAL_EXIT_REQUEST_RESERVE,
     expected_command_topic,
@@ -47,9 +55,11 @@ from .controller import (
     refresh_topic,
 )
 from zoneinfo import ZoneInfo
+from . import notices, telemetry
 from .adaptive import smart_plan
-from .simple_policy import HOLD, STORAGE, PolicySettings, SimplePolicy, Snapshot
-from .solar import ct_free_record, grid_sanity
+from .presentation import BOOST_SUPERSEDED
+from .simple_policy import HOLD, NORMAL, STORAGE, PolicySettings, SimplePolicy, Snapshot
+from .solar import PROTECTIVE_REASONS, ct_free_record, grid_sanity
 from .model import timestamp
 
 LOG = logging.getLogger(__name__)
@@ -57,6 +67,8 @@ STORAGE_VERSION = 1
 NOTIFY_SERVICE = re.compile(r"^[a-z0-9_]{1,64}$")
 VENDOR_MODES = {"Manual", "Schedule", "Eco", "Off", "Holiday", "Unknown"}
 SHADOW_LOG_LENGTH = 30
+# With these, meeting the other conditions would still not start a boost.
+NO_BOOST_POSSIBLE = {"boost_disabled", "peak_heating_locked_out", "same_as_normal_target"}
 # Longest healthy quiet interval of a Smart v3 plan (8 hours overnight).
 SMART_OWNER_CHECK_MAX_SECONDS = 28800
 # Schedule pre-transition Smart reads slightly ahead of non-peak boundaries so
@@ -95,6 +107,9 @@ class Executor:
         self.listeners: set = set()
         self.last_observation: Observation | None = None
         self.last_decision = None
+        self.last_snapshot = None
+        # Any of them may be left from before a crash: the first check clears those.
+        self._notices: set[str] = set(notices.TEXT)
         self.shadow: list[dict] = []  # would-be commands while control is OFF
         self.save_failed = False
         self._saved: dict | None = None
@@ -158,7 +173,7 @@ class Executor:
                 peak_policy=self.runtime.native_options["peak_heating_policy"],
                 element_kw=float(self.runtime.native_options["element_kw"]),
                 kwh_per_c=float(self.runtime.native_options["tank_litres"]) * 4.186 / 3600,
-                # Decision D3: element power + 0.3 kW (3.3 kW for a 3 kW element).
+                # Decision D3: element power, 3.0 kW for a 3 kW element.
                 peak_start_kw=float(self.runtime.native_options["element_kw"])
                 + solar_start_headroom_kw(self.runtime.native_options),
                 meter_max_age=timedelta(seconds=settings.grid_max_age_seconds),
@@ -236,15 +251,7 @@ class Executor:
     async def async_set_holiday(self, which: str, value) -> bool:
         """Owner: the holiday departure or return DATE (date entities)."""
         async with self.lock:
-            now = dt_util.utcnow()
-            controller = self.controller
-            start = controller.holiday_start_date()
-            back = controller.holiday_return_date()
-            if which == "start":
-                start = value
-            else:
-                back = value
-            done = controller.set_holiday(now, start, back)
+            done = self.controller.set_holiday_date(dt_util.utcnow(), which, value)
             await self._save()
         self._notify_listeners()
         return done
@@ -265,13 +272,15 @@ class Executor:
         return done
 
     async def async_override(self, action: str, **request) -> bool:
-        """Start, schedule or cancel an override. Persisted before anything acts
-        on it; commands still go through the normal evaluation and gates."""
+        """Start, schedule or cancel an override, or set or cancel a holiday. Persisted
+        before anything acts on it; commands still go through the normal gates."""
         async with self.lock:
             call = {
                 "start": self.controller.start_override,
                 "schedule": self.controller.schedule_override,
                 "cancel": self.controller.cancel_override,
+                "holiday": self.controller.plan_holiday,
+                "holiday_cancel": self.controller.cancel_holiday,
             }[action]
             before = copy.deepcopy(self.controller)
             done = call(dt_util.utcnow(), **request)
@@ -294,6 +303,8 @@ class Executor:
         mode = states.get(sources.get("mode", ""))
         if mode is not None and mode.state in VENDOR_MODES:
             obs.mode = mode.state
+            # Same entity as the mode, so the two can never disagree in time.
+            obs.protective_pause = telemetry.decode(mode.attributes)["protective_pause"]
         heater = states.get(sources.get("heater", ""))
         if heater is not None and heater.state != "unavailable":
             obs.target_c = _number(heater.attributes.get("temperature"))
@@ -513,8 +524,7 @@ class Executor:
             # While a command awaits confirmation the policy plans from the
             # state it requested (found by the end-to-end test: planning from
             # the old state wanted it back and bypassed the spacing).
-            intent = controller.intent if controller.state == CONFIRMING else None
-            state = intent["target"] if intent else controller.heater
+            state = controller.planning_state(obs)
             last = controller.last_command_at()
         else:
             state = heater_state(obs.mode, obs.target_c)
@@ -582,7 +592,8 @@ class Executor:
             # new discretionary solar purchase. Never credit aggregate inference.
             watts = (
                 runtime.circuit.watts
-                if runtime.power_budget is not None and state in (STORAGE, "normal_storage")
+                if runtime.power_budget is not None
+                and runtime._effective_heater_state() in (STORAGE, "normal_storage")
                 else 0.0
             )
             at = runtime.grid_observed_at
@@ -685,6 +696,20 @@ class Executor:
         )
         decision = self.policy.decide(snapshot)
         if (
+            state is None
+            and controller.enabled
+            and controller.state == OBSERVING
+            and controller.heater in TARGET_C
+        ):
+            # Waiting for the first reading after a restart. Memory may still say that a
+            # protective Off is owed (from 45 °C too, if peaks must not heat), so that it is
+            # tracked and the owner is told. It may never ask for heat, and nothing is sent
+            # before the reading.
+            remembered = self.policy.decide(replace(snapshot, heater_state=controller.heater))
+            if remembered.state == "off" and remembered.reason in PROTECTIVE_REASONS:
+                decision = remembered
+        self.last_snapshot = snapshot  # display only
+        if (
             decision.reason == "heater_state_not_controlled"
             and controller.last_observed_heater == "off"
         ):
@@ -756,6 +781,8 @@ class Executor:
             want = Want(decision.state, decision.reason, decision.layer, dict(decision.plan))
             effects = self.controller.step(obs, want, self.cfg)
             self.runtime.controller_active = self.controller.enabled
+            if self._look_for_pause_end(now, obs):
+                self._refresh_wanted = True
             state_saved = await self._save()
             if state_saved and (
                 self.controller.protective_exit
@@ -809,8 +836,30 @@ class Executor:
                 now, obs, decision, min(actual_actions) if actual_actions else None
             )
             self.runtime.record_event(now, obs, decision)
+            self._sync_notices(now, obs)
             self.last_evaluated_at = now
         self._notify_listeners()
+
+    def _look_for_pause_end(self, now, obs) -> bool:
+        """The meter shows heating, the last status still showed the heater's own
+        pause, and less heat is wanted (a peak, a holiday, an ended override): ask
+        for an early reading, so it is not left heating until the next scheduled
+        one. At most a few in one pause; the app applies its own limits too."""
+        controller, pause = self.controller, self.controller.heater_pause
+        if (
+            controller.state != PROTECTIVE_PAUSE
+            or pause is None
+            or not obs.heating_measured
+            or self.last_snapshot is None
+        ):
+            return False
+        # What the policy would do with the heater as it is really running.
+        running = max(pause["expected"] or [NORMAL], key=HEAT_RANK.get)
+        wish = self.policy.decide(replace(self.last_snapshot, heater_state=running))
+        wanted = HEAT_RANK.get(wish.plan.get("wanted", wish.state))
+        if wanted is None or wanted >= HEAT_RANK[running]:
+            return False
+        return controller.take_pause_look(now, obs.poll_at)
 
     def _bridge_smart(self, health) -> bool:
         """The app is set to Smart polling and accepts v3 plans (decision D2).
@@ -928,6 +977,39 @@ class Executor:
         except Exception:  # noqa: BLE001
             LOG.debug("Notification dismiss failed.")
 
+    def _sync_notices(self, now, obs) -> None:
+        """Repairs notices follow the controller's state; they never change it."""
+        try:
+            from homeassistant.helpers import issue_registry as ir
+
+            wanted = notices.wanted(self.controller, obs, now, RECOVERY)
+            for key in self._notices - set(wanted):
+                ir.async_delete_issue(self.hass, DOMAIN, key)
+            for key, placeholders in wanted.items():
+                ir.async_create_issue(
+                    self.hass,
+                    DOMAIN,
+                    key,
+                    is_fixable=False,
+                    severity=ir.IssueSeverity.WARNING,
+                    translation_key=key,
+                    translation_placeholders=placeholders or None,
+                )
+            self._notices = set(wanted)
+        except Exception:  # noqa: BLE001 - a notice never breaks control
+            LOG.debug("Repairs notices could not be updated.")
+
+    def clear_notices(self) -> None:
+        """The integration is being unloaded: nothing would clear them later."""
+        try:
+            from homeassistant.helpers import issue_registry as ir
+
+            for key in self._notices:
+                ir.async_delete_issue(self.hass, DOMAIN, key)
+            self._notices = set()
+        except Exception:  # noqa: BLE001
+            LOG.debug("Repairs notices could not be removed.")
+
     def _notify_listeners(self) -> None:
         for listener in tuple(self.listeners):
             listener()
@@ -935,14 +1017,16 @@ class Executor:
     # ------------------------------------------------------------------ display
     def policy_values(self) -> dict:
         """Read-only policy sensors (runtime display)."""
+        from .presentation import explain
         from .report import WHY
 
         decision = self.last_decision
         plan = decision.plan if decision else {}
+        solar = self.policy.qualification(dt_util.utcnow())
         return {
-            "plan_summary": WHY.get(
-                decision.reason, decision.reason.replace("_", " ").capitalize() + "."
-            )
+            "plan_summary": explain("heater_protective_pause")
+            if self.controller.reason == "heater_protective_pause"
+            else WHY.get(decision.reason, decision.reason.replace("_", " ").capitalize() + ".")
             if decision
             else "Waiting for a heater observation.",
             "policy_state": decision.state if decision else None,
@@ -954,15 +1038,85 @@ class Executor:
             "peak_start": plan.get("next_peak"),
             "heating_hours_needed": plan.get("heating_hours"),
             "target_reached": None if not plan else ("yes" if plan.get("target_reached") else "no"),
-            "measured_surplus_kw": None
-            if plan.get("measured_kw") is None
-            else round(plan["measured_kw"], 2),
+            # Straight from the meter samples, in every tariff period. It was
+            # published only on the weekday off-peak path until 0.20.0.
+            "measured_surplus_kw": _rounded(solar["typical_kw"], 2),
+            "solar_qualified_minutes": _floor(solar["qualified_minutes"]),
             "shadow_command": self.shadow[-1]["would_send"] if self.shadow else None,
             "desired_temperature": plan.get("desired_target_c"),
             "heating_requirement": plan.get("heating_role"),
             "boost_eligibility": "eligible" if plan.get("boost_eligible") else "unavailable",
             "boost_reason": plan.get("boost_reason"),
             "planned_heat_kwh": plan.get("planned_heat_kwh"),
+        }
+
+    def solar_details(self) -> dict:
+        """Progress towards a solar start (attributes of the surplus sensor)."""
+        solar = self.policy.qualification(dt_util.utcnow())
+        return {
+            "current_kw": _rounded(solar["current_kw"], 1),
+            "lowest_kw": _rounded(solar["lowest_kw"], 1),
+            "required_kw": _rounded(solar["required_kw"], 1),
+            "qualified_minutes": _floor(solar["qualified_minutes"]),
+            "needed_minutes": _floor(solar["needed_minutes"]),
+            "qualified": solar["qualified"],
+        }
+
+    def boost_superseded_by(self) -> str | None:
+        """What is in control instead of the automatic boost, or None."""
+        decision = self.last_decision
+        reason = decision.reason if decision is not None else None
+        return reason if reason in BOOST_SUPERSEDED else None
+
+    def confirming_override_target(self) -> int | None:
+        """The temperature an unconfirmed override command asked for, or None."""
+        intent = self.controller.intent if self.controller.state == CONFIRMING else None
+        if intent is None or intent.get("reason") != OVERRIDE_REASON:
+            return None
+        return self.policy.setpoint(intent["target"])
+
+    def boost_blockers(self) -> list[str]:
+        """The published reason, then everything else holding back a boost now.
+
+        Empty when no boost is being waited for: the owner's choice, a holiday or an
+        override decides, or a boost is running."""
+        decision, snapshot = self.last_decision, self.last_snapshot
+        if decision is None or snapshot is None or decision.layer == 2:
+            return []
+        if (
+            decision.plan.get("boost_eligible")
+            or self.controller.solar_session_active
+            or decision.reason.endswith("_continues")  # also while control is off
+        ):
+            return []
+        first = decision.plan.get("boost_reason")
+        if first is None:
+            return []
+        if first in NO_BOOST_POSSIBLE:
+            return [first]
+        codes = self.policy.boost_blockers(snapshot)
+        return [first] + [code for code in codes if code != first]
+
+    def usage(self) -> dict:
+        """Command and cloud request use against their limits, for display."""
+        now = dt_util.utcnow()
+        controller, cfg = self.controller, self.cfg
+        used = controller.commands_in_window(now)
+        recent = [at for at in map(_dt, controller.commands) if now - at < COMMAND_WINDOW]
+        requests = controller.requests_last_24h(now)
+        return {
+            "commands": {
+                "allowance": cfg.max_commands_per_day,
+                "essential_allowance": cfg.max_commands_per_day + ESSENTIAL_EXTRA_COMMANDS,
+                "left_for_solar": max(0, cfg.max_commands_per_day - used),
+                "next_returns_at": (min(recent) + COMMAND_WINDOW).isoformat() if recent else None,
+            },
+            "requests": {
+                "budget": cfg.max_requests_per_day,
+                "remaining": None
+                if requests is None
+                else max(0, cfg.max_requests_per_day - requests),
+            },
         }
 
     def plan_details(self) -> dict:
@@ -1075,6 +1229,14 @@ class Executor:
             "confirming": self.controller.state == CONFIRMING,
             "exposure_estimate": "Nominal element power times unresolved duration; cost uses the highest observed import price. Not metered energy or a physical shutdown guarantee.",
         }
+
+
+def _rounded(value, digits):
+    return None if value is None else round(value, digits)
+
+
+def _floor(value):
+    return None if value is None else int(value)
 
 
 def _number(value):

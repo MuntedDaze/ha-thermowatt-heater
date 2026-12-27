@@ -30,6 +30,8 @@ sys.path.insert(0, str(ROOT / "tests"))
 from test_shadow_model import m  # noqa: E402
 from test_simple_policy import MIN, TARIFFS, fc, sp  # noqa: E402
 
+START_KW = 3.3  # the solar start threshold when these studies were made (3.0 since 0.20.0)
+
 # Recorded decisions, 1 December 2026, Hobart/AEDT, from the Thermann controller diagnostic event
 # log. Export broke between episodes (12:35:55 -0.0 kW; 12:48:20 -2.991 kW; 13:30:03 unqualified;
 # 13:52:30 -2.317 kW; 14:30:03 -2.025 kW), so actual continuous >=3.3 kW durations before each
@@ -45,10 +47,12 @@ RECORDED = [
 ]
 
 POLICIES = {
-    "veto (established)": sp.PolicySettings(),
-    "persist 30 min": sp.PolicySettings(forecast_doubt="persist"),
+    "veto (established)": sp.PolicySettings(peak_start_kw=START_KW),
+    "persist 30 min": sp.PolicySettings(forecast_doubt="persist", peak_start_kw=START_KW),
     "advisory (10 min)": replace(
-        sp.PolicySettings(), forecast_doubt="persist", qualify_doubtful=sp.PolicySettings().qualify
+        sp.PolicySettings(peak_start_kw=START_KW),
+        forecast_doubt="persist",
+        qualify_doubtful=sp.PolicySettings().qualify,
     ),
 }
 

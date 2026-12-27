@@ -1,5 +1,21 @@
 # Thermann Controller (formerly Thermann Shadow Planner)
 
+## 0.20.0 (not released; app 1.6.0 recommended, 1.5.1 supported)
+
+- `controller_max_commands_per_day`: default 12, range 4 to 24. Essential allowance stays linked at +6. Saved values load
+  unchanged. 0.19.0 and earlier reject a saved value above 10.
+- New controller state `protective_pause` and gate `heater_protective_pause`, driven only by the app's `protective_pause`
+  flag. A pause never satisfies a protective OFF, never counts as the last observed owner state, and is saved across
+  restarts. After a pause, a plain Off is not treated as an owner change while the circuit meter shows heating, or until it is
+  still there 25 minutes later, and it settles neither a protective OFF nor an override's return. At most three early
+  readings per pause, saved across restarts. New alert `heater_pause_heating`.
+- `SimplePolicy.qualification()` and `boost_blockers()` are read-only. Decisions are identical to 0.19.0 in replay and
+  closed-loop comparison.
+- A pause while the heater is already parked OFF is explained as such and no longer raises `parked_off_cannot_restore`.
+- New modules `telemetry.py`, `element_activity.py` and `notices.py`; 11 new diagnostic sensors. No entity ID, option key
+  or schema version changed.
+- Diagnostic report: `lifetime_request_attempts` replaces the misleading `requests_since_start`.
+
 ## 0.18.5 — shared energy parity, circuit-meter robustness, explanations & dashboard polish (app 1.5.1 unchanged)
 
 - **Circuit-meter commissioning readiness:** Debounce brief switching

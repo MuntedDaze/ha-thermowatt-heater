@@ -28,6 +28,8 @@ sys.path.insert(0, str(ROOT / "tests"))
 from test_shadow_model import m  # noqa: E402
 from test_simple_policy import MIN, MON, TARIFFS, at, cloudy, sp, sunny_summer  # noqa: E402
 
+START_KW = 3.3  # the solar start threshold when these studies were made (3.0 since 0.20.0)
+
 HOUSE_KW = 0.5
 MAX_COMMANDS = 6  # the production default for optional starts
 WITHDRAWALS = {"weekday_solar_boost_withdrawn", "peak_solar_withdrawn", "solar_opportunity_import"}
@@ -221,7 +223,7 @@ def run(settings, pv, forecast_pv, days=5, ct=True, cls=sp.SimplePolicy, holes=F
 
 
 def variants():
-    base = sp.PolicySettings()
+    base = sp.PolicySettings(peak_start_kw=START_KW)
     v = {"veto (today)": (base, sp.SimplePolicy)}
     for minutes in (10, 15, 20, 30):
         v[f"persist {minutes} min"] = (
@@ -289,7 +291,7 @@ def main():
     )
     results.clear()
     pv, fpv = DAYS["clear, forecast pessimistic (1 Dec)"]
-    base = sp.PolicySettings()
+    base = sp.PolicySettings(peak_start_kw=START_KW)
     for name, settings, cls in [
         ("veto, slots missing = zero (today)", base, sp.SimplePolicy),
         ("veto, missing slots keep measured", base, CoveredAware),
@@ -350,7 +352,9 @@ def main():
     )
     results.clear()
     base = replace(
-        sp.PolicySettings(), forecast_doubt="persist", qualify_doubtful=timedelta(minutes=20)
+        sp.PolicySettings(peak_start_kw=START_KW),
+        forecast_doubt="persist",
+        qualify_doubtful=timedelta(minutes=20),
     )
     for label, pv, fpv in [
         ("patchy 25/15, forecast agrees", patchy, half),
@@ -386,7 +390,7 @@ def main():
         ),
         ("clear with 5 min dips", dips, clear),
     ]
-    base = sp.PolicySettings()
+    base = sp.PolicySettings(peak_start_kw=START_KW)
     candidates = {"veto (today, withdraw 10m)": base}
     # Vary ONLY qualify_doubtful while keeping the established 10-minute withdrawal safeguard
     # (boost_withdraw=None) and all other limits unchanged.
@@ -511,7 +515,7 @@ def real_study(csv_path, start_day, num_days):
         vals = [surplus.get(base + timedelta(minutes=k), 0.0) for k in range(30)]
         return sum(vals) / 30 + HOUSE_KW
 
-    base = sp.PolicySettings(peak_policy=sp.PEAK_SOLAR)
+    base = sp.PolicySettings(peak_policy=sp.PEAK_SOLAR, peak_start_kw=START_KW)
     candidates = {"veto (today, withdraw 10m)": base}
     # Vary ONLY qualify_doubtful; preserve established 10-minute withdrawal, cooldown & command caps.
     for n in (10, 15, 20, 30):

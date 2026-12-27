@@ -9,7 +9,7 @@ or a historical record.
 | | |
 |---|---|
 | Applies to | Controller 0.18.1 and Thermann Hot Water app 1.5.0 onward |
-| Last owner decision | 20 November 2026 |
+| Last owner decision | 27 December 2026 (command allowance, protective pause: §1.13) |
 | Temperature decision record | [decisions/HOT_WATER_TEMPERATURE.md](decisions/HOT_WATER_TEMPERATURE.md) |
 | Audit behind this document | [audits/2026-11-20/](audits/2026-11-20/README.md) |
 | History (not requirements) | [history/](history/README.md) |
@@ -104,13 +104,19 @@ protective OFF on sustained import, meter loss, uneconomic price or a hot tank.
 Starts only when every one of these holds: optional boost enabled; commissioned
 circuit meter or CT-free record; fresh grid meter; fresh temperature; probe at or
 below 62 °C (or measured element power); **10 minutes of sustained export of at
-least element power + 0.3 kW (3.3 kW for the 3 kW element)**; it can finish
+least element power (3.0 kW for the 3 kW element; 3.3 kW before 0.20.0)**; it can finish
 before the next peak; it saves at least the configured minimum; command budget,
 cooldown and protective-exit checks pass. It continues until 10 minutes of
 continuous import above 0.2 kW or loss of valid measurement, then withdraws
 (weekday → 62, otherwise → 45, peak → OFF) and waits the cooldown before another
 start. Solar *production* alone never qualifies a boost; only genuine measured
 grid export does.
+
+The start threshold decides only when a boost may begin, in and out of peaks. The
+element draws slightly over 3 kW, so a boost that starts at the limit can import a
+little. That is accepted up to 0.2 kW. What ends a boost does not depend on the
+threshold: 10 minutes of import above 0.2 kW, lost or stale measurement, and the
+peak rules all stay as they were.
 
 ### 1.7 Required storage without solar
 
@@ -121,7 +127,7 @@ and by the weekend deadline fallback.
 ### 1.8 Owner control
 
 An app change seen by the controller pauses automation until **Resume**.
-Hold, Holiday (OFF for the dates, at most 60 days) and a hot water override
+Hold, Holiday (OFF from departure until heating restarts for the return, at most 60 days) and a hot water override
 take precedence over the policy. An override is immediate or scheduled, targets 62 or 70 °C, lasts 30 minutes to
 24 hours and names what the heater may use: a free electricity window, or paid grid heating including peak
 (the 12 h button is this kind). Surplus solar stays the job of the automatic boost. The heater has no device
@@ -167,12 +173,22 @@ status before every command; confirmation by later status, never a repeated
 POST; one command in flight; command spacing (15 min, except protective OFF);
 optional-start and essential command budgets (OFF never budget-blocked); daily
 cloud request budget; authentication guard and lock that is never reset
-automatically; commissioning gates; restart reconciliation; native heater
+automatically; commissioning gates; restart reconciliation (the first decision is
+made from a new reading, never from the remembered heater state); native heater
 protections untouched.
+
+### 1.13 Command allowance and protective pause (owner, 27 December 2026)
+
+- Command allowance: 12 in any 24 hours by default, adjustable 4 to 24. Essential commands may go 6 further. It guards
+  against a runaway fault. It is not a manufacturer limit and no manufacturer approval is claimed.
+- When the heater reports its own protective pause, respect it: send no heating command, do not treat it as an owner
+  change, and resume by itself afterwards. A genuine change by the owner still takes precedence.
+- Other readings from the heater are shown for information only. They never decide heating.
+- The priority is reliable, set-and-forget operation. Do not add restrictions or settings for marginal savings.
 
 ---
 
-## 2. Implementation (Controller 0.19.0, app 1.5.1)
+## 2. Implementation (Controller 0.20.0, app 1.6.0)
 
 Paths are relative to the repository root.
 
@@ -191,7 +207,7 @@ Paths are relative to the repository root.
 | Weekend comfort window | `_weekend`, `pv_window_open` |
 | Boost qualification and economics | `_boost`, `surplus_qualified`, `importing_continuously` |
 | Native hysteresis planning constant (8 °C) | `PolicySettings.hysteresis_c` |
-| Solar start headroom constant (0.3 kW) | `solar.SOLAR_START_HEADROOM_KW` |
+| Solar start headroom constant (none since 0.20.0, before 0.3 kW) | `solar.SOLAR_START_HEADROOM_KW` |
 
 No function selects 62 or 70 before the morning peak except a qualified solar
 boost; `tests/test_operating_policy_0_18_0.py` guards this.
@@ -248,11 +264,75 @@ before a POST, one pre-command refresh otherwise. Planner probe freshness 75 min
 
 ### 2.8 Budgets and confirmation
 
-Optional starts limited by *Maximum commands per day*; essential commands may go
-6 further; OFF never blocked. The command that lowers the heater after an
+Optional starts are limited by *Command allowance per 24 hours* (default 12, range
+4 to 24); essential commands may go 6 further; OFF never blocked. The command that lowers the heater after an
 override is exempt from the command limit and request budget, so the daily limits cannot strand a high
 temperature (an outage, a fault lock or a failed command still can). *Cloud request budget per day* with a 10-request
 exit reserve for optional starts. App confirms with reads at 60 s and 300 s.
+
+The app also allows at most 36 fresh readings a day made just before a command
+(24 before app 1.6.0). With the older app, keep the allowance at 18 or less.
+
+**What can still stop a protective OFF or the return from an override:**
+
+| Cause | What ends it |
+|---|---|
+| Home Assistant, MQTT or the app is not running | Starting it again |
+| Internet or Thermann cloud down, backing off or refusing on quota | Recovery; the app retries later |
+| App signed out (authentication lock) | The owner allows a new sign-in |
+| Automatic heater control switched off | The owner. An owed return is remembered |
+| Commands disabled in the app, or its policy is not `automation` | The owner |
+| Setup incomplete: command topic missing or for another heater, commands not qualified, or tariff not verified | The owner completes the setup |
+| The app does not offer the needed command (older than 1.3.13, or not reporting its list) | Updating or restarting the app |
+| Home Assistant cannot save the controller's state, for example a full disk | Fixing storage, then acknowledging the fault |
+| Controller fault lock | The owner acknowledges it |
+| Hold, or a change made in the Thermann app | The owner resumes |
+| An earlier command still awaiting confirmation | Up to about 6 minutes |
+| No recent heater status, or the heater is not in the expected state | The next good reading |
+| Request accounting not available from the app | The app reporting it again |
+| The app's 36 fresh readings used up, or a reading tried under 60 s ago | Time |
+| The heater's own protective pause | The pause ending |
+
+Ordinary returns also wait for the 15-minute command spacing; a protective OFF does
+not. The command allowance and the 220-request budget block neither.
+
+### 2.8a Protective pause
+
+App 1.6.0 sets `protective_pause` only on firmware `07.00.09.06`, when the status
+shows Off (`Cmd` 8) with bit `0x02` of `NonVolatileErrors`. The evidence is another
+owner's comparison of two heaters with their circuit meters; it is not manufacturer
+documentation and has not been seen on the reference heater.
+
+- During a pause the state is `protective_pause`. Raising commands are held back and
+  the app refuses them too. No OFF is recorded as achieved.
+- It ends at the next reading that shows a supported mode again.
+- A different mode or target afterwards is an owner change.
+- **A plain Off just after a pause may be an old mode,** if the flag clears first. While
+  the circuit meter shows heating, it certainly is. Otherwise it counts as the owner's Off
+  only if it is still there at least 25 minutes later. Until then nothing is sent, and it
+  does not count as the peak OFF or as an override's return.
+- **Early readings.** If the meter shows heating while less heat is wanted (a peak, a
+  holiday, an ended override), up to three early readings are asked for in one pause, with
+  growing waits of about 5, 10 and 15 minutes. Then the ordinary schedule continues. A
+  restart does not renew them. They need the app option `on_demand_refresh_enabled`;
+  without it, or without a meter, the next scheduled reading decides.
+- So a pause ending in a peak is normally switched off within about 5 minutes, or soon
+  after the cloud shows the real mode. The controller cannot switch off a heater that the
+  cloud still reports as Off. If heating continues after the third early reading, the
+  owner is told.
+- An Off that is read while the meter shows heating is handled the same way, even if no
+  reading caught the pause itself. If the tank is warm there is no heating to prove it, and
+  such an Off is taken for the owner's: resume automatic control on the Hot Water page.
+- If the heater was already OFF by command, it stays recorded as OFF. Heat that is wanted
+  waits, and the reason shown is the pause.
+- After 4 hours the owner is told. Nothing is sent to force the heater on.
+- Any other firmware, or an older app, behaves as before: an unexpected Off is
+  treated as a change made by the owner.
+
+### 2.8b Heater reports, element activity and notices
+
+`telemetry.py`, `element_activity.py` and `notices.py`. Display only, no cloud
+requests. Missing or malformed values show as unknown and cannot fail a poll.
 
 ### 2.9 Alerts
 

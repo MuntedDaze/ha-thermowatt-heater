@@ -68,7 +68,7 @@ class PolicySettings:
     daytime_start: time = time(9)
     storage_ready: time = time(16)
     baseline_start: time = time(21)
-    peak_start_kw: float = 3.3  # element + solar.SOLAR_START_HEADROOM_KW (decision D3)
+    peak_start_kw: float = 3.0  # element + solar.SOLAR_START_HEADROOM_KW (decision D3)
     peak_import_tolerance_kw: float = IMPORT_TOLERANCE_KW
     solar_floor_kw: float = 1.0  # least measured surplus for optional (weekend) heating
     optional_heat_margin: float = 0.02  # $/kWh saving needed for heat not otherwise needed
@@ -283,7 +283,7 @@ class SimplePolicy:
                 weekend_grid_assistance_permitted=True,
                 weekend_window_opened_by=opened_by,
             )
-        # An authorised 70 session does not need the original 3.3 kW export to
+        # An authorised 70 session does not need the original start export to
         # persist after the element starts consuming it. Withdrawal uses actual
         # import and meter liveness; return to underlying comfort, not OFF.
         if state == boost and boost != baseline:
@@ -469,6 +469,79 @@ class SimplePolicy:
                 return True
             newer = at
         return False
+
+    # --- read-only diagnostics: nothing below is used by a decision ---------------------
+
+    def qualification(self, now: datetime) -> dict:
+        """How far the surplus has got towards a solar start, for display only.
+
+        ``qualified`` is the policy's own test. The minutes repeat its walk back
+        from the latest report, so they show why it is not yet satisfied. They are
+        unknown while a gap in the measurements is open, as nothing is proven then.
+        """
+        s = self.s
+        result = {
+            "required_kw": s.peak_start_kw,
+            "needed_minutes": s.qualify.total_seconds() / 60,
+            "typical_kw": self.typical_available(now),
+            "current_kw": None,
+            "lowest_kw": None,
+            "qualified_minutes": None,
+            "qualified": self.surplus_qualified(now),
+        }
+        if not self.meter_fresh(now):
+            return result
+        latest, newer, held = self.samples[-1][0], None, timedelta(0)
+        for at, _import_kw, available, _element_on in reversed(self.samples):
+            if (
+                (newer is not None and newer - at > s.meter_max_age)
+                or (self.surplus_reset_at is not None and at <= self.surplus_reset_at)
+                or available < s.peak_start_kw
+            ):
+                break
+            held = (latest - at) - self._unmeasured_within(at, latest)
+            newer = at
+        result.update(
+            current_kw=self.samples[-1][2],
+            lowest_kw=min(sample[2] for sample in self._window(now, s.qualify)),
+            qualified_minutes=None
+            if self._gap_start is not None
+            else min(held, s.qualify).total_seconds() / 60,
+        )
+        return result
+
+    def boost_blockers(self, snap: Snapshot) -> list[str]:
+        """Every measured condition holding back a boost now, in ``_boost``'s order.
+
+        ``_boost`` stops at the first; this lists them all, for display only. The
+        forecast's value test is left out: it is only worked out once these pass.
+        """
+        s, now = self.s, snap.now
+        reading, at = snap.reading_c, snap.reading_at
+        fresh = (
+            reading is not None and at is not None and timedelta(0) <= now - at <= s.reading_max_age
+        )
+        cooling = snap.optional_cooldown_until
+        checks = (
+            ("boost_disabled", not s.boost_enabled),
+            (snap.optional_start_quality, snap.optional_start_quality is not None),
+            ("optional_budget_reserved_for_essential_heat", not snap.optional_allowed),
+            ("protective_exit_unresolved", snap.protective_exit_pending),
+            ("solar_withdrawal_cooldown", cooling is not None and now < cooling),
+            (
+                "verified_circuit_and_grid_required",
+                not self.optional_measurement_valid(snap) or not self.meter_fresh(now),
+            ),
+            ("fresh_temperature_required", not fresh),
+            (
+                "inside_native_hysteresis_no_verified_heat",
+                fresh
+                and reading > s.storage_c - s.hysteresis_c
+                and snap.measured_element_kw is None,
+            ),
+            ("sustained_full_solar_required", not self.surplus_qualified(now)),
+        )
+        return [code for code, blocked in checks if blocked]
 
     @staticmethod
     def optional_measurement_valid(snap):

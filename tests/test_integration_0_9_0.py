@@ -367,7 +367,7 @@ def rig(tmp_path, monkeypatch):
 
 
 def test_shadow_mode_runs_the_policy_and_sends_nothing(rig):
-    rig.run(hobart(MON, 17, 10))
+    rig.run(hobart(MON, 17, 40))  # in the evening peak, once the sun is below 3 kW
     assert rig.commands() == [] and rig.posts == []
     shadow = rig.executor.shadow
     assert [item["would_send"] for item in shadow] == ["Manual:70@off"]

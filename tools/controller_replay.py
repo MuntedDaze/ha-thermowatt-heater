@@ -33,7 +33,7 @@ def dispatch_case(name, availability, withdrawal=5, later_solar=False):
     m, c, sp, _ = modules()
     settings, tariffs = c.parse_options({"tariff_clock": "standard"})
     s = replace(
-        sp.PolicySettings(normal_c=70, peak_policy=sp.PEAK_SOLAR),
+        sp.PolicySettings(normal_c=70, peak_policy=sp.PEAK_SOLAR, peak_start_kw=3.3),
         withdraw=timedelta(minutes=withdrawal),
     )
     policy = sp.SimplePolicy(s, tariffs)

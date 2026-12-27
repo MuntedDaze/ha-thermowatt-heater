@@ -390,7 +390,7 @@ def test_local_ticks_cannot_extend_qualification_or_import_report_coverage():
         for i in range(10):
             p.add_meter(now + i * MIN, grid)
         if grid < 0:
-            assert not p.sustained(now + 10 * MIN, S.qualify, lambda x: x[2] >= 3.3)
+            assert not p.sustained(now + 10 * MIN, S.qualify, lambda x: x[2] >= 3.0)
         else:
             assert not p.importing_continuously(now + 10 * MIN)
 
@@ -581,7 +581,7 @@ def test_peak_normal_upgrade_requires_real_surplus_and_extra_heat_value(block):
         replace(S, normal_c=62, boost_min_saving=2 if block == "value" else 0.1), TARIFFS
     )
     for minute in range(11):
-        p.add_meter(now - (10 - minute) * MIN, -3.2 if block == "surplus" else -4)
+        p.add_meter(now - (10 - minute) * MIN, -2.9 if block == "surplus" else -4)
     d = p.decide(snap(now, sp.NORMAL, reading=62))
     assert d.command != "Manual:70"
 

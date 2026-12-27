@@ -81,7 +81,7 @@ consult it on resume rather than assuming a code or deployment task remains.
 
 Inspect branch/status/log first; never switch or alter another worktree. Continue
 from the current increment, not another broad audit. Python:
-`C:/Users/jacob/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe`,
+`C:/Users/<user>/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe`,
 with PYTHONPATH set to the absolute `.test-deps` directory. Workflow definitions
 remain authoritative; all Python/static, real HA, native amd64/aarch64 and
 Supervisor checks must pass on the final head. Hardware 62-degree behaviour and

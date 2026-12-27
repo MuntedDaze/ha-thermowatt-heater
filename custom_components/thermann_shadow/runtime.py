@@ -29,6 +29,8 @@ from .model import Reading, _fresh, _power, number, tariff_at, timestamp
 from .measurement import CircuitPower, circuit_power, energy_reading, power_balance
 from .performance import MeasuredHistory
 from .learning import evaluate, planning
+from . import telemetry
+from .element_activity import ElementActivity
 from .settings import BACKUP_KEY, describe, _DUAL_PROTECTED
 from .thermal import ThermalObserver
 
@@ -105,6 +107,10 @@ class ShadowRuntime:
         self.native_options = dict(DEFAULT_OPTIONS)
         self.history = MeasuredHistory(settings.tank_litres, settings.element_kw)
         self.history_store = None
+        # 0.20.0: element starts from the circuit meter (diagnostics only).
+        self.activity = ElementActivity()
+        self.activity_store = None
+        self.heater_reports = telemetry.decode(None)
         self.history_persistent = False
         self.completion = {}
         self.telemetry = None
@@ -543,7 +549,9 @@ class ShadowRuntime:
         return 0 <= elapsed <= self.settings.grid_max_age_seconds
 
     def _effective_heater_state(self):
-        """Effective heater state matching Executor.decide() (including shadow mode and CONFIRMING)."""
+        """The state whose measured element power counts as the heater's own (including
+        shadow mode and CONFIRMING). Unlike the policy's planning state it keeps the
+        remembered one while a restart waits for a reading: the watts are measured."""
         from .controller import CONFIRMING, heater_state
 
         controller = self.executor.controller
@@ -685,6 +693,7 @@ class ShadowRuntime:
         if self.sources.get("heater_energy") == "sensor.em_hot_water_energy":
             self.circuit_energy_kwh = None
         self._track_circuit(self.circuit, now)
+        self._track_activity(now)
         if (
             self.sources.get("heater_power")
             and not self.circuit.valid
@@ -765,6 +774,16 @@ class ShadowRuntime:
         self._display(now, temperature, target, grid, export_kw, house_kw, pv_ac_now, status_ok)
         for listener in tuple(self.listeners):
             listener()
+
+    def _track_activity(self, now):
+        try:
+            self.activity.update(self.circuit)
+            if self.activity_store is not None and self.activity.should_save(now):
+                self.hass.async_create_task(
+                    self.activity_store.async_save(self.activity.to_dict(now))
+                )
+        except Exception:  # noqa: BLE001 - diagnostics must never disturb control
+            LOG.debug("Element activity could not be updated.")
 
     async def _save_history(self):
         try:
@@ -953,6 +972,7 @@ class ShadowRuntime:
         )
         base, _ = base_load(house_kw, self.heater)
         values["base_load_kw"] = None if base is None else round(base, 3)
+        self._heater_reports(now, status_ok)
         health = self._reading("cloud_health")
         values["cloud_health"] = (
             health.value if health and health.value in CLOUD_HEALTH else "unrecognised"
@@ -1043,7 +1063,7 @@ class ShadowRuntime:
             "shadow_mode": not self.controller_active,
             "controller_active": self.controller_active,
             "policy": "docs/OPERATING_POLICY.md",
-            # Decision D3: which solar start headroom applies (0.3 kW constant
+            # Decision D3: which solar start headroom applies (the constant
             # unless a differing pre-0.18 installed value was kept).
             "solar_start_headroom": {
                 "kw": solar_start_headroom_kw(self.native_options),
@@ -1087,6 +1107,26 @@ class ShadowRuntime:
             },
             "restore_undo_available": isinstance(self.native_options.get(BACKUP_KEY), dict),
         }
+
+    def _heater_reports(self, now, status_ok):
+        """What the heater itself reported with its latest status (display only)."""
+        mode = self.hass.states.get(self.sources.get("mode", ""))
+        attributes = mode.attributes if mode is not None and status_ok else None
+        self.heater_reports = report = telemetry.decode(attributes)
+        activity = self.activity.summary(now)
+        flag = {True: "yes", False: "no", None: None}
+        self.values.update(
+            heater_error_codes=telemetry.errors(report)[0],
+            heater_protective_pause=flag[report["protective_pause"]],
+            heater_antibacterial_cycle=flag[report["antibacterial_cycle"]],
+            heater_temperature_unsettled=flag[report["temperature_unsettled"]],
+            heater_remote_control=flag[report["remote_control"]],
+            heater_ambient_temperature=report["ambient_c"],
+            heater_wifi_signal=report["wifi_dbm"],
+            heater_firmware=report["firmware"],
+            element_starts_24h=activity["starts"],
+            element_short_bursts_24h=activity["short_bursts"],
+        )
 
     def _requests(self, now):
         values = self.values

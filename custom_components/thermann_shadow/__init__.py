@@ -97,6 +97,13 @@ async def async_setup_entry(hass, entry):
         runtime.thermal = ThermalObserver.from_dict(await runtime.thermal_store.async_load())
     except Exception:  # noqa: BLE001 - diagnostics only; start empty
         runtime.thermal = ThermalObserver()
+    from .element_activity import ElementActivity
+
+    runtime.activity_store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.element_activity")
+    try:
+        runtime.activity = ElementActivity.from_dict(await runtime.activity_store.async_load())
+    except Exception:  # noqa: BLE001 - diagnostics only; start empty
+        runtime.activity = ElementActivity()
     runtime.executor = executor
     # Separate bounded diagnostic log; never a command/permission authority.
     runtime.owner_event_store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.owner_events")
@@ -221,7 +228,7 @@ async def async_migrate_entry(hass, entry):
         )
     if kept is not None:
         log.warning(
-            "0.18.0: the stored solar start headroom is %s kW, not the agreed 0.3 kW. It is "
+            "0.18.0: the stored solar start headroom is %s kW, not the default. It is "
             "kept so solar qualification does not change; confirm it with the owner.",
             kept,
         )
@@ -245,6 +252,11 @@ async def async_unload_entry(hass, entry):
     if await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         runtime = hass.data[DOMAIN][entry.entry_id]
         await runtime._save_history()
+        try:
+            await runtime.activity_store.async_save(runtime.activity.to_dict())
+        except Exception:  # noqa: BLE001 - diagnostics only
+            logging.getLogger(__name__).debug("Element activity could not be saved.")
+        runtime.executor.clear_notices()
         hass.data[DOMAIN].pop(entry.entry_id)
         if not hass.data[DOMAIN]:
             from .services import async_remove_services

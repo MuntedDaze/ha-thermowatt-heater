@@ -4,7 +4,7 @@ Historical0.15.1 handoff. For the installed0.15.1/1.3.17 system's next update,
 use [the0.16.0/1.4.0 existing-system guide](../../owner/UPGRADE.md).
 Do not apply this older read-only installation assumption to an already enabled system.
 
-Jacob already has **bridge 1.3.17** and **controller 0.14.0** installed. The owner
+The owner already has **bridge 1.3.17** and **controller 0.14.0** installed. The owner
 reports working bridge communication, Shadow Mode evaluation, GoodWe/HK1000
 measurements and EMHASS. Development has not inspected or changed that live
 installation. Older candidate/install notes describe historical development.

@@ -30,7 +30,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import METRIC_SYSTEM
 
 ROOT = Path("/workspace")
-CURRENT_VERSION = "0.19.0"
+CURRENT_VERSION = "0.20.0"
 LEGACY = ROOT / "tools/readiness/fixtures/thermann_shadow_0_2_0"
 SETTING_DOMAINS = {"number", "time", "select", "switch", "text", "button"}
 NATIVE_CARDS = {
@@ -673,6 +673,69 @@ async def override_action(hass, name, **data):
     await hass.async_block_till_done()
 
 
+async def check_heater_reports_and_notices(hass, runtime):
+    """0.20.0 on real HA: optional heater fields, their sensors, Repairs notices."""
+    from homeassistant.helpers import issue_registry as ir
+    from homeassistant.helpers.translation import async_get_translations
+
+    from custom_components.thermann_shadow import notices
+    from custom_components.thermann_shadow.config import DEFAULT_SOURCES, DOMAIN
+
+    def shown(name):
+        return hass.states.get(f"sensor.thermann_shadow_{name}").state
+
+    mode = hass.states.get(DEFAULT_SOURCES["mode"])
+    runtime.update(dt_util.utcnow())
+    assert shown("heater_error_codes") == shown("heater_protective_pause") == "unknown"
+    hass.states.async_set(
+        DEFAULT_SOURCES["mode"],
+        "Manual",
+        {
+            "WaterHeaterSts": "41",
+            "telemetry": {
+                "volatile_errors": 0,
+                "non_volatile_errors": 0,
+                "protective_pause": False,
+                "ambient_c": 24.0,
+                "wifi_dbm": -67,
+                "firmware": "07.00.09.06",
+            },
+        },
+    )
+    runtime.update(dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert shown("heater_error_codes") == "none" and shown("heater_protective_pause") == "no"
+    assert shown("heater_antibacterial_cycle") == "yes" and shown("heater_firmware") != "unknown"
+    assert float(shown("heater_wifi_signal")) == -67
+    assert shown("element_starts_in_last_24_hours") == "unknown"  # no circuit meter mapped
+    usage = hass.states.get("sensor.thermann_shadow_commands_in_last_24_hours").attributes
+    assert usage["essential_allowance"] == usage["allowance"] + 6
+    hass.states.async_set(DEFAULT_SOURCES["mode"], mode.state, mode.attributes)
+
+    executor, registry = runtime.executor, ir.async_get(hass)
+    texts = await async_get_translations(hass, "en", "issues", [DOMAIN])
+    for key in notices.TEXT:
+        assert f"component.{DOMAIN}.issues.{key}.title" in texts, key
+    enabled, fault = executor.controller.enabled, executor.controller.fault
+    executor.controller.enabled, executor.controller.fault = True, "command_not_confirmed"
+    executor._sync_notices(dt_util.utcnow(), None)
+    assert registry.async_get_issue(DOMAIN, "controller_fault") is not None
+    executor.controller.enabled, executor.controller.fault = enabled, fault
+    executor._sync_notices(dt_util.utcnow(), None)
+    assert registry.async_get_issue(DOMAIN, "controller_fault") is None
+    # Left by a run that never unloaded: a new executor removes it at its first check.
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        "connection_lost",
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="connection_lost",
+    )
+    type(executor)(hass, executor.entry, runtime)._sync_notices(dt_util.utcnow(), None)
+    assert registry.async_get_issue(DOMAIN, "connection_lost") is None
+
+
 async def check_overrides(hass, entry):
     """Override actions on real HA Core: validation, state, persistence, cancel."""
     from homeassistant.exceptions import ServiceValidationError
@@ -693,7 +756,7 @@ async def check_overrides(hass, entry):
             hass, "schedule_override", start=f"{day} 13:00", duration_hours=2, **window
         )
     except ServiceValidationError as err:
-        assert "overlaps" in str(err)
+        assert "Another override is set for part of that time" in str(err)
     else:
         raise AssertionError("an overlapping override was accepted")
     assert await hass.config_entries.async_reload(entry.entry_id)
@@ -717,6 +780,37 @@ async def check_overrides(hass, entry):
     )
     active = hass.states.get(sensor).attributes["active"]
     assert active["permission"] == "paid_grid" and active["target_c"] == 62
+    # A start that has passed is refused, and replacing a running override needs its own yes.
+    today = dt_util.now()
+    for service, fields, words in (
+        (
+            "schedule_override",
+            {
+                "start": (today - timedelta(hours=1)).isoformat(),
+                "end": (today + timedelta(hours=2)).isoformat(),
+            },
+            "The start time has passed",
+        ),
+        ("start_override", {"duration_hours": 1}, "Another override is running"),
+    ):
+        try:
+            await override_action(
+                hass, service, target_temperature="62", permission="paid_grid", **fields
+            )
+        except ServiceValidationError as err:
+            assert words in str(err), str(err)
+        else:
+            raise AssertionError(f"{service} was accepted: {fields}")
+    await override_action(
+        hass,
+        "start_override",
+        target_temperature="62",
+        permission="paid_grid",
+        end=(today + timedelta(hours=1)).isoformat(),
+        confirm=["replace_active"],
+    )
+    replaced = hass.states.get(sensor).attributes["active"]
+    assert replaced["id"] != active["id"]
     assert hass.states.get("sensor.thermann_shadow_hot_water_operating_mode").state == "guest"
     await override_action(hass, "cancel_override")
     await override_action(hass, "cancel_override", override_id=identity)
@@ -726,7 +820,32 @@ async def check_overrides(hass, entry):
         final.attributes,
         hass.states.get("sensor.thermann_shadow_automatic_control_state").state,
     )
-    return {"scheduled_persisted_across_reload": True, "overlap_refused": True}
+    # A holiday with times, through the same card sensor; the date entities show its days.
+    leave = (dt_util.now() + timedelta(days=5)).replace(hour=9, minute=30, second=0, microsecond=0)
+    home = (leave + timedelta(days=3)).replace(hour=18, minute=0)
+    await override_action(
+        hass, "set_holiday", departure=leave.isoformat(), **{"return": home.isoformat()}
+    )
+    holiday = hass.states.get(sensor).attributes["holiday"]
+    assert holiday["status"] == "scheduled", holiday
+    assert dt_util.parse_datetime(holiday["return"]) == home
+    assert dt_util.parse_datetime(holiday["heating_resumes"]) < home
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(sensor).attributes["holiday"] == holiday
+    try:
+        await override_action(hass, "set_holiday", **{"return": "2020-01-01 12:00"})
+    except ServiceValidationError as err:
+        assert "The return time has passed" in str(err), str(err)
+    else:
+        raise AssertionError("a holiday in the past was accepted")
+    await override_action(hass, "cancel_holiday")
+    assert hass.states.get(sensor).attributes["holiday"] is None
+    return {
+        "scheduled_persisted_across_reload": True,
+        "overlap_refused": True,
+        "holiday_with_times_persisted": True,
+    }
 
 
 async def check_controller(hass, entry, entity_for):
@@ -1037,7 +1156,11 @@ async def _upgrade_from_0_6(folder, version):
         assert not [key for key in after if is_retired(entry.entry_id, key)], after
         added = {key.removeprefix(f"{entry.entry_id}_") for key in set(after) - set(before)}
         assert added <= (
-            ADDED_IN_0_7_0 | ADDED_IN_0_9_0 | ADDED_IN_SMART_DEVELOPMENT | ADDED_IN_0_19_0
+            ADDED_IN_0_7_0
+            | ADDED_IN_0_9_0
+            | ADDED_IN_SMART_DEVELOPMENT
+            | ADDED_IN_0_19_0
+            | ADDED_IN_0_20_0
         ), added
         for unique_id, entity_id in after.items():
             if not unique_id.endswith(RETIRED_SUFFIXES):
@@ -1194,6 +1317,19 @@ def registry_of(hass):
 RETIRED_SUFFIXES = tuple(f"_{key}" for key in RETIRED_IN_0_4_0)
 # Entities new in 0.7.0 (unique-id suffixes after the entry id).
 ADDED_IN_0_19_0 = {"override_status"}
+ADDED_IN_0_20_0 = {
+    "solar_qualified_minutes",
+    "heater_error_codes",
+    "heater_protective_pause",
+    "heater_antibacterial_cycle",
+    "heater_temperature_unsettled",
+    "heater_remote_control",
+    "heater_ambient_temperature",
+    "heater_wifi_signal",
+    "heater_firmware",
+    "element_starts_24h",
+    "element_short_bursts_24h",
+}
 
 ADDED_IN_0_7_0 = {
     "setting_morning_preferred_time",
