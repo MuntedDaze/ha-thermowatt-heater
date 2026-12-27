@@ -723,6 +723,17 @@ async def check_heater_reports_and_notices(hass, runtime):
     executor.controller.enabled, executor.controller.fault = enabled, fault
     executor._sync_notices(dt_util.utcnow(), None)
     assert registry.async_get_issue(DOMAIN, "controller_fault") is None
+    # Left by a run that never unloaded: a new executor removes it at its first check.
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        "connection_lost",
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="connection_lost",
+    )
+    type(executor)(hass, executor.entry, runtime)._sync_notices(dt_util.utcnow(), None)
+    assert registry.async_get_issue(DOMAIN, "connection_lost") is None
 
 
 async def check_overrides(hass, entry):

@@ -10,7 +10,8 @@ Heating policy, timing, solar thresholds, polling, sign-in and restart behaviour
   manufacturer limit. **Before going back to 0.19.0, set it to 10 or less**, or that version will not start.
 - **Protective pause:** on firmware 07.00.09.06 the heater can switch itself off for a while in hot surroundings. This was
   mistaken for someone changing it in the Thermann app, which stopped automatic control until resumed. The controller now
-  waits, sends no heating command, and carries on by itself afterwards. A real change by the owner still takes over.
+  waits, sends no heating command, and carries on by itself afterwards. A real change by the owner still takes over. If the
+  heater starts again while heat is not wanted, up to three early readings per pause look for the end of it.
 - **Solar surplus** now shows in peaks and at weekends too, with how long it has lasted, the lowest recent value, what is
   needed and everything that is holding a boost back.
 - **From the heater itself**, using the reply already read: error codes, antibacterial cycle, unsettled reading, remote

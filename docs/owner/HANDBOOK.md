@@ -220,6 +220,7 @@ not whole-tank observations. [Reproducible comparisons and limits](../history/ne
 | "The heater has paused itself" | The heater reports its own protection, usually because its surroundings are hot. Wait; automatic control carries on afterwards. Check the airflow and the Thermann app if it lasts over 4 hours |
 | Solar boost waiting with good sun | Hot Water page, **Solar boost**: it shows the surplus now, the lowest in the last 10 minutes, how long it has held and what else it is waiting for |
 | Commands left for solar is 0 | The 24-hour allowance is used up; the page shows when one returns. Required heating, overrides and OFF still work. Default 12, up to 24 |
+| "Heating when it should be off" | The circuit meter shows heating, but the Thermann cloud still says Off, so the controller cannot switch it off. Select Off in the Thermann app if needed. Control continues once the reading is right |
 | Heater error code shown | Its meaning comes from other owners, not Thermann. Trust the heater's display and the Thermann app |
 | Many short bursts | Counted for information. The heater's own thermostat causes them; the controller does not try to stop them |
 | Notice in Settings, Repairs | Something needs you. Follow its text; it disappears when the condition ends |

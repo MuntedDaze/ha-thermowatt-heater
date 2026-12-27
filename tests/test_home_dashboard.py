@@ -1647,8 +1647,11 @@ def test_hot_water_panel_shows_solar_progress_and_the_heaters_own_thermostat(hom
     assert boost["Held at that level"]["value"] == "6 of 10 minutes"
     assert boost["Lowest in 10 minutes"]["value"] == "2.3 kW"
     assert boost["Also waiting for"]["value"] == "waiting for probe, cooling down"
-    assert element["Heater thermostat"]["value"] == (
-        "Set to 62 °C. Heats when the bottom falls to about 54 °C"
+    assert (
+        element["Heater thermostat"]["value"]
+        == (
+            "Set to 62\u00a0°C. Heats when the bottom falls to about 54\u00a0°C"  # the unit never wraps alone
+        )
     )
     assert "Protective pause" not in element
     states[ids["Heater protective pause"]] = "yes"

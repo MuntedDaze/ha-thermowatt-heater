@@ -208,6 +208,7 @@ def build_states(ids, scenario):
         required_kw=3.3,
         qualified_minutes=0 if night else 6,
         needed_minutes=10,
+        qualified=False,
     )
     s[tw("Heater protective pause")] = A("no")
     s[tw("Heater error codes")] = A("none")
@@ -399,8 +400,10 @@ def build_states(ids, scenario):
         )
         s["sensor.hot_water_meter_power"] = A("unavailable")
         s[tw("Heater protective pause")] = A("yes")
+        s[tw("Thermann mode")] = A("Off")  # how a paused heater reports itself
         s[tw("Heater error codes")] = A("E2, unknown flag")
         s[tw("Element starts in last 24 hours")] = A("unknown")
+        s[tw("Short heating bursts in last 24 hours")] = A("unknown")
         s[f"sensor.{tapo}_garage_door_position"] = A("Not closed")
         s[f"binary_sensor.{tapo}_front_door_open"] = A("on")
         s["light.bubble_lamp"] = A("unavailable", friendly_name="Bubble lamp")

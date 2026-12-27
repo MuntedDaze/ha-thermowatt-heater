@@ -1049,14 +1049,14 @@ HOT_WATER_PANEL_TEMPLATE = (
   {'title': 'Heating element', 'rows': [
     {'label': 'Element', 'value': nice(el_state) if el_state not in bad else none, 'tone': 'info' if el_state == 'on' else 'idle'},
 @@METER_ROWS@@    {'label': 'Circuit meter', 'value': qual_names.get(qual, nice(qual)) if qual not in bad else none, 'tone': 'ok' if qual == 'verified' else 'warn'},
-    {'label': 'Heater thermostat', 'value': ('Set to ' ~ set_c ~ ' °C. Heats when the bottom falls to about ' ~ (set_c - 8) ~ ' °C') if (set_c is not none and mode_r | lower == 'manual') else ('Off' if mode_r | lower == 'off' else none)}
+    {'label': 'Heater thermostat', 'value': ('Set to ' ~ set_c ~ '\u00a0°C. Heats when the bottom falls to about ' ~ (set_c - 8) ~ '\u00a0°C') if (set_c is not none and mode_r | lower == 'manual') else ('Off' if mode_r | lower == 'off' else none)}
   ] + ([{'label': 'Protective pause', 'value': 'The heater has paused itself, usually because of hot surroundings. It resumes by itself', 'tone': 'warn'}] if is_state('@@PAUSE@@', 'yes') else [])},
   {'title': 'Solar boost', 'rows': [
     {'label': 'Optional boost', 'value': 'Allowed' if b_on == 'on' else ('Switched off' if b_on == 'off' else none)},
     {'label': 'Why', 'value': b_why if b_why else none}
   ] + ([{'label': 'Also waiting for', 'value': others | join(', ')}] if others else []) + [
     {'label': 'Surplus before the heater', 'value': (('%.1f' | format(s_now | float(0))) ~ ' kW (needs ' ~ ('%.1f' | format(s_need | float(0))) ~ ')') if s_now is not none and s_need is not none else ((('%.1f' | format(surplus | float(0))) ~ ' kW') if surplus not in bad else none)},
-    {'label': 'Held at that level', 'value': (s_held ~ ' of ' ~ s_for ~ ' minutes') if s_held is not none and s_for is not none else none, 'tone': 'ok' if s_held is not none and s_held == s_for else 'idle'},
+    {'label': 'Held at that level', 'value': (s_held ~ ' of ' ~ s_for ~ ' minutes') if s_held is not none and s_for is not none else none, 'tone': 'ok' if state_attr('@@SURPLUS@@', 'qualified') else 'idle'},
     {'label': 'Lowest in 10 minutes', 'value': (('%.1f' | format(s_low | float(0))) ~ ' kW') if s_low is not none else none}
   ]},
   {'title': 'Controller', 'rows': [

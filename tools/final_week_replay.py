@@ -75,6 +75,8 @@ class Week(Rig):
             "baseline_c": "45",
             "optional_solar_boost": True,
             "peak_heating_policy": "Never schedule heating during peak",
+            # The saved comparisons (docs/evidence) ran at the allowance of their day.
+            "controller_max_commands_per_day": 6.0,
         }
         self.entry.options.update(options)
         if not ct:

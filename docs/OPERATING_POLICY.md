@@ -273,7 +273,11 @@ The app also allows at most 36 fresh readings a day made just before a command
 | Home Assistant, MQTT or the app is not running | Starting it again |
 | Internet or Thermann cloud down, backing off or refusing on quota | Recovery; the app retries later |
 | App signed out (authentication lock) | The owner allows a new sign-in |
+| Automatic heater control switched off | The owner. An owed return is remembered |
 | Commands disabled in the app, or its policy is not `automation` | The owner |
+| Setup incomplete: command topic missing or for another heater, commands not qualified, or tariff not verified | The owner completes the setup |
+| The app does not offer the needed command (older than 1.3.13, or not reporting its list) | Updating or restarting the app |
+| Home Assistant cannot save the controller's state, for example a full disk | Fixing storage, then acknowledging the fault |
 | Controller fault lock | The owner acknowledges it |
 | Hold, or a change made in the Thermann app | The owner resumes |
 | An earlier command still awaiting confirmation | Up to about 6 minutes |
@@ -294,11 +298,26 @@ documentation and has not been seen on the reference heater.
 
 - During a pause the state is `protective_pause`. Raising commands are held back and
   the app refuses them too. No OFF is recorded as achieved.
-- It ends at the next reading without the flag. If the circuit meter shows heating
-  first, one early reading is requested, so a pause that ends in a peak is normally
-  noticed within about 5 to 7 minutes; without a meter, at the next scheduled reading.
-- A different mode or target afterwards is an owner change. A single plain Off just
-  after a pause must be seen twice, in case the flag and the mode update separately.
+- It ends at the next reading that shows a supported mode again.
+- A different mode or target afterwards is an owner change.
+- **A plain Off just after a pause may be an old mode,** if the flag clears first. While
+  the circuit meter shows heating, it certainly is. Otherwise it counts as the owner's Off
+  only if it is still there at least 25 minutes later. Until then nothing is sent, and it
+  does not count as the peak OFF or as an override's return.
+- **Early readings.** If the meter shows heating while less heat is wanted (a peak, a
+  holiday, an ended override), up to three early readings are asked for in one pause, with
+  growing waits of about 5, 10 and 15 minutes. Then the ordinary schedule continues. A
+  restart does not renew them. They need the app option `on_demand_refresh_enabled`;
+  without it, or without a meter, the next scheduled reading decides.
+- So a pause ending in a peak is normally switched off within about 5 minutes, or soon
+  after the cloud shows the real mode. The controller cannot switch off a heater that the
+  cloud still reports as Off. If heating continues after the third early reading, the
+  owner is told.
+- An Off that is read while the meter shows heating is handled the same way, even if no
+  reading caught the pause itself. If the tank is warm there is no heating to prove it, and
+  such an Off is taken for the owner's: resume automatic control on the Hot Water page.
+- If the heater was already OFF by command, it stays recorded as OFF. Heat that is wanted
+  waits, and the reason shown is the pause.
 - After 4 hours the owner is told. Nothing is sent to force the heater on.
 - Any other firmware, or an older app, behaves as before: an unexpected Off is
   treated as a change made by the owner.

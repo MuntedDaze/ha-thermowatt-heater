@@ -4,9 +4,11 @@ Diagnostics only: nothing here is read by the policy or the controller. The
 heater's own thermostat runs the element; this counts what it does.
 
 Only valid meter reports count. A start is an OFF report followed by an ON report
-without a longer silence between them. When the meter goes quiet, the time is
-recorded as unobserved: a run that was open then keeps its start but gets no
-length, and an element found ON afterwards is not counted as a start.
+with nothing missing between them. When the meter goes quiet, reports anything
+unusable, or Home Assistant restarts, the time is recorded as unobserved however
+short it is: a run that was open then keeps its start but gets no length, and an
+element found ON afterwards is not counted as a start. The one exception is the
+moment of switching, when the power passes between OFF and ON.
 """
 
 from __future__ import annotations
@@ -20,6 +22,8 @@ KEEP = timedelta(days=8)
 MAX_SILENCE = timedelta(minutes=3)
 SHORT = timedelta(minutes=2)
 SAVE_EVERY = timedelta(minutes=5)
+# Also while nothing changes, so a crash loses at most this much observed time.
+SAVE_STEADY = timedelta(minutes=15)
 MAX_RUNS, MAX_GAPS = 1500, 500
 
 
@@ -41,19 +45,23 @@ class ElementActivity:
         self.started: datetime | None = None  # start of the open run, if it was seen
         self.runs: deque[tuple[datetime, float | None]] = deque(maxlen=MAX_RUNS)
         self.gaps: deque[tuple[datetime, datetime]] = deque(maxlen=MAX_GAPS)
+        self.interrupted = False  # something is missing since ``last_at``
         self.dirty = False
         self.saved_at: datetime | None = None
+        self.saved_last: datetime | None = None
 
     def update(self, circuit) -> None:
         at = circuit.observed_at
         if not circuit.valid or at is None or circuit.state not in ("on", "off"):
+            if circuit.quality != "power_ambiguous":
+                self.interrupted = True
             return
         if self.last_at is not None and at <= self.last_at:
             return
         on = circuit.state == "on"
         if self.last_at is None:
             self.since = at
-        elif at - self.last_at > MAX_SILENCE:
+        elif self.interrupted or at - self.last_at > MAX_SILENCE:
             self.gaps.append((self.last_at, at))
             if self.started is not None:
                 self.runs.append((self.started, None))
@@ -67,7 +75,7 @@ class ElementActivity:
                 self.runs.append((self.started, (at - self.started).total_seconds()))
             self.started = None
             self.dirty = True
-        self.on, self.last_at = on, at
+        self.on, self.last_at, self.interrupted = on, at, False
         while self.runs and at - self.runs[0][0] > KEEP:
             self.runs.popleft()
         while self.gaps and at - self.gaps[0][1] > KEEP:
@@ -99,11 +107,13 @@ class ElementActivity:
 
     # ------------------------------------------------------------------ persistence
     def should_save(self, now: datetime) -> bool:
-        due = self.saved_at is None or not timedelta(0) <= now - self.saved_at < SAVE_EVERY
-        return self.dirty and due
+        if self.last_at is None or not (self.dirty or self.last_at != self.saved_last):
+            return False
+        wait = SAVE_EVERY if self.dirty else SAVE_STEADY
+        return self.saved_at is None or not timedelta(0) <= now - self.saved_at < wait
 
     def to_dict(self, now: datetime | None = None) -> dict:
-        self.dirty, self.saved_at = False, now or self.saved_at
+        self.dirty, self.saved_at, self.saved_last = False, now or self.saved_at, self.last_at
         return {
             "since": self.since.isoformat() if self.since else None,
             "last_at": self.last_at.isoformat() if self.last_at else None,
@@ -122,6 +132,7 @@ class ElementActivity:
         activity.since, activity.last_at = _at(data.get("since")), _at(data.get("last_at"))
         if activity.since is None or activity.last_at is None:
             return cls()
+        activity.interrupted = True  # nothing was observed while this was stored
         activity.on = data.get("on") if isinstance(data.get("on"), bool) else None
         activity.started = _at(data.get("started")) if activity.on else None
         for item in data.get("runs") or []:

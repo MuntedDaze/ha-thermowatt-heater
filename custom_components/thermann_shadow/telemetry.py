@@ -119,8 +119,13 @@ def errors(values: dict) -> tuple[str | None, list[str]]:
             if not mask & bit:
                 continue
             if name == "non-volatile" and bit == PAUSE_BIT:
-                if values["protective_pause"] is None:
-                    lines.append("Flag 0x02 (non-volatile): meaning not known on this firmware")
+                if values["protective_pause"] is not True:
+                    meaning = (
+                        "meaning not known on this firmware"
+                        if values["protective_pause"] is None
+                        else "the pause flag, although the heater does not report Off"
+                    )
+                    lines.append(f"Flag 0x02 (non-volatile): {meaning}")
                     codes.append("unknown")
                 continue
             code, text = known.get(bit, ("unknown", "meaning not known"))

@@ -136,6 +136,12 @@ BRIDGE_UNEXPECTED_STATE = "unexpected_state_after_command"
 BRIDGE_PAUSED = "refused_protective_pause"
 # Pauses of 45 minutes to 2 hours have been reported; a much longer one needs a look.
 PAUSE_ALERT_AFTER = timedelta(hours=4)
+# After a pause the flag can clear before the mode does. A plain Off is the owner's only
+# if it is still there this much later: two ordinary half-hourly readings.
+PAUSE_OFF_CONFIRM = timedelta(minutes=25)
+# When a pause ends while heat is not wanted: wait before each early reading of the
+# heater. No more than these in one pause; then the ordinary schedule continues.
+PAUSE_LOOKS = (timedelta(minutes=5), timedelta(minutes=10), timedelta(minutes=15))
 
 
 def bridge_failure(result: object) -> bool:
@@ -288,6 +294,11 @@ class Observation:
         """Off together with the pause flag: not evidence of who switched it off."""
         return self.protective_pause is True and self.heater_state == OFF
 
+    @property
+    def heating_measured(self) -> bool:
+        """The commissioned circuit meter shows the element heating now."""
+        return self.element == "on" and self.element_confidence == "verified"
+
 
 @dataclass
 class Want:
@@ -405,7 +416,8 @@ class Controller:
     parked_off_restore_since: str | None = None
     protective_exit: dict | None = None
     # The heater's own pause: {"since", "expected": states it may return to, or
-    # None for any supported one, "off_poll": first unflagged OFF after it}.
+    # None for any supported one, "off_poll": first unflagged OFF after it,
+    # "looks": times of the early readings already asked for}.
     heater_pause: dict | None = None
     optional_cooldown_until: str | None = None
     solar_session_active: bool = False
@@ -465,8 +477,13 @@ class Controller:
         ):
             controller.heater_pause = None  # any supported state is then accepted
         elif pause is not None:
+            looks = pause.get("looks")
             controller.heater_pause = {
-                key: pause.get(key) for key in ("since", "expected", "off_poll")
+                **{key: pause.get(key) for key in ("since", "expected", "off_poll")},
+                # Damaged: count them all as used rather than ask again.
+                "looks": looks
+                if isinstance(looks, list) and all(_valid_iso(item) for item in looks)
+                else [pause["since"]] * len(PAUSE_LOOKS),
             }
         intent = controller.intent
         if intent is not None and (not isinstance(intent, dict) or "target" not in intent):
@@ -995,7 +1012,7 @@ class Controller:
         last command (a read just before the bridge sends one shows the old state)."""
         if self.override_restore_from is None or self.intent is not None:
             return False
-        if not self._fresh_after_inspection(obs) or obs.paused_by_heater:
+        if not self._fresh_after_inspection(obs) or self._off_unproven(obs):
             return False
         after = _dt(self.override_restore_since)
         if (sent := self.last_command_at()) is not None:
@@ -1008,6 +1025,11 @@ class Controller:
             return False  # unknown or unavailable proves nothing
         limit = 62 if self.override_restore_from == NORMAL else 70
         return obs.target_c is not None and obs.target_c < limit
+
+    def _off_unproven(self, obs: Observation) -> bool:
+        """Off, but during the heater's own pause or just after it, when the reported
+        mode can still be old: no evidence that the heater stays off."""
+        return obs.paused_by_heater or (self.state == PROTECTIVE_PAUSE and obs.heater_state == OFF)
 
     def last_command_at(self) -> datetime | None:
         return _dt(self.commands[-1]) if self.commands else None
@@ -1027,9 +1049,15 @@ class Controller:
         new_poll = self._ingest_poll(obs)
         # A genuine uncontrolled mode/target invalidates older OFF evidence.
         # Unavailable entities have no mode and retain the last observation.
-        if self.state != PROTECTIVE_PAUSE:
+        if self.state != PROTECTIVE_PAUSE and not (
+            # Already OFF by command: the pause is only remembered.
+            self.state in STEADY | {OBSERVING}
+            and self.heater_pause
+            and self.heater_pause["expected"] == [OFF]
+            and (obs.mode is None or obs.paused_by_heater)
+        ):
             self.heater_pause = None
-        if new_poll and obs.mode is not None and not obs.paused_by_heater:
+        if new_poll and obs.mode is not None and not self._off_unproven(obs):
             self.last_observed_heater = obs.heater_state
         self.last_want = {
             "state": want.state,
@@ -1084,7 +1112,7 @@ class Controller:
         if (
             self.protective_exit
             and obs.heater_state == OFF
-            and not obs.paused_by_heater  # Off now, but it will return to Manual
+            and not self._off_unproven(obs)  # it may return to Manual
             and obs.poll_at is not None
             and obs.poll_at <= now
             and obs.poll_at >= _dt(self.protective_exit["since"])
@@ -1197,28 +1225,53 @@ class Controller:
         While paused the heater reports Off, so neither an owner change nor a
         command's effect can be told from it. ``expected`` holds the states it may
         return to without that being an owner change."""
-        if self.heater_pause is None:
-            self.heater_pause = {"since": _iso(now), "expected": expected, "off_poll": None}
+        self._remember_pause(now, expected)
         self.solar_session_active = False
         self.inspect_after = None
         self.state, self.reason, self.heater = (PROTECTIVE_PAUSE, "heater_protective_pause", None)
 
+    def _remember_pause(self, now: datetime, expected: list[str] | None) -> dict:
+        if self.heater_pause is None:
+            self.heater_pause = {
+                "since": _iso(now),
+                "expected": expected,
+                "off_poll": None,
+                "looks": [],
+            }
+        return self.heater_pause
+
+    def take_pause_look(self, now: datetime, poll_at: datetime | None) -> bool:
+        """Use one of this pause's few early readings, if one is due."""
+        pause = self.heater_pause
+        if self.state != PROTECTIVE_PAUSE or pause is None or poll_at is None:
+            return False
+        used = pause["looks"]
+        if len(used) >= len(PAUSE_LOOKS):
+            return False
+        if now - poll_at < PAUSE_LOOKS[0] or (
+            used and now - _dt(used[-1]) < PAUSE_LOOKS[len(used)]
+        ):
+            return False
+        pause["looks"] = [*used, _iso(now)]
+        return True
+
     def _supervise_pause(self, obs: Observation, new_poll: bool, effects: list[Effect]) -> None:
-        pause = self.heater_pause or {"since": _iso(obs.now), "expected": None, "off_poll": None}
-        self.heater_pause = pause
+        pause = self._remember_pause(obs.now, None)
         if obs.mode is None or not self._fresh_after_inspection(obs):
             return  # nothing new is known, so nothing is sent
         observed, expected = obs.heater_state, pause["expected"]
         if obs.paused_by_heater:
             pause["off_poll"] = None
             return
-        if observed == OFF and expected is not None and OFF not in expected:
-            # Off without the flag. The flag and the mode may not clear together,
-            # so one more status decides; until then nothing is sent.
+        if observed == OFF and expected != [OFF]:
+            # Off without the flag. The flag and the mode may not clear together, so
+            # this is either an old mode or an owner's Off. Nothing is sent meanwhile.
+            if obs.heating_measured:
+                pause["off_poll"] = None  # it is heating: the mode is certainly old
+                return
             if pause["off_poll"] is None:
                 pause["off_poll"] = _iso(obs.poll_at)
-                return
-            if not new_poll or obs.poll_at <= _dt(pause["off_poll"]):
+            if obs.poll_at - _dt(pause["off_poll"]) < PAUSE_OFF_CONFIRM:
                 return
         self.heater_pause = self.inspect_after = None
         if observed is None:
@@ -1240,7 +1293,20 @@ class Controller:
         self._settle(observed, f"inspected_{observed}")
 
     def _check_external_change(self, obs: Observation, effects: list[Effect]) -> None:
-        if obs.paused_by_heater and self.heater != OFF:
+        if obs.paused_by_heater:
+            if self.heater == OFF:
+                self._remember_pause(obs.now, [OFF])  # still OFF as commanded
+            else:
+                self._enter_pause(obs.now, [self.heater])
+            return
+        if (
+            obs.heater_state == OFF
+            and self.heater != OFF
+            and obs.protective_pause is False  # firmware known to pause by itself
+            and obs.heating_measured
+        ):
+            # Heating, so not switched off: an old mode after a pause that no reading
+            # caught. A real Off is recognised as after any pause.
             self._enter_pause(obs.now, [self.heater])
             return
         if obs.heater_state != self.heater:
@@ -1705,8 +1771,14 @@ class Controller:
                     "manual recovery if remote control cannot complete. No command is replayed.",
                 )
             )
-        pause_since = _dt((self.heater_pause or {}).get("since")) if paused else None
-        if pause_since is not None and now - pause_since >= PAUSE_ALERT_AFTER:
+        pause = self.heater_pause
+        heat_wanted = want.state in TARGET_C or want.plan.get("wanted") in TARGET_C
+        if (
+            pause is not None
+            and (paused or heat_wanted)
+            and now - _dt(pause["since"]) >= PAUSE_ALERT_AFTER
+        ):
+            pause_since = _dt(pause["since"])
             alerts.append(
                 (
                     "heater_pause_long",
@@ -1717,11 +1789,28 @@ class Controller:
                     "switch it off and on repeatedly. Nothing is sent until the pause ends.",
                 )
             )
+        looks = pause["looks"] if paused and pause else []
+        if (
+            obs.heating_measured
+            and len(looks) == len(PAUSE_LOOKS)
+            and now - _dt(looks[-1]) >= PAUSE_LOOKS[-1]
+        ):
+            alerts.append(
+                (
+                    "heater_pause_heating",
+                    "Hot water: heating when it should be off",
+                    "The circuit meter shows the element heating at a time when heating is not "
+                    "wanted, but the Thermann cloud still reports the heater as Off, so it cannot "
+                    "be switched off from here. Check the heater in the Thermann app and select "
+                    "Off there if needed. Automatic control continues when the reading is correct.",
+                )
+            )
         # Last OBSERVED software state is retained through unavailable entities
         # and restart. This is a reliability warning, never an element-state
         # assertion or permission to bypass peak/owner/confirmation guards.
         needs_restore = (
             self.last_observed_heater == OFF
+            and self.heater_pause is None  # the pause explains it and has its own alert
             and (
                 want.state in TARGET_C
                 or (

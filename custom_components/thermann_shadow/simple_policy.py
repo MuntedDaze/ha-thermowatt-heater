@@ -476,7 +476,8 @@ class SimplePolicy:
         """How far the surplus has got towards a solar start, for display only.
 
         ``qualified`` is the policy's own test. The minutes repeat its walk back
-        from the latest report, so they show why it is not yet satisfied.
+        from the latest report, so they show why it is not yet satisfied. They are
+        unknown while a gap in the measurements is open, as nothing is proven then.
         """
         s = self.s
         result = {
@@ -503,7 +504,9 @@ class SimplePolicy:
         result.update(
             current_kw=self.samples[-1][2],
             lowest_kw=min(sample[2] for sample in self._window(now, s.qualify)),
-            qualified_minutes=min(held, s.qualify).total_seconds() / 60,
+            qualified_minutes=None
+            if self._gap_start is not None
+            else min(held, s.qualify).total_seconds() / 60,
         )
         return result
 

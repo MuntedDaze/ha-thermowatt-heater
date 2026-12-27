@@ -376,9 +376,10 @@ def optional_telemetry(result):
         values[name] = text if isinstance(text, str) and _FIRMWARE.fullmatch(text) else None
     lasting = values["non_volatile_errors"]
     if lasting is not None and values["firmware"] in PAUSE_FIRMWARE:
-        # The heater's own pause while its electronics are too hot. True or False
-        # only on firmware where this was observed; otherwise it is left out.
-        values["protective_pause"] = bool(lasting & PAUSE_BIT)
+        # The heater's own pause while its electronics are too hot: Off (Cmd 8)
+        # together with the flag. True or False only on firmware where this was
+        # observed; otherwise it is left out.
+        values["protective_pause"] = bool(lasting & PAUSE_BIT) and _mask(result.get("Cmd")) == 8
     return {key: value for key, value in values.items() if value is not None}
 
 

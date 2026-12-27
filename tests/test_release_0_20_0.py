@@ -1,5 +1,6 @@
 """Controller 0.20.0 and app 1.6.0: allowances, telemetry, diagnostics, notices."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import importlib
 import json
@@ -160,6 +161,7 @@ def test_good_optional_fields_are_passed_on_and_unknown_ones_are_not(factory):
     result = poll(
         factory,
         {
+            "Cmd": "8",
             "VolatileErrors": "0",
             "NonVolatileErrors": "2",
             "TAmb": "41",
@@ -268,9 +270,25 @@ def test_qualification_agrees_with_the_policys_own_test():
             if q["qualified"]:
                 assert q["qualified_minutes"] == 10
                 checked += 1
-            elif p._gap_start is None and q["qualified_minutes"] is not None:
-                assert q["qualified_minutes"] < 10
+            elif q["qualified_minutes"] is not None:
+                assert p._gap_start is None and q["qualified_minutes"] < 10
     assert checked > 50
+
+
+def test_an_open_gap_never_shows_the_minutes_as_complete():
+    # Review of 98b9596, NB-1: twelve good minutes, then the meter drops out.
+    p, now = policy(), at(MON, 12)
+    for _ in range(12):
+        now += MIN
+        p.add_meter(now, -4.4, heater_kw=0.0)
+    assert p.qualification(now)["qualified_minutes"] == 10
+    p.note_missing()
+    q = p.qualification(now + MIN)
+    assert q["qualified"] is False and q["qualified_minutes"] is None
+    assert q["current_kw"] == 4.4  # the last reading is still a fact
+    p.add_meter(now + 2 * MIN, -4.4, heater_kw=0.0)
+    q = p.qualification(now + 2 * MIN)
+    assert q["qualified_minutes"] is not None and q["qualified"] is (q["qualified_minutes"] == 10)
 
 
 def test_one_dip_shows_in_the_lowest_reading_and_restarts_the_minutes():
@@ -321,6 +339,20 @@ def test_the_first_blocker_is_the_published_reason_and_the_rest_follow(tmp_path,
     assert codes[0] == rig.executor.last_decision.plan["boost_reason"]
     assert codes[0] == "optional_budget_reserved_for_essential_heat"
     assert "sustained_full_solar_required" in codes
+    # Review of 98b9596, NB-2. Other conditions are listed only while a boost is waited for.
+    decision, plan = rig.executor.last_decision, rig.executor.last_decision.plan
+
+    def shown(layer=5, **changes):
+        rig.executor.last_decision = replace(decision, layer=layer, plan={**plan, **changes})
+        return rig.executor.boost_blockers()
+
+    assert shown(layer=2) == []  # an override, a holiday, Hold or an app change decides
+    assert shown(boost_reason=None) == [] == shown(boost_eligible=True)
+    for only in ("boost_disabled", "peak_heating_locked_out", "same_as_normal_target"):
+        assert shown(boost_reason=only) == [only]
+    # The page shows what follows the published reason, so none may be lost.
+    generic = shown(boost_reason="not_qualified")
+    assert generic[0] == "not_qualified" and set(codes) <= set(generic)
 
 
 # --- element activity ----------------------------------------------------------------------------
@@ -371,10 +403,68 @@ def test_a_restart_keeps_counts_and_records_the_gap():
     report(b, 840, "off")
     s = b.summary(T0 + timedelta(seconds=840))
     assert (s["starts"], s["short_bursts"], s["runs_without_a_length"]) == (2, 1, 1)
-    # A quick restart inside the allowed silence loses nothing.
+    # However quick the restart, what happened meanwhile is unknown: no length.
     c = activity_module.ElementActivity.from_dict(a.to_dict(T0))
     report(c, 300, "off")
-    assert c.summary(T0 + timedelta(seconds=300))["short_bursts"] == 2
+    s = c.summary(T0 + timedelta(seconds=300))
+    assert (s["starts"], s["short_bursts"], s["runs_without_a_length"]) == (2, 1, 1)
+
+
+def test_a_short_dropout_never_makes_a_start_or_a_short_burst():
+    # Review of 98b9596, NB-4: it may have started, or run for longer, unseen.
+    a = activity_module.ElementActivity()
+    report(a, 0, "off")
+    for t in (60, 120):
+        report(a, t, "unknown", valid=False)
+    report(a, 150, "on")
+    report(a, 210, "off")
+    s = a.summary(T0 + timedelta(seconds=210))
+    assert (s["starts"], s["short_bursts"], s["longest_run_minutes"]) == (0, 0, None)
+    assert list(a.gaps) == [(T0, T0 + timedelta(seconds=150))]
+    # A dropout inside a run removes its length, not the start that was seen.
+    for t, state in ((270, "on"), (300, "unknown"), (330, "on"), (360, "off")):
+        report(a, t, state, valid=state != "unknown")
+    s = a.summary(T0 + timedelta(seconds=360))
+    assert (s["starts"], s["short_bursts"], s["runs_without_a_length"]) == (1, 0, 1)
+
+
+def test_the_moment_of_switching_is_not_a_dropout():
+    a = activity_module.ElementActivity()
+    report(a, 0, "off")
+    a.update(measurement.CircuitPower(900.0, T0 + timedelta(seconds=30), quality="power_ambiguous"))
+    report(a, 31, "on")
+    report(a, 91, "off")
+    s = a.summary(T0 + timedelta(seconds=91))
+    assert (s["starts"], s["short_bursts"]) == (1, 1) and not a.gaps
+
+
+def test_a_crash_after_steady_hours_loses_minutes_not_hours():
+    a, stored = activity_module.ElementActivity(), None
+    for minute in range(241):
+        now = T0 + timedelta(minutes=minute)
+        report(a, minute * 60, "off")
+        if a.should_save(now):
+            stored = a.to_dict(now)
+    # Power cut at four hours; back ten minutes later.
+    b = activity_module.ElementActivity.from_dict(json.loads(json.dumps(stored)))
+    report(b, 250 * 60, "off")
+    ((start, end),) = b.gaps
+    assert end - start <= timedelta(minutes=10) + activity_module.SAVE_STEADY
+    assert b.summary(T0 + timedelta(minutes=250))["observed_hours"] >= 3.7
+
+
+def test_steady_periods_are_saved_only_now_and_then():
+    a, saves = activity_module.ElementActivity(), 0
+    assert not a.should_save(T0)
+    for minute in range(600):
+        now = T0 + timedelta(minutes=minute)
+        report(a, minute * 60, "off")
+        if a.should_save(now):
+            a.to_dict(now)
+            saves += 1
+    assert saves == 40
+    a.to_dict(now)
+    assert not a.should_save(now + timedelta(hours=1))  # nothing new was observed
 
 
 @pytest.mark.parametrize(
@@ -460,3 +550,43 @@ def test_notices_are_created_once_wanted_and_removed(tmp_path, monkeypatch):
     drive(rig.executor.async_owner_action("acknowledge"))
     rig.run(hobart(MON, 11, 5))
     assert open_notices == set()
+
+
+def test_notices_left_by_a_crash_are_removed_at_the_first_check(tmp_path, monkeypatch):
+    """Review of 98b9596, B-3: nothing ran to clear them when Home Assistant died."""
+    import sys
+    from types import ModuleType
+
+    rig = Rig(tmp_path, monkeypatch, hobart(MON, 10, 50))
+    left, registry = set(notices.TEXT) | {"another_integrations"}, None
+    registry = ModuleType("homeassistant.helpers.issue_registry")
+    registry.IssueSeverity = SimpleNamespace(WARNING="warning")
+    registry.async_create_issue = lambda hass, domain, key, **kw: left.add(key)
+    deleted = []
+    registry.async_delete_issue = lambda hass, domain, key: (deleted.append(key), left.discard(key))
+    monkeypatch.setitem(sys.modules, registry.__name__, registry)
+    sys.modules["homeassistant.helpers"].issue_registry = registry
+    rig.enable()
+    rig.executor.controller._lock("command_not_confirmed", "x", [])
+    rig.executor = rig._executor()  # a new process: the fault is remembered, the rest is over
+    rig.run(hobart(MON, 10, 52))
+    assert left == {"another_integrations"} | (
+        {"controller_fault"} if rig.executor.controller.fault else set()
+    )
+    count = len(deleted)
+    rig.run(hobart(MON, 11, 0))
+    assert len(deleted) == count  # once, not every minute
+
+
+@pytest.mark.parametrize("cmd, paused", [("8", True), ("9", False), ("16", False), (8, True)])
+def test_the_pause_flag_needs_the_off_mode_as_documented(factory, cmd, paused):
+    bridge = importlib.import_module(factory().__class__.__module__)
+    result = {**STATUS, "Cmd": cmd, "NonVolatileErrors": "2", "Tmec_SW_Version": "07.00.09.06"}
+    values = bridge.optional_telemetry(result)
+    assert values["protective_pause"] is paused and values["non_volatile_errors"] == 2
+
+
+def test_a_pause_flag_without_off_is_shown_not_hidden():
+    values = decode(volatile_errors=0, non_volatile_errors=2, protective_pause=False)
+    state, lines = telemetry.errors(values)
+    assert state == "unknown flag" and "does not report Off" in lines[0]

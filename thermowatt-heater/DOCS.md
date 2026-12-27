@@ -27,7 +27,7 @@ auth_retry_generation: 0
 | `command_policy` | `automation` (default) accepts only the exact-prior transition allowlist below and refuses everything else before a cloud request. `legacy` is the owner's manual-control protocol (plain modes and temperature writes, for example from the Home Assistant water-heater card); only choose it deliberately. |
 | `cloud_polling` | `smart` (default, the single normal mode): reads when the Thermann Controller's expiring plans say a reading is useful (up to 8 hours apart for a confirmed quiet 45 or OFF overnight); the controller follows this choice automatically. Whenever no valid plan is in force — startup, communication problems, a missing or rejected plan, scheduler failure — reads are clock-aligned every 30 minutes. `fixed`: recovery only, always every 30 minutes. Neither changes command freshness, confirmation, request protections or authentication locks. |
 | `min_cloud_retry_minutes` | First wait after an ordinary cloud error, 5–1440 minutes (default 60). Repeated errors double it, up to 24 hours. A success resets it. |
-| `on_demand_refresh_enabled` | Optional read-only refresh on `P/<serial>/refresh`, at most one read per 5 minutes. Off by default; the controller does not need it. |
+| `on_demand_refresh_enabled` | Optional read-only refresh on `P/<serial>/refresh`, at most one read per 5 minutes. Off by default. The controller works without it. With it, a protective pause that ends in a peak is noticed sooner (at most three extra reads per pause). |
 | `auth_retry_generation` | Increase by one to allow **one** new authentication attempt after a lock (see below). 0 starts locked. |
 
 Options are read from `/data/options.json` (`!secret` works). Credentials are never logged or passed on the command line.
@@ -38,7 +38,7 @@ Options are read from `/data/options.json` (`!secret` works). Credentials are ne
 - **Vendor mode sensor:** Manual, Schedule, Eco, Holiday, Off, or Unknown, with the raw `Cmd` and `WaterHeaterSts` as attributes. On the tested heater OFF is `Cmd` 8; `Cmd` 16 is also treated as OFF.
 - **Diagnostics:** last successful poll, status age, cloud health, last error, request counts, and command state (`commands_enabled`, `command_policy`, `last_command`).
 - **Extra heater readings (1.6.0):** a `telemetry` attribute on the vendor mode sensor, taken from the status reply that is already read: volatile and non-volatile error codes, surrounding air temperature, Wi-Fi signal, the heater's own target, firmware versions, and `protective_pause`. Every one is optional. A missing or malformed value is left out and never causes a poll error, a backoff or a lock.
-- **`protective_pause`:** only on firmware `07.00.09.06`, `true` when the heater shows Off together with non-volatile flag `0x02`. Based on another owner's measurements of two heaters, not on manufacturer documentation. On other firmware it is absent, meaning not known.
+- **`protective_pause`:** only on firmware `07.00.09.06`, `true` when the heater shows Off (`Cmd` 8) together with non-volatile flag `0x02`, otherwise `false`. Based on another owner's measurements of two heaters, not on manufacturer documentation. On other firmware it is absent, meaning not known.
 - **"Heating" binary sensor:** always unknown. The status bit has no published definition. Use the controller's meter-based element state instead.
 
 The reading comes from a sensor near the **bottom** of the tank. It can drop sharply during a shower while the top is still hot, so it is not the temperature of all the water.

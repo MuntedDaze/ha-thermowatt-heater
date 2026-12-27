@@ -279,3 +279,210 @@ def test_a_damaged_saved_pause_is_dropped_and_state_loads_in_0_19():
     for bad in ("x", {}, {"since": "never"}, {"since": "2026-12-28T01:00:00+00:00", "expected": 3}):
         assert module.Controller.from_dict({"heater_pause": bad}).heater_pause is None
     assert module.Controller.from_dict({"state": "no_such_state"}).state == "observing"
+
+
+# --- independent review of 98b9596: B-2 and NB-3 ----------------------------------------------
+
+
+def status_reads(rig):
+    return rig.bridge.request_counts["status"]
+
+
+def early_reads(rig):
+    return rig.bridge.refresh_activity["outcomes"].get("accepted_for_read", 0)
+
+
+def peak_run(tmp_path, monkeypatch, lag, until=(18, 40), reading=25.0, extra=None):
+    """A pause from 16:20 to 17:41, across the 17:00 peak, with a cold tank."""
+    rig = build(tmp_path, monkeypatch, hobart(MON, 14, 20), reading=reading)
+    rig.tank.lag = lag * 60
+    rig.heated = 0
+    events = script({"16:20": pause(True), "17:41": pause(False), **(extra or {})})
+
+    def each(r):
+        events(r)
+        r.heated += r.tank.element and r.now() >= hobart(MON, 17, 0)
+
+    rig.run(hobart(MON, *until), each)
+    return rig
+
+
+@pytest.mark.parametrize("lag, most", [(0, 4), (6, 13), (10, 13), (14, 28), (20, 28)])
+def test_a_late_mode_in_a_peak_ends_off_not_in_owner_override(tmp_path, monkeypatch, lag, most):
+    rig = peak_run(tmp_path, monkeypatch, lag)
+    assert rig.commands() == ["off@62"] and rig.tank.mode == "Off"
+    assert controller(rig).state == "parked" and controller(rig).fault is None
+    assert rig.heated <= most
+    assert early_reads(rig) <= 3
+    assert not [key for key in rig.notifications if "override_" in key]
+
+
+def test_a_flag_that_stays_while_heating_asks_only_three_times_then_tells_the_owner(
+    tmp_path, monkeypatch
+):
+    rig = build(tmp_path, monkeypatch, hobart(MON, 15, 20), reading=25.0)
+    rig.run(hobart(MON, 16, 30))
+    honest = rig.tank.status
+    rig.tank.status = lambda: {**honest(), "Cmd": "8", "NonVolatileErrors": "2"}
+    rig.run(hobart(MON, 18, 0))
+    assert rig.tank.element and controller(rig).state == "protective_pause"
+    assert early_reads(rig) == 3
+    assert any("heater_pause_heating" in key for key in rig.notifications)
+    before = status_reads(rig)
+    rig.run(hobart(MON, 20, 0))
+    assert early_reads(rig) == 3  # not renewed by time
+    assert status_reads(rig) - before <= 5  # the ordinary half-hourly schedule only
+    rig.executor = rig._executor()  # nor by a restart
+    rig.run(hobart(MON, 20, 50))
+    assert early_reads(rig) <= 4  # the ordinary read after a restart, no new allowance
+    assert len(controller(rig).heater_pause["looks"]) == 3
+    assert rig.posts == [] and controller(rig).fault is None
+    # When the reading is right again, the peak is honoured without any help.
+    rig.tank.status = honest
+    rig.run(hobart(MON, 21, 40))
+    assert len(rig.posts) == 1 and rig.tank.mode == "Off"
+    assert controller(rig).state == "parked"
+
+
+def test_no_early_reading_when_heat_is_wanted_anyway(tmp_path, monkeypatch):
+    rig = build(tmp_path, monkeypatch, hobart(MON, 11, 20), reading=25.0)
+    rig.run(hobart(MON, 12, 0))
+    honest = rig.tank.status
+    rig.tank.status = lambda: {**honest(), "Cmd": "8", "NonVolatileErrors": "2"}
+    rig.run(hobart(MON, 14, 0))
+    assert rig.tank.element and controller(rig).state == "protective_pause"
+    assert early_reads(rig) == 0
+    rig.tank.status = honest
+    rig.run(hobart(MON, 14, 40))
+    assert controller(rig).state == "normal_storage_62" and rig.commands() == []
+
+
+def test_a_restart_between_early_readings_does_not_renew_them(tmp_path, monkeypatch):
+    rig = peak_run(tmp_path, monkeypatch, lag=20, until=(17, 45))
+    used = controller(rig).heater_pause["looks"]
+    assert used
+    rig.executor = rig._executor()
+    assert controller(rig).heater_pause["looks"] == used
+    rig.run(hobart(MON, 18, 50))
+    assert rig.commands() == ["off@62"] and controller(rig).state == "parked"
+
+
+def test_the_owner_switching_off_as_a_pause_ends_in_a_peak_is_respected(tmp_path, monkeypatch):
+    off = {"17:44": lambda r: r.tank.apply("Off", r.tank.setpoint, r.t)}
+    rig = peak_run(tmp_path, monkeypatch, lag=0, until=(17, 43))
+    rig.run(hobart(MON, 19, 30), script(off))
+    # Off is what the peak wants too; nothing is ever switched back on by force.
+    assert rig.tank.mode == "Off" and "Manual" not in " ".join(rig.commands())
+
+
+def test_a_short_pause_no_reading_caught_is_recognised_by_the_heating(tmp_path, monkeypatch):
+    # Between two half-hourly readings: the flag is never seen, only an Off that comes
+    # with the element running.
+    rig = build(tmp_path, monkeypatch, hobart(MON, 11, 20), reading=25.0)
+    rig.tank.lag = 8 * 60
+    rig.run(hobart(MON, 15, 0), script({"12:07": pause(True), "12:27": pause(False)}))
+    assert controller(rig).state == "normal_storage_62" and rig.commands() == []
+    assert controller(rig).heater_pause is None and controller(rig).fault is None
+
+
+def test_the_owner_switching_off_while_heating_is_still_recognised(tmp_path, monkeypatch):
+    rig = build(tmp_path, monkeypatch, hobart(MON, 11, 20), reading=25.0)
+    rig.run(
+        hobart(MON, 14, 40),
+        script({"12:50": lambda r: r.tank.apply("Off", r.tank.setpoint, r.t)}),
+    )
+    assert controller(rig).state == "owner_override" and rig.posts == []
+
+
+def test_a_warm_tank_with_a_late_mode_is_not_an_owner_change(tmp_path, monkeypatch):
+    # No heating to prove anything: only two readings 25 minutes apart decide.
+    rig = build(tmp_path, monkeypatch, hobart(MON, 11, 20), reading=61.0)
+    rig.tank.lag = 20 * 60
+    rig.run(hobart(MON, 16, 0), script({"12:50": pause(True), "14:26": pause(False)}))
+    assert controller(rig).state == "normal_storage_62" and rig.commands() == []
+
+
+def test_owner_off_after_a_pause_needs_two_readings_well_apart(tmp_path, monkeypatch):
+    module = rig_module.importlib.import_module(f"{rig_module.package.__name__}.controller")
+    start = hobart(MON, 14, 0)
+
+    def status(minute, **changes):
+        now = start + timedelta(minutes=minute)
+        values = dict(now=now, mode="Off", target_c=62, poll_at=now, protective_pause=False)
+        return module.Observation(**{**values, **changes})
+
+    c = module.Controller()
+    c.enabled = True
+    c._enter_pause(start, ["normal_storage"])
+    for minute in (5, 10, 15, 29):  # quick readings prove nothing
+        c._supervise_pause(status(minute), True, [])
+        assert c.state == "protective_pause"
+    heating = dict(element="on", element_confidence="verified")
+    c._supervise_pause(status(31, **heating), True, [])  # heating: the Off is old
+    assert c.state == "protective_pause" and c.heater_pause["off_poll"] is None
+    c._supervise_pause(status(40), True, [])
+    c._supervise_pause(status(64), True, [])
+    assert c.state == "protective_pause"
+    effects = []
+    c._supervise_pause(status(65), True, effects)
+    assert c.state == "owner_override"
+    assert c.reason == "mode_or_target_changed_outside_controller" and effects
+
+
+def test_an_old_off_after_a_pause_does_not_settle_what_is_owed(tmp_path, monkeypatch):
+    # An override at 70 °C ends during a pause; the flag clears before the mode does.
+    rig = build(tmp_path, monkeypatch, hobart(MON, 21, 50), mode="Off", reading=30.0)
+    rig.tank.lag = 20 * 60
+    rig.run(hobart(MON, 22, 20))
+    assert controller(rig).start_override(rig.now(), hours=1, target_c=70)
+    seen, events = [], script({"22:50": pause(True), "23:45": pause(False)})
+
+    def each(r):
+        events(r)
+        if r.tank.setpoint == 70 and r.now() > hobart(MON, 23, 22):
+            seen.append(controller(r).override_restore_from)
+
+    rig.run(hobart(MON + 1, 1, 0), each)
+    assert set(seen) == {"storage"}  # owed for as long as the heater is at 70
+    assert rig.tank.mode == "Manual" and rig.tank.setpoint == 45
+    assert controller(rig).override_restore_from is None
+    assert early_reads(rig) <= 3
+
+
+def test_an_old_off_after_a_pause_is_not_the_confirmed_peak_off(tmp_path, monkeypatch):
+    rig = peak_run(tmp_path, monkeypatch, lag=14, until=(17, 45))
+    c = controller(rig)
+    assert c.state == "protective_pause" and rig.commands() == []
+    assert c.last_observed_heater != "off"
+
+
+def test_a_pause_while_already_off_is_explained_not_blamed_on_the_cloud(tmp_path, monkeypatch):
+    rig = build(tmp_path, monkeypatch, hobart(MON, 9, 10), mode="Off", reading=20.0)
+    rig.run(hobart(MON, 12, 40), script({"10:05": pause(True)}))
+    c = controller(rig)
+    assert c.reason == "heater_protective_pause" and rig.posts == [] and c.fault is None
+    assert c.heater_pause["expected"] == ["off"]
+    assert not [key for key in rig.notifications if "parked_off_cannot_restore" in key]
+    rig.executor = rig._executor()  # a restart keeps when it began
+    rig.run(hobart(MON, 14, 40))
+    assert controller(rig).heater_pause["since"] == c.heater_pause["since"]
+    assert any("heater_pause_long" in key for key in rig.notifications)
+    assert not [key for key in rig.notifications if "parked_off_cannot_restore" in key]
+    rig.run(hobart(MON, 15, 40), script({"14:45": pause(False)}))
+    assert rig.commands()[-1] == "Manual:62@off" and controller(rig).heater_pause is None
+    assert "heater_pause_long" not in controller(rig).alerts
+
+
+def test_a_pause_while_off_in_a_peak_changes_nothing(tmp_path, monkeypatch):
+    rig = build(tmp_path, monkeypatch, hobart(MON, 16, 40), mode="Off", reading=40.0)
+    rig.run(hobart(MON, 21, 50), script({"17:10": pause(True), "18:40": pause(False)}))
+    assert rig.posts == [] and controller(rig).state == "parked"
+    assert not controller(rig).alerts and early_reads(rig) == 0
+
+
+def test_damaged_early_reading_times_count_as_used():
+    module = rig_module.importlib.import_module(f"{rig_module.package.__name__}.controller")
+    since = "2026-12-28T01:00:00+00:00"
+    for looks in (None, "x", [1], ["never"]):
+        saved = {"since": since, "expected": ["normal_storage"], "off_poll": None, "looks": looks}
+        assert len(module.Controller.from_dict({"heater_pause": saved}).heater_pause["looks"]) == 3

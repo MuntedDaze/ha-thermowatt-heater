@@ -36,6 +36,7 @@ from .controller import (
     COMMAND_WINDOW,
     CONFIRMING,
     ESSENTIAL_EXTRA_COMMANDS,
+    HEAT_RANK,
     PROTECTIVE_PAUSE,
     RECOVERY,
     STEADY,
@@ -53,7 +54,7 @@ from .controller import (
 from zoneinfo import ZoneInfo
 from . import notices, telemetry
 from .adaptive import smart_plan
-from .simple_policy import HOLD, STORAGE, PolicySettings, SimplePolicy, Snapshot
+from .simple_policy import HOLD, NORMAL, STORAGE, PolicySettings, SimplePolicy, Snapshot
 from .solar import ct_free_record, grid_sanity
 from .model import timestamp
 
@@ -62,13 +63,14 @@ STORAGE_VERSION = 1
 NOTIFY_SERVICE = re.compile(r"^[a-z0-9_]{1,64}$")
 VENDOR_MODES = {"Manual", "Schedule", "Eco", "Off", "Holiday", "Unknown"}
 SHADOW_LOG_LENGTH = 30
+# With these, meeting the other conditions would still not start a boost.
+NO_BOOST_POSSIBLE = {"boost_disabled", "peak_heating_locked_out", "same_as_normal_target"}
 # Longest healthy quiet interval of a Smart v3 plan (8 hours overnight).
 SMART_OWNER_CHECK_MAX_SECONDS = 28800
 # Schedule pre-transition Smart reads slightly ahead of non-peak boundaries so
 # a failing poll (up to 20 s timeout) reports backoff before the transition,
 # while a healthy poll stays <= 60 s fresh through the 20 s command interval.
 TRANSITION_POLL_LEAD = timedelta(seconds=30)
-PAUSE_REFRESH_AGE = timedelta(minutes=5)  # the app's own on-demand spacing
 
 
 def controller_config(
@@ -102,7 +104,8 @@ class Executor:
         self.last_observation: Observation | None = None
         self.last_decision = None
         self.last_snapshot = None
-        self._notices: set[str] = set()
+        # Any of them may be left from before a crash: the first check clears those.
+        self._notices: set[str] = set(notices.TEXT)
         self.shadow: list[dict] = []  # would-be commands while control is OFF
         self.save_failed = False
         self._saved: dict | None = None
@@ -767,6 +770,8 @@ class Executor:
             want = Want(decision.state, decision.reason, decision.layer, dict(decision.plan))
             effects = self.controller.step(obs, want, self.cfg)
             self.runtime.controller_active = self.controller.enabled
+            if self._look_for_pause_end(now, obs):
+                self._refresh_wanted = True
             state_saved = await self._save()
             if state_saved and (
                 self.controller.protective_exit
@@ -792,8 +797,6 @@ class Executor:
                     LOG.warning("Controller MQTT publish failed; automatic control locked.")
                     effects += self.controller.publish_failed(now)
                     await self._save()
-            if self._pause_ended_locally(now, obs):
-                self._refresh_wanted = True
             if self._refresh_wanted and self.controller.enabled:
                 await self._request_refresh()
             for effect in effects:
@@ -826,18 +829,26 @@ class Executor:
             self.last_evaluated_at = now
         self._notify_listeners()
 
-    def _pause_ended_locally(self, now, obs) -> bool:
-        """The circuit meter shows heating although the last status showed the
-        heater's own pause: look once now, not at the next scheduled read, so a
-        pause that ends in a peak is not left heating. The app still applies its
-        own spacing and limits."""
-        return bool(
-            self.controller.state == PROTECTIVE_PAUSE
-            and self.runtime.circuit.valid
-            and self.runtime.circuit.state == "on"
-            and obs.poll_at is not None
-            and now - obs.poll_at >= PAUSE_REFRESH_AGE
-        )
+    def _look_for_pause_end(self, now, obs) -> bool:
+        """The meter shows heating, the last status still showed the heater's own
+        pause, and less heat is wanted (a peak, a holiday, an ended override): ask
+        for an early reading, so it is not left heating until the next scheduled
+        one. At most a few in one pause; the app applies its own limits too."""
+        controller, pause = self.controller, self.controller.heater_pause
+        if (
+            controller.state != PROTECTIVE_PAUSE
+            or pause is None
+            or not obs.heating_measured
+            or self.last_snapshot is None
+        ):
+            return False
+        # What the policy would do with the heater as it is really running.
+        running = max(pause["expected"] or [NORMAL], key=HEAT_RANK.get)
+        wish = self.policy.decide(replace(self.last_snapshot, heater_state=running))
+        wanted = HEAT_RANK.get(wish.plan.get("wanted", wish.state))
+        if wanted is None or wanted >= HEAT_RANK[running]:
+            return False
+        return controller.take_pause_look(now, obs.poll_at)
 
     def _bridge_smart(self, health) -> bool:
         """The app is set to Smart polling and accepts v3 plans (decision D2).
@@ -1003,7 +1014,7 @@ class Executor:
         solar = self.policy.qualification(dt_util.utcnow())
         return {
             "plan_summary": explain("heater_protective_pause")
-            if self.controller.state == PROTECTIVE_PAUSE
+            if self.controller.reason == "heater_protective_pause"
             else WHY.get(decision.reason, decision.reason.replace("_", " ").capitalize() + ".")
             if decision
             else "Waiting for a heater observation.",
@@ -1041,16 +1052,21 @@ class Executor:
         }
 
     def boost_blockers(self) -> list[str]:
-        """Codes of everything holding back a boost now; the published reason first."""
+        """The published reason, then everything else holding back a boost now.
+
+        Empty when no boost is being waited for: the owner's choice, a holiday or an
+        override decides, or a boost is running."""
         decision, snapshot = self.last_decision, self.last_snapshot
-        if decision is None or snapshot is None:
+        if decision is None or snapshot is None or decision.layer == 2:
             return []
         if decision.plan.get("boost_eligible") or self.controller.solar_session_active:
             return []
-        first = decision.reason if decision.layer == 2 else decision.plan.get("boost_reason")
+        first = decision.plan.get("boost_reason")
+        if first is None:
+            return []
+        if first in NO_BOOST_POSSIBLE:
+            return [first]
         codes = self.policy.boost_blockers(snapshot)
-        if first in (None, "not_qualified", "useful_solar_value_exceeds_margin"):
-            return codes
         return [first] + [code for code in codes if code != first]
 
     def usage(self) -> dict:
