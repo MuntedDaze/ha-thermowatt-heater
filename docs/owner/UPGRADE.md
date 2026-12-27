@@ -30,7 +30,7 @@ own readings and the protective pause need app 1.6.0 as well.
    integration. Restart Home Assistant.
 4. **Settings > Apps > Thermann Hot Water > Update** to 1.6.0. Supervisor asks first because the version is marked as
    breaking. Do not uninstall it, delete its data or change its options.
-5. Install the updated dashboard YAML. The card file and its `?v=12` address do not change.
+5. Install the updated dashboard YAML. The card file and its `?v=13` address do not change.
 
 ## Set the allowance to 12
 

@@ -5945,9 +5945,12 @@ const OVERRIDE_BLOCKED = {
   acknowledge_the_controller_fault_first: "A controller fault needs acknowledgement",
   another_override_is_active: "Another override is running",
   waiting_for_new_heater_status: "Waiting for the heater's status",
+  changed_in_the_app: "The heater was changed in the Thermann app",
+  heater_protective_pause: "The heater has paused itself",
 };
 const OVERRIDE_OUTCOMES = {
   heater_target_never_confirmed: "the heater never confirmed the temperature",
+  no_command_could_be_sent: "nothing could be sent to the heater in time",
   home_assistant_was_not_running: "Home Assistant was not running",
   too_little_time_left: "too little time was left to heat",
   waiting_for_new_heater_status: "the heater had not reported its status",
@@ -5955,6 +5958,18 @@ const OVERRIDE_OUTCOMES = {
   cancelled_by_owner: "cancelled",
   cancelled_before_start: "cancelled",
   replaced: "replaced",
+};
+
+/** The controller's own limits (overrides.py), repeated so the form can explain them before anything is sent. */
+const OVERRIDE_MIN_MS = 30 * 60e3;
+const OVERRIDE_LAST_START_MS = 20 * 60e3;
+const OVERRIDE_FREE_LEAD_MS = 2 * 60e3;
+/** What starting now would end. The controller names these; it refuses any that was not confirmed. */
+export const OVERRIDE_ENDS = {
+  release_hold: "Hold is on. Starting now releases Hold, and automatic control carries on afterwards.",
+  release_app_change: "Automatic control is paused because the heater was changed in the Thermann app. Starting now ends that pause.",
+  replace_active: "Another override is running. Starting now replaces it.",
+  end_holiday: "Holiday is on. Starting now ends the holiday, and normal heating carries on afterwards.",
 };
 
 function zoneParts(ms, timeZone) {
@@ -5970,6 +5985,33 @@ function overrideWhen(iso, now, timeZone) {
   if (then.date === zoneParts(now, timeZone).date) return then.time;
   const day = new Intl.DateTimeFormat("en-AU", { timeZone, weekday: "short", day: "numeric", month: "short" }).format(new Date(ms));
   return `${day} ${then.time}`;
+}
+
+/** The instant of a local date and time, or why there is none (daylight saving skips and repeats an hour). */
+export function zoneInstant(date, time, timeZone) {
+  const wall = Date.parse(`${date}T${time}:00Z`);
+  if (!Number.isFinite(wall)) return { error: "Enter a date, a start time and an end time." };
+  const found = new Set();
+  for (const probe of [wall - 864e5, wall + 864e5]) {
+    const p = zoneParts(probe, timeZone);
+    const at = wall - (Date.parse(`${p.date}T${p.time}:00Z`) - probe);
+    const back = zoneParts(at, timeZone);
+    if (back.date === date && back.time === time) found.add(at);
+  }
+  if (!found.size) return { error: `${time} does not exist on that day: the clock skips it when daylight saving starts.` };
+  if (found.size > 1) return { error: `${time} happens twice on that day, when daylight saving ends. Choose another time.` };
+  return { at: [...found][0] };
+}
+
+/** Why an override cannot usefully start now and still finish at `end`, or null. The controller applies the same rules. */
+export function overrideStartNowProblem({ end, permission, target }, { now, timeZone, nextCommandAt = null, heaterTarget = null }) {
+  const finish = end - (permission === "free_window" ? OVERRIDE_FREE_LEAD_MS : 0);
+  if (finish - now < OVERRIDE_LAST_START_MS)
+    return "Less than 20 minutes are left before the finish, and the heater is not raised that late. Choose a later finish.";
+  const raises = heaterTarget === null || Number(target) > heaterTarget;
+  if (nextCommandAt && nextCommandAt > now && raises && finish - nextCommandAt < OVERRIDE_LAST_START_MS)
+    return `The heater was changed a few minutes ago. The next change is possible at ${overrideWhen(new Date(nextCommandAt).toISOString(), now, timeZone)}, too close to the finish. Choose a later finish.`;
+  return null;
 }
 
 /** Everything the card shows, from the controller's own entities. Unknown stays unknown. */
@@ -6001,10 +6043,17 @@ export function overrideView(hass, config, now = Date.now()) {
     ["Heater mode", stateOf("heater_mode") ? words(stateOf("heater_mode").state) : "—"],
     ["Requested temperature", degrees(requested)],
     ["Confirmed on heater", degrees(confirmed)],
-    ["Element", element ? words(element) : "—"],
+    ["Element", element ? { on: "Heating", off: "Not heating" }[element] || words(element) : "—"],
     ["Water (bottom sensor)", temperature === null ? "—" : `${temperature.toFixed(1)} °C${age === null ? "" : ` · ${Math.round(age)} min ago`}`],
   ];
-  const view = { available: Boolean(source), status: source ? source.state : null, rows, active: null, scheduled: [], last: null, warnings: [], timeZone: zone };
+  const nextCommandAt = Date.parse(attrs.next_command_at || "") || null;
+  const heaterState = stateOf("heater_mode")?.state?.toLowerCase();
+  const view = {
+    available: Boolean(source), status: source ? source.state : null, rows, active: null, scheduled: [], last: null, warnings: [], timeZone: zone,
+    ends: (attrs.start_would_end || []).filter((code) => OVERRIDE_ENDS[code]),
+    nextCommandAt,
+    heaterTarget: heaterState === "off" ? 0 : heaterState === "manual" ? confirmed : null,
+  };
   if (!source) return view;
   const shape = (item) => ({
     id: item.id,
@@ -6016,7 +6065,20 @@ export function overrideView(hass, config, now = Date.now()) {
     start: item.start,
     end: item.end,
     blocked: item.blocked ? OVERRIDE_BLOCKED[item.blocked] || words(item.blocked) : null,
+    due: Date.parse(item.start) <= now,
   });
+  const waitingText = (waiting, target) => {
+    const at = waiting?.until ? overrideWhen(waiting.until, now, zone) : "";
+    const known = {
+      confirming: `Sent. Waiting for the heater to confirm ${target} °C.`,
+      command_spacing: `Not sent yet: the heater was changed a few minutes ago. The next change is possible at ${at}.`,
+      no_time_after_command_spacing: "It cannot be sent: the heater was changed just before the start, and the next change would be too close to the finish.",
+      too_little_time_left: "It will not be sent: less than 20 minutes are left.",
+      about_to_send: "About to be sent.",
+    };
+    if (!waiting?.reason) return "Not yet confirmed by the heater.";
+    return known[waiting.reason] || `Not sent yet: ${(OVERRIDE_BLOCKED[waiting.reason] || words(waiting.reason)).replace(/^./, (c) => c.toLowerCase())}.`;
+  };
   const active = attrs.active;
   if (active) {
     const ends = Date.parse(active.returns_to_normal_at || active.end);
@@ -6034,10 +6096,11 @@ export function overrideView(hass, config, now = Date.now()) {
       confirmed: active.applied === true,
       note:
         active.applied === true
-          ? elsewhere
+          ? elsewhere || `Confirmed: the heater is set to ${active.target_c} °C.`
           : active.applied === false
-            ? "Not yet confirmed by the heater."
+            ? waitingText(active.waiting, active.target_c)
             : "Heater confirmation unknown.",
+      element: element === "on" ? "Heating now." : element === "off" ? "Not heating now." : "Unknown.",
     };
     if (active.permission === "paid_grid") view.warnings.push("Grid power may be used, including at peak rates.");
     if (temperature !== null && temperature > active.target_c - 8)
@@ -6053,17 +6116,11 @@ export function overrideView(hass, config, now = Date.now()) {
   return view;
 }
 
-/** The action for a completed form, or an explanation of what is missing. Times are local to the controller. */
-export function overrideRequest(form) {
-  if (![62, 70].includes(Number(form.target))) return { error: "Choose 62 or 70 °C." };
-  if (!OVERRIDE_PERMISSIONS[form.permission]) return { error: "Choose what the heater may use." };
-  if (form.permission === "paid_grid" && !form.accept) return { error: "Tick the box to accept paying for grid power." };
-  const data = { target_temperature: String(form.target), permission: form.permission };
-  if (form.reason && form.reason.trim()) data.reason = form.reason.trim().slice(0, 80);
-  if (!form.schedule) {
-    if (!(Number(form.hours) > 0)) return { error: "Choose how long." };
-    return { service: "start_override", data: { ...data, duration_hours: Number(form.hours) } };
-  }
+/**
+ * What a schedule form's times mean now: { error }, { passed, end, problem } when only the start has gone, or { start, end }.
+ * An edit that leaves an already reached start alone is still waiting, so it is not "passed".
+ */
+export function overrideTimes(form, { now = Date.now(), timeZone = DEFAULT_TIMEZONE, existing = null, ...context } = {}) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(form.date || "") || !/^\d{2}:\d{2}$/.test(form.start || "") || !/^\d{2}:\d{2}$/.test(form.end || ""))
     return { error: "Enter a date, a start time and an end time." };
   let endDate = form.endDate;
@@ -6076,12 +6133,73 @@ export function overrideRequest(form) {
       endDate = next.toISOString().slice(0, 10);
     }
   }
-  if (`${endDate} ${form.end}` <= `${form.date} ${form.start}`) return { error: "The end must be after the start." };
-  data.start = `${form.date} ${form.start}`;
-  data.end = `${endDate} ${form.end}`;
-  if (form.id) data.override_id = form.id;
-  return { service: "schedule_override", data };
+  const from = zoneInstant(form.date, form.start, timeZone);
+  const to = zoneInstant(endDate, form.end, timeZone);
+  if (from.error || to.error) return { error: from.error || to.error };
+  const [start, end] = [from.at, to.at];
+  const clock = overrideWhen(new Date(now).toISOString(), now, timeZone);
+  if (end <= start) return { error: "The end must be after the start." };
+  if (end <= now) return { error: `Both times have passed: it is now ${clock}. Choose a finish in the future.` };
+  const kept = existing && Math.floor(Date.parse(existing.start) / 60e3) * 60e3 === start && start <= now;
+  if (start <= now - 60e3 && !kept)
+    return {
+      passed: `The start time has passed: it is now ${clock}.`, end,
+      problem: overrideStartNowProblem({ end, permission: form.permission, target: form.target }, { now, timeZone, ...context }),
+    };
+  if (end - start < OVERRIDE_MIN_MS) return { error: "An override must last at least 30 minutes." };
+  if (end - start > 864e5) return { error: "An override can last at most 24 hours." };
+  if (start - now > 60 * 864e5) return { error: "An override can be scheduled at most 60 days ahead." };
+  return { start, end, data: { start: `${form.date} ${form.start}`, end: `${endDate} ${form.end}` } };
 }
+
+/**
+ * The action for a completed form, or an explanation of what is missing. Times are local to the controller.
+ * With `form.activate`, a start that has passed becomes a start now that keeps the chosen finish.
+ */
+export function overrideRequest(form, context = {}) {
+  if (![62, 70].includes(Number(form.target))) return { error: "Choose 62 or 70 °C." };
+  if (!OVERRIDE_PERMISSIONS[form.permission]) return { error: "Choose what the heater may use." };
+  if (form.permission === "paid_grid" && !form.accept) return { error: "Tick the box to accept paying for grid power." };
+  const data = { target_temperature: String(form.target), permission: form.permission };
+  if (form.reason && form.reason.trim()) data.reason = form.reason.trim().slice(0, 80);
+  if (form.id) data.override_id = form.id;
+  const startNow = (extra) => {
+    const ends = context.ends || [];
+    if (ends.length && !form.confirmed) return { error: "Tick the box to confirm what starting now ends." };
+    return { service: "start_override", data: { ...data, ...extra, ...(ends.length ? { confirm: ends } : {}) } };
+  };
+  if (!form.schedule) {
+    if (!(Number(form.hours) > 0)) return { error: "Choose how long." };
+    return startNow({ duration_hours: Number(form.hours) });
+  }
+  const times = overrideTimes(form, context);
+  if (times.error) return { error: times.error };
+  if (times.passed) {
+    if (times.problem) return { error: `${times.passed} ${times.problem}` };
+    if (!form.activate) return { error: `${times.passed} Choose a later start, or press Activate now.` };
+    return startNow({ end: new Date(times.end).toISOString() });
+  }
+  return { service: "schedule_override", data: { ...data, ...times.data } };
+}
+
+/** Start a waiting override now: the question that names everything it changes, and the action. */
+export function overrideActivation(item, { now = Date.now(), timeZone = DEFAULT_TIMEZONE, ends = [], ...context } = {}) {
+  const end = Date.parse(item.end);
+  const problem = overrideStartNowProblem({ end, permission: item.permission, target: item.target }, { now, timeZone, ...context });
+  if (problem) return { problem };
+  const finish = overrideWhen(item.end, now, timeZone);
+  return {
+    question: [`Start ${item.target} °C now and finish at ${finish}, as planned?`, ...ends.map((code) => OVERRIDE_ENDS[code])].join(" "),
+    service: "start_override",
+    data: {
+      target_temperature: String(item.target), permission: item.permission, end: new Date(end).toISOString(), override_id: item.id,
+      ...(item.reason ? { reason: item.reason } : {}), ...(ends.length ? { confirm: ends } : {}),
+    },
+  };
+}
+
+/** Home Assistant puts its own words in front of the controller's explanation. */
+const refusalText = (err, fallback) => String(err?.message || fallback).replace(/^Validation error:\s*/i, "");
 
 /** A default time for the form: moved on past an hour that the clock shows twice. */
 export function overrideDefault(ms, timeZone) {
@@ -6094,6 +6212,9 @@ export function overrideDefault(ms, timeZone) {
 function overrideDialog(host, { schedule, existing, timeZone }) {
   if (document.querySelector("[data-tw-override]")) return;
   const now = Date.now();
+  const context = () => ({
+    now: Date.now(), timeZone, existing, ends: host._view?.ends || [], nextCommandAt: host._view?.nextCommandAt ?? null, heaterTarget: host._view?.heaterTarget ?? null,
+  });
   const nextHour = Math.ceil(now / HOUR_MS) * HOUR_MS;
   const from = existing ? zoneParts(Date.parse(existing.start), timeZone) : overrideDefault(nextHour, timeZone);
   const to = existing ? zoneParts(Date.parse(existing.end), timeZone) : overrideDefault(nextHour + 3 * HOUR_MS, timeZone);
@@ -6121,6 +6242,8 @@ function overrideDialog(host, { schedule, existing, timeZone }) {
     .times label,.reason{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--secondary-text-color,#9e9e9e)}
     input[type=date],input[type=time],input[type=text]{font:inherit;font-size:16px;min-height:44px;box-sizing:border-box;width:100%;padding:0 8px;border-radius:10px;border:1px solid var(--divider-color,#444);background:transparent;color:inherit;color-scheme:light dark}
     .error{margin:0;color:var(--error-color,#e53935);font-size:14px}
+    .passed,.ends{display:flex;flex-direction:column;gap:6px;margin:0;padding:10px 12px;border-radius:12px;border:1px solid var(--warning-color,#ffa600);font-size:14.5px;line-height:1.4}
+    [hidden]{display:none!important}
     .btns{display:flex;gap:10px;justify-content:flex-end}
     button{all:unset;box-sizing:border-box;cursor:pointer;min-height:44px;min-width:96px;padding:0 18px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;font-weight:600}
     button.cancel{background:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 10%,transparent)}
@@ -6135,16 +6258,42 @@ function overrideDialog(host, { schedule, existing, timeZone }) {
     <fieldset><legend>The heater may use</legend>${Object.entries(OVERRIDE_PERMISSIONS).map(([key, p]) => radio("permission", key, p.label, key === permission, p.detail)).join("")}</fieldset>
     <label class="opt accept"><input type="checkbox" name="accept"><span><b>I accept grid charges, including peak</b></span></label>
     <label class="reason">Reason (optional)<input type="text" name="reason" maxlength="80" value="${escapeHtml(existing?.reason || "")}"></label>
+    <div class="passed" role="status" hidden></div>
+    <div class="ends" hidden><div class="what"></div><label class="opt"><input type="checkbox" name="confirmed"><span><b>Yes, end this and start now</b></span></label></div>
     <p class="error" role="alert" hidden></p>
-    <div class="btns"><button type="button" class="cancel">Close</button><button type="submit" class="ok">${existing ? "Save" : schedule ? "Schedule" : "Start"}</button></div>
+    <div class="btns"><button type="button" class="cancel">Cancel</button><button type="submit" class="ok">${existing ? "Save" : schedule ? "Schedule" : "Start"}</button></div>
   </form></div>`;
   const form = root.querySelector("form");
   const error = root.querySelector(".error");
   const accept = root.querySelector(".accept");
+  const passed = root.querySelector(".passed");
+  const ends = root.querySelector(".ends");
+  const ok = root.querySelector("button.ok");
+  const okLabel = ok.textContent;
+  const value = (name) => form.elements[name]?.value;
+  const read = () => ({
+    schedule, id: existing?.id, target: value("target"), hours: value("hours"), date: value("date"), start: value("start"), endDate: value("endDate"), end: value("end"),
+    permission: value("permission"), accept: form.elements.accept.checked, confirmed: form.elements.confirmed.checked, reason: value("reason"),
+  });
+  let activating = !schedule;
   const sync = (event) => {
     accept.style.display = form.elements.permission.value === "paid_grid" ? "" : "none";
     const { date, endDate } = form.elements;
     if (event?.target === date && endDate && endDate.value < date.value) endDate.value = date.value;
+    if (event && event.target?.name !== "confirmed") error.hidden = true;
+    const now_ = context();
+    // A start that has gone is the owner's decision: it is never moved, only offered as a start now.
+    const times = schedule ? overrideTimes(read(), now_) : {};
+    activating = !schedule || Boolean(times.passed && !times.problem);
+    passed.hidden = !times.passed;
+    passed.textContent = times.passed
+      ? `${times.passed} ${times.problem || `Activate now starts at once and still finishes at ${overrideWhen(new Date(times.end).toISOString(), now_.now, timeZone)}. Or choose a later start.`}`
+      : "";
+    ok.textContent = schedule && activating ? "Activate now" : okLabel;
+    ok.disabled = Boolean(times.problem);
+    ok.style.opacity = times.problem ? ".5" : "";
+    ends.hidden = !activating || !now_.ends.length;
+    root.querySelector(".what").textContent = now_.ends.map((code) => OVERRIDE_ENDS[code]).join(" ");
   };
   const close = () => {
     document.removeEventListener("keydown", onKey, true);
@@ -6167,11 +6316,11 @@ function overrideDialog(host, { schedule, existing, timeZone }) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (busy) return;
-    const value = (name) => form.elements[name]?.value;
-    const request = overrideRequest({
-      schedule, id: existing?.id, target: value("target"), hours: value("hours"), date: value("date"), start: value("start"), endDate: value("endDate"), end: value("end"),
-      permission: value("permission"), accept: form.elements.accept.checked, reason: value("reason"),
-    });
+    error.hidden = true;
+    const shown = activating;
+    sync(); // the clock and the controller may have moved on since the last change
+    if (activating !== shown) return undefined; // the button now means something else: show it, send nothing
+    const request = overrideRequest({ ...read(), activate: activating }, context());
     if (request.error) return fail(request.error);
     busy = true;
     try {
@@ -6179,7 +6328,8 @@ function overrideDialog(host, { schedule, existing, timeZone }) {
       close();
     } catch (err) {
       busy = false;
-      fail(err?.message || "The controller refused the request.");
+      sync();
+      fail(refusalText(err, "The controller refused the request."));
     }
     return undefined;
   });
@@ -6216,15 +6366,31 @@ class ThermowattOverrideCard extends TwBase {
     else if (action === "edit") {
       const existing = this._view.scheduled.find((item) => item.id === id);
       if (existing) overrideDialog(this, { schedule: true, existing, timeZone });
+    } else if (action === "activate") {
+      const item = this._view.scheduled.find((entry) => entry.id === id);
+      if (!item) return;
+      const { ends, nextCommandAt, heaterTarget } = this._view;
+      const plan = overrideActivation(item, { timeZone, ends, nextCommandAt, heaterTarget });
+      if (plan.problem) return void this._say(plan.problem);
+      if (!(await askConfirm(plan.question, { confirmLabel: "Activate now", cancelLabel: "Cancel" }))) return;
+      try {
+        await this._hass.callService("thermann_shadow", plan.service, plan.data);
+      } catch (err) {
+        this._say(refusalText(err, "The override was not started."));
+      }
     } else if (action === "cancel") {
       const question = id ? "Cancel this scheduled override?" : "Cancel the active override? Normal automatic control resumes.";
       if (!(await askConfirm(question, { confirmLabel: "Cancel override", cancelLabel: "Keep it" }))) return;
       try {
         await this._hass.callService("thermann_shadow", "cancel_override", id ? { override_id: id } : {});
       } catch (err) {
-        this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message: err?.message || "The override was not cancelled." }, bubbles: true, composed: true }));
+        this._say(refusalText(err, "The override was not cancelled."));
       }
     }
+  }
+
+  _say(message) {
+    this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message }, bubbles: true, composed: true }));
   }
 
   _render() {
@@ -6234,14 +6400,14 @@ class ThermowattOverrideCard extends TwBase {
     if (!this._r) this._shadow().addEventListener("click", (event) => this._click(event));
     this._view = view;
     const e = escapeHtml;
-    const chip = !view.available ? ["Unavailable", "idle"] : view.status === "active" ? ["Active", "warn"] : view.status === "restoring" ? ["Returning to normal", "warn"] : view.status === "scheduled" ? ["Scheduled", "info"] : ["None", "idle"];
+    const chip = !view.available ? ["Unavailable", "idle"] : view.status === "active" ? ["Active", "warn"] : view.status === "restoring" ? ["Returning to normal", "warn"] : view.status === "scheduled" ? (view.scheduled[0]?.due ? ["Due, waiting", "warn"] : ["Scheduled", "info"]) : ["None", "idle"];
     const kv = (k, v) => `<div class="kv"><span class="k">${e(k)}</span><span class="v">${e(v)}</span></div>`;
     const a = view.active;
     const active = a
-      ? `<div class="box"><b>${e(a.title)}</b>${a.reason ? `<span class="lab">${e(a.reason)}</span>` : ""}${kv("Window", a.window)}${kv("Remaining", a.remaining)}${kv("Returns to normal", a.returns)}${a.note ? `<span class="lab">${e(a.note)}</span>` : ""}<button class="mini" data-do="cancel">Cancel override</button></div>`
+      ? `<div class="box"><b>${e(a.title)}</b>${a.reason ? `<span class="lab">${e(a.reason)}</span>` : ""}${kv("Window", a.window)}${kv("Remaining", a.remaining)}${kv("Returns to normal", a.returns)}<span class="lab"><b>Heater target:</b> ${e(a.note)}</span><span class="lab"><b>Element:</b> ${e(a.element)}</span><button class="mini" data-do="cancel">Cancel override</button></div>`
       : "";
     const scheduled = view.scheduled
-      .map((s) => `<div class="box"><b>${e(s.title)}</b><span class="lab">${e(s.window)}${s.reason ? ` · ${e(s.reason)}` : ""}</span>${s.blocked ? `<span class="lab warn">Waiting: ${e(s.blocked)}</span>` : ""}<div class="row"><button class="mini" data-do="edit" data-id="${e(s.id)}">Edit</button><button class="mini" data-do="cancel" data-id="${e(s.id)}">Cancel</button></div></div>`)
+      .map((s) => `<div class="box"><b>${e(s.title)}</b><span class="lab">${e(s.window)}${s.reason ? ` · ${e(s.reason)}` : ""}</span><span class="lab${s.due ? " warn" : ""}">${s.due ? `Due, waiting: ${e(s.blocked || "starts within a minute")}` : "Scheduled: nothing is sent before the start"}</span>${s.due ? `<button class="mini main" data-do="activate" data-id="${e(s.id)}">Activate now</button>` : ""}<div class="row"><button class="mini" data-do="edit" data-id="${e(s.id)}">Edit</button><button class="mini" data-do="cancel" data-id="${e(s.id)}">Cancel</button></div></div>`)
       .join("");
     const off = view.available ? "" : " disabled";
     this._paint(key, `<style>:host{display:block}</style><ha-card><style>${COMPACT_CSS}

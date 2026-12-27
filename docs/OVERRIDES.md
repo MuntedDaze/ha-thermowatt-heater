@@ -29,12 +29,26 @@ override at 62 °C.
 
 Times without an offset are local. A time that daylight saving skips or repeats
 is refused. Windows are stored as instants, 30 minutes to 24 hours long, up to
-60 days ahead. A scheduled start more than 5 minutes in the past is refused; use
-`start_override` for something that should run now.
+60 days ahead. The form checks all of this as you choose; the controller checks it
+again.
+
+**A start that has passed is never moved for you.** If the finish is still ahead,
+the form says so and offers *Activate now*, which keeps the finish. If both have
+passed it is refused. A time inside the current minute counts as now. A waiting
+override can be edited without changing the start it is waiting on, and
+`start_override` with its `override_id` starts it now in its own place.
+
+**Starting now never ends something else silently.** If it would release Hold, end
+the pause after a change in the Thermann app, replace a running override or end a
+holiday, it is refused until that item is named in `confirm`; the form explains it
+and asks. The 12-hour button keeps its meaning: it releases Hold and replaces a
+running override, and is refused during a holiday.
 
 No command **raises** the heater in the last 20 minutes of a window, so the
 command that lowers it again is not held back by the 15-minute command spacing.
-A scheduled window reached with less than 20 minutes left is marked missed.
+A scheduled window reached with less than 20 minutes left is marked missed, and a
+start now needs 20 minutes before the finish. If the heater was changed less than
+15 minutes ago, those 20 minutes count from the next possible change.
 
 ## Precedence, highest first
 
@@ -54,11 +68,11 @@ has, and replaces the running one. A **scheduled** start never releases Hold.
 | Status | Meaning |
 |---|---|
 | restoring | Shown by the status sensor after the end, while the heater still has to be returned to normal. |
-| pending | Scheduled. `blocked` says why it has not started inside its window. |
-| active | Running. `applied` becomes true once the heater confirms the target. |
+| pending | Scheduled. Once its start is reached it is *due and waiting*, and `blocked` says why. |
+| active | Running, also when the heater already has the target (nothing is sent then). `applied` becomes true once the heater confirms the target; until then `waiting` says why not. |
 | completed | Ended as planned. |
 | cancelled | Cancelled, or replaced by a new immediate override. |
-| failed | The heater never confirmed the override's target. |
+| failed | The heater never confirmed the override's target, or nothing could be sent in time. |
 | missed | The window passed without starting. It is never run late. |
 
 ## Ending and recovery

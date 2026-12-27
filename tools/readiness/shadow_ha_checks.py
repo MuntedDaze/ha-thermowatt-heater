@@ -756,7 +756,7 @@ async def check_overrides(hass, entry):
             hass, "schedule_override", start=f"{day} 13:00", duration_hours=2, **window
         )
     except ServiceValidationError as err:
-        assert "overlaps" in str(err)
+        assert "Another override is set for part of that time" in str(err)
     else:
         raise AssertionError("an overlapping override was accepted")
     assert await hass.config_entries.async_reload(entry.entry_id)
@@ -780,6 +780,37 @@ async def check_overrides(hass, entry):
     )
     active = hass.states.get(sensor).attributes["active"]
     assert active["permission"] == "paid_grid" and active["target_c"] == 62
+    # A start that has passed is refused, and replacing a running override needs its own yes.
+    today = dt_util.now()
+    for service, fields, words in (
+        (
+            "schedule_override",
+            {
+                "start": (today - timedelta(hours=1)).isoformat(),
+                "end": (today + timedelta(hours=2)).isoformat(),
+            },
+            "The start time has passed",
+        ),
+        ("start_override", {"duration_hours": 1}, "Another override is running"),
+    ):
+        try:
+            await override_action(
+                hass, service, target_temperature="62", permission="paid_grid", **fields
+            )
+        except ServiceValidationError as err:
+            assert words in str(err), str(err)
+        else:
+            raise AssertionError(f"{service} was accepted: {fields}")
+    await override_action(
+        hass,
+        "start_override",
+        target_temperature="62",
+        permission="paid_grid",
+        end=(today + timedelta(hours=1)).isoformat(),
+        confirm=["replace_active"],
+    )
+    replaced = hass.states.get(sensor).attributes["active"]
+    assert replaced["id"] != active["id"]
     assert hass.states.get("sensor.thermann_shadow_hot_water_operating_mode").state == "guest"
     await override_action(hass, "cancel_override")
     await override_action(hass, "cancel_override", override_id=identity)

@@ -20,7 +20,15 @@ Heating policy, timing, solar thresholds, polling, sign-in and restart behaviour
 - **Element starts and short bursts** over 24 hours, from the circuit meter. Counting only.
 - **Repairs notices** for conditions that need the owner: controller fault, app signed out, lost connection, heater not
   returned from an override, circuit meter silent for an hour, and a pause longer than 4 hours. They clear by themselves.
-- **Hot Water page:** clearer wording for heater mode, thermostat, commands and requests. The card file is unchanged.
+- **Scheduling an override:** the form checks times as you choose them. A start that has passed is never moved silently: it
+  offers *Activate now*, which keeps the finish. Expired, too short, too late and too soon after another command are each
+  explained, and the controller applies the same checks. A waiting override can be edited or started in its own place.
+  Before, a 30-minute window submitted seconds after its start was refused as too short.
+- **Starting an override now** asks first, and names it, if it would release Hold, end the pause after a change in the Thermann
+  app, replace a running override or end a holiday. The action takes these in `confirm`. The 12-hour button is unchanged.
+- **Override card:** *Scheduled*, *Due, waiting* and *Active* are separate, and an active override shows the heater target and the
+  element on their own lines, with the reason when the heater has not been changed yet.
+- **Hot Water page:** clearer wording for heater mode, thermostat, commands and requests. The card file changes: use `?v=13`.
 - Credit: error-code and status-flag meanings from [m4dm4xcy/ha-thermowatt-smart](https://github.com/m4dm4xcy/ha-thermowatt-smart)
   (MIT). No code was copied.
 

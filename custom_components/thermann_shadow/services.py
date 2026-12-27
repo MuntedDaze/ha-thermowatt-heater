@@ -24,18 +24,24 @@ _WINDOW = {
     vol.Exclusive("duration_hours", "until"): vol.All(vol.Coerce(float), vol.Range(0.5, 24)),
     vol.Exclusive("end", "until"): cv.string,
     vol.Optional("reason", default=""): vol.All(cv.string, vol.Length(max=ov.REASON_LIMIT)),
+    vol.Optional("override_id"): cv.string,
 }
 SCHEMAS = {
-    "start_override": vol.Schema(_WINDOW),
-    "schedule_override": vol.Schema(
-        {**_WINDOW, vol.Required("start"): cv.string, vol.Optional("override_id"): cv.string}
+    "start_override": vol.Schema(
+        {
+            **_WINDOW,
+            vol.Optional("confirm", default=[]): vol.All(
+                cv.ensure_list, [vol.In(ov.CONFIRMATIONS)]
+            ),
+        }
     ),
+    "schedule_override": vol.Schema({**_WINDOW, vol.Required("start"): cv.string}),
     "cancel_override": vol.Schema({vol.Optional("override_id"): cv.string}),
 }
 
 
 def _refused(code: str) -> ServiceValidationError:
-    return ServiceValidationError(f"Not done: {code.replace('_', ' ')}.")
+    return ServiceValidationError(ov.message(code))
 
 
 def _request(service: str, data: dict, zone: str) -> tuple[str, dict]:
@@ -49,8 +55,10 @@ def _request(service: str, data: dict, zone: str) -> tuple[str, dict]:
         "target_c": data["target_temperature"],
         "permission": data["permission"],
         "reason": data["reason"],
+        "override_id": data.get("override_id"),
     }
     if service == "start_override":
+        request["confirm"] = data["confirm"]
         if end is None:
             request["hours"] = data["duration_hours"]
         else:
@@ -60,7 +68,6 @@ def _request(service: str, data: dict, zone: str) -> tuple[str, dict]:
     request.update(
         start=start,
         end=end if end is not None else start + timedelta(hours=data["duration_hours"]),
-        override_id=data.get("override_id"),
     )
     return "schedule", request
 

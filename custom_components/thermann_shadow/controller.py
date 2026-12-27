@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -654,26 +655,50 @@ class Controller:
         target_c: int = 62,
         permission: str = ov.PAID_GRID,
         reason: str = "",
+        override_id: str | None = None,
+        confirm: Collection[str] | None = None,
     ) -> bool:
-        """An immediate override. An explicit owner instruction, so it releases
-        Hold (the heater is re-inspected first; an app-selected other mode still
-        pauses control) and replaces whatever override is already running."""
+        """An immediate override; with ``override_id`` it takes the place of that
+        scheduled one. It may release Hold (the heater is re-inspected first; an
+        app-selected other mode still pauses control), replace a running override
+        or end a holiday, but only what ``confirm`` names. ``None`` is the
+        12-hour button, whose own meaning is to release and replace. A refusal
+        changes nothing."""
         if refusal := self._override_refusal():
             return self._refuse(refusal)
-        if self.holiday_active(now):
-            return self._refuse("cancel_holiday_mode_first")
+        ends = self.start_would_end(now)
+        if confirm is None:
+            if ov.END_HOLIDAY in ends:
+                return self._refuse("cancel_holiday_mode_first")
+        elif missing := [item for item in ends if item not in confirm]:
+            return self._refuse(f"override_confirm_{missing[0]}")
+        taken = None
+        if override_id is not None:
+            taken = next((r for r in self.pending_overrides() if r["id"] == override_id), None)
+            if taken is None:
+                return self._refuse("override_not_pending")
         try:
             if end is None:
                 if hours is None or not 0 < hours <= 24:
                     raise ov.OverrideError("override_duration_invalid")
                 end = now + timedelta(hours=hours)
+                if end - now < ov.MIN_DURATION:
+                    raise ov.OverrideError("override_shorter_than_30_minutes")
             record = ov.new_record(now, now, end, target_c, permission, reason, scheduled=False)
         except ov.OverrideError as err:
             return self._refuse(str(err))
-        if self._overlaps_holiday(record):
+        if ov.END_HOLIDAY not in ends and self._overlaps_holiday(record):
             return self._refuse("override_overlaps_holiday")
-        if any(ov.overlaps(record, other) for other in self.pending_overrides()):
+        if any(
+            ov.overlaps(record, other) for other in self.pending_overrides() if other is not taken
+        ):
             return self._refuse("override_overlaps_scheduled_override")
+        if self._no_time_to_raise(record, now):
+            return self._refuse("override_no_time_after_command_spacing")
+        if ov.END_HOLIDAY in ends:
+            self.holiday_start = self.holiday_return = None
+        if taken is not None:
+            self.override_records = [r for r in self.override_records if r is not taken]
         current = self.active_override()
         if current is not None:
             self._finish_override(current, now, ov.CANCELLED, "replaced")
@@ -708,8 +733,14 @@ class Controller:
             editing = next((r for r in self.pending_overrides() if r["id"] == override_id), None)
             if editing is None:
                 return self._refuse("override_not_pending")
+        # A waiting override keeps a start that has already been reached.
+        waiting = editing is not None and start == ov.window(editing)[0].replace(
+            second=0, microsecond=0
+        )
         try:
-            record = ov.new_record(now, start, end, target_c, permission, reason, scheduled=True)
+            record = ov.new_record(
+                now, start, end, target_c, permission, reason, scheduled=True, waiting=waiting
+            )
         except ov.OverrideError as err:
             return self._refuse(str(err))
         others = [r for r in self.pending_overrides() if r is not editing]
@@ -739,6 +770,62 @@ class Controller:
         self.tick_overrides(now)
         return True
 
+    def start_would_end(self, now: datetime) -> list[str]:
+        """What an immediate start would end; the owner confirms each one."""
+        ends = []
+        if self.hold or (self.state == OWNER_OVERRIDE and self.reason == "owner_hold"):
+            ends.append(ov.RELEASE_HOLD)
+        elif self.state == OWNER_OVERRIDE:
+            ends.append(ov.RELEASE_APP_CHANGE)
+        if self.guest_active(now):
+            ends.append(ov.REPLACE_ACTIVE)
+        if self.holiday_active(now):
+            ends.append(ov.END_HOLIDAY)
+        return ends
+
+    def next_command_at(self, now: datetime) -> datetime | None:
+        """When command spacing next allows a change, or None if it does already."""
+        last = self.last_command_at()
+        return last + SPACING if last is not None and last + SPACING > now else None
+
+    def _needs_raising(self, record: dict) -> bool:
+        target = NORMAL if record["target_c"] == 62 else STORAGE
+        return self.heater is not None and HEAT_RANK[target] > HEAT_RANK[self.heater]
+
+    def _no_time_to_raise(self, record: dict, now: datetime) -> bool:
+        """The spacing would leave no moment at which the heater may be raised."""
+        after = self.next_command_at(now)
+        return (
+            after is not None
+            and self._needs_raising(record)
+            and ov.effective_end(record) - after < ov.LAST_START
+        )
+
+    def _active_waiting(self, record: dict, now: datetime) -> dict | None:
+        """Why the heater does not yet have a running override's target."""
+        if record["applied"]:
+            return None
+        until = None
+        if self.state == CONFIRMING:
+            reason = "confirming"
+        elif self.fault is not None:
+            reason = "acknowledge_the_controller_fault_first"
+        elif self.state == OWNER_OVERRIDE:
+            reason = "owner_hold" if self.reason == "owner_hold" else "changed_in_the_app"
+        elif self.state == PROTECTIVE_PAUSE:
+            reason = "heater_protective_pause"
+        elif self._needs_raising(record) and ov.effective_end(record) - now < ov.LAST_START:
+            reason = "too_little_time_left"
+        elif self._no_time_to_raise(record, now):
+            reason = "no_time_after_command_spacing"
+        elif (until := self.next_command_at(now)) is not None:
+            reason = "command_spacing"
+        elif self.state == OBSERVING:
+            reason = "waiting_for_new_heater_status"
+        else:
+            reason = self.gate_failures[0] if self.gate_failures else "about_to_send"
+        return {"reason": reason, "until": _iso(until)}
+
     def override_moments(self) -> list[datetime]:
         """Times, besides ``guest_until``, when an override changes behaviour."""
         return [ov.window(r)[0] for r in self.pending_overrides()]
@@ -757,6 +844,7 @@ class Controller:
         active = shape(record) if record else None
         if record:
             active["returns_to_normal_at"] = _iso(ov.effective_end(record))
+            active["waiting"] = self._active_waiting(record, now)
         elif self.guest_active(now):
             active = {
                 "id": None,
@@ -790,6 +878,8 @@ class Controller:
             "recent": [shape(r) for r in finished[:5]],
             "restore_pending": self.override_restore_from is not None,
             "restore_from_c": {NORMAL: 62, STORAGE: 70}.get(self.override_restore_from),
+            "start_would_end": self.start_would_end(now),
+            "next_command_at": _iso(self.next_command_at(now)),
         }
 
     def cancel_override(self, now: datetime, override_id: str | None = None) -> bool:
@@ -889,8 +979,10 @@ class Controller:
         if record is not None and now >= ov.effective_end(record):
             if record["applied"]:
                 status, outcome = ov.COMPLETED, "ended_as_planned"
-            else:
+            elif record.get("sent"):
                 status, outcome = ov.FAILED, "heater_target_never_confirmed"
+            else:
+                status, outcome = ov.FAILED, "no_command_could_be_sent"
             self._finish_override(record, now, status, outcome, "guest_mode_ended_reinspecting")
             changed = True
         until = _dt(self.guest_until)
