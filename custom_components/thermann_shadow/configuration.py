@@ -275,7 +275,7 @@ FIELDS = {
     ),
     "controller_notify_service": (
         "Phone notification service",
-        "Optional Home Assistant notify service name, for example mobile_app_jacobs_phone, without notify. in front. Blank keeps Home Assistant's persistent notifications only. Choose an existing notification service; saving this field sends no message.",
+        "Optional Home Assistant notify service name, for example mobile_app_my_phone, without notify. in front. Blank keeps Home Assistant's persistent notifications only. Choose an existing notification service; saving this field sends no message.",
     ),
 }
 for _key, _label in (

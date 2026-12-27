@@ -38,6 +38,11 @@ Apart from the solar start threshold below, heating policy, timing, polling, sig
 - **Holiday on the Hot Water page:** leave now or book a departure, with a return date and time; change or cancel it. It is the
   existing Holiday mode, which switches the heater Off. Heating starts again at 00:00 on the day of return (5 hours before a
   return earlier than 05:00), so there is hot water. New actions `set_holiday` and `cancel_holiday`; the date entities still work.
+- **After a restart** the first decision is made from the new reading, not from the remembered heater setting. If the heater had been
+  changed meanwhile, the first command could be wrong. Alerts about possible heating are raised again.
+- **Switching optional boost off** during a solar boost in a peak carries on at 62 °C as intended, without an Off in between.
+- **Forms:** Back and Escape close only the form, and a confirmation covers exactly what was shown.
+- **Maintenance guide** for looking after the system: `docs/MAINTENANCE.md`.
 - **Hot Water page:** clearer wording for heater mode, thermostat, commands and requests. The card file changes: use `?v=13`.
 - Credit: error-code and status-flag meanings from [m4dm4xcy/ha-thermowatt-smart](https://github.com/m4dm4xcy/ha-thermowatt-smart)
   (MIT). No code was copied.
@@ -275,8 +280,8 @@ existing optional economics and command guards. Bridge runtime/version stays
 
 Bridge 1.3.17 is already installed and remains unchanged. The controller's
 completion changes and compatible in-place upgrade are documented in
-[its changelog](shadow_controller/CHANGELOG.md) and
-[the current guide](docs/history/completion/UPGRADE.md). No bridge version bump is needed.
+[its changelog](https://github.com/MuntedDaze/ha-thermowatt-heater/blob/main/shadow_controller/CHANGELOG.md) and
+[the current guide](https://github.com/MuntedDaze/ha-thermowatt-heater/blob/main/docs/history/completion/UPGRADE.md). No bridge version bump is needed.
 
 ## [1.3.17] - Independent-audit remediation (merged; owner-installed baseline)
 

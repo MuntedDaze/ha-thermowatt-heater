@@ -194,7 +194,9 @@ Those tests support the design but cannot certify physical heater operation, plu
 | Document | Use it for |
 | --- | --- |
 | [Every setting](docs/SETTINGS.md) | Exact options, defaults, units, ranges and sensor mappings |
+| [**Maintenance guide**](docs/MAINTENANCE.md) | Leaving it running, what to do when something changes or fails, recovery, testing and releasing |
 | [Owner handbook](docs/owner/HANDBOOK.md) | Everyday operation, examples, tariffs and troubleshooting |
+| [Overrides and holidays](docs/OVERRIDES.md) | Rules, actions and limits |
 | [App options](thermowatt-heater/DOCS.md) | Cloud access, polling, command protocol and authentication recovery |
 | [Controller](shadow_controller/README.md) | Architecture and controller documentation |
 | [Upgrade guide](docs/owner/UPGRADE.md) | Updating an existing installation without losing state |

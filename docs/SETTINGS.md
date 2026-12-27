@@ -399,7 +399,7 @@ Minutes before an unconfirmed command fault-locks automatic control; 65 is the e
 
 Stored key: `controller_notify_service`. Default: ``. Allowed: as described. Units: none. Existing active-control guard applies where relevant.
 
-Optional Home Assistant notify service name, for example mobile_app_jacobs_phone, without notify. in front. Blank keeps Home Assistant's persistent notifications only. Choose an existing notification service; saving this field sends no message.
+Optional Home Assistant notify service name, for example mobile_app_my_phone, without notify. in front. Blank keeps Home Assistant's persistent notifications only. Choose an existing notification service; saving this field sends no message.
 
 ## Sensor mappings
 

@@ -41,14 +41,17 @@ override can be edited without changing the start it is waiting on, and
 **Starting now never ends something else silently.** If it would release Hold, end
 the pause after a change in the Thermann app, replace a running override or end a
 holiday, it is refused until that item is named in `confirm`; the form explains it
-and asks. The 12-hour button keeps its meaning: it releases Hold and replaces a
+and asks. A tick covers exactly what is on screen: if that changes while the form is
+open, it has to be read and ticked again. The 12-hour button keeps its meaning: it releases Hold and replaces a
 running override, and is refused during a holiday.
 
 No command **raises** the heater in the last 20 minutes of a window, so the
 command that lowers it again is not held back by the 15-minute command spacing.
 A scheduled window reached with less than 20 minutes left is marked missed, and a
 start now needs 20 minutes before the finish. If the heater was changed less than
-15 minutes ago, those 20 minutes count from the next possible change.
+15 minutes ago, those 20 minutes count from the next possible change. The same goes
+for a schedule that starts within those 15 minutes, and for an edit of a waiting
+override: one that could never start is refused, not saved and then missed.
 
 ## Holiday
 

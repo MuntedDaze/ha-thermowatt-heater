@@ -68,6 +68,9 @@ concrete new reason rather than repeating the old discussion. This instruction
 does not authorise defeating native safety features or changing safety-critical
 code without the existing review and owner-approval gates.
 
+Start with the [maintenance guide](docs/MAINTENANCE.md): what runs where, how to test
+everything, what the project depends on, and decisions not to reopen without a reason.
+
 ## Routine execution
 
 1. Verify the working directory, GitHub origin, active worktree, branch and

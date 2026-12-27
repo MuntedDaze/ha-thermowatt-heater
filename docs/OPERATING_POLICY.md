@@ -173,7 +173,8 @@ status before every command; confirmation by later status, never a repeated
 POST; one command in flight; command spacing (15 min, except protective OFF);
 optional-start and essential command budgets (OFF never budget-blocked); daily
 cloud request budget; authentication guard and lock that is never reset
-automatically; commissioning gates; restart reconciliation; native heater
+automatically; commissioning gates; restart reconciliation (the first decision is
+made from a new reading, never from the remembered heater state); native heater
 protections untouched.
 
 ### 1.13 Command allowance and protective pause (owner, 27 December 2026)

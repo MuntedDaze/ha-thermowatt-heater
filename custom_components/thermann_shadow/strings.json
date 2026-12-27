@@ -335,7 +335,7 @@
           "controller_max_commands_per_day": "Heater commands in any 24 hours, 4 to 24; 12 suits normal use. It guards against a runaway fault and is not a manufacturer limit. Every command counts. Solar starts stop at this number; required heating and overrides may go 6 further. Switching off, and lowering the heater after an override, are never stopped by it.",
           "controller_max_requests_per_day": "Whole locally accounted HTTP attempts in a rolling 24 hours; 220 is the existing starting value. Commands are refused when this safety budget is exhausted. Polling, authentication and confirmation all cost requests; this setting does not bypass bridge limits.",
           "controller_confirmation_timeout_minutes": "Minutes before an unconfirmed command fault-locks automatic control; 65 is the existing starting value. Allow at least a normal poll interval plus margin. A timeout does not prove that a command failed or safely permit a blind retry.",
-          "controller_notify_service": "Optional Home Assistant notify service name, for example mobile_app_jacobs_phone, without notify. in front. Blank keeps Home Assistant's persistent notifications only. Choose an existing notification service; saving this field sends no message."
+          "controller_notify_service": "Optional Home Assistant notify service name, for example mobile_app_my_phone, without notify. in front. Blank keeps Home Assistant's persistent notifications only. Choose an existing notification service; saving this field sends no message."
         }
       },
       "bridge_sources": {
