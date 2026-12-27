@@ -1133,60 +1133,80 @@ views:
           \ %}\n{% set el_state = states('sensor.thermann_shadow_hot_water_measured_element_state')\
           \ %}\n{% set qual = states('sensor.thermann_shadow_hot_water_meter_quality') %}\n{% set\
           \ surplus = states('sensor.thermann_shadow_measured_surplus_excluding_element') %}\n{%\
-          \ set b_on = states('switch.thermann_shadow_enable_optional_solar_boost') %}\n{% set b_why\
-          \ = state_attr('sensor.thermann_shadow_solar_boost_reason', 'why') %}\n{% set c_why = state_attr('sensor.thermann_shadow_automatic_control_reason',\
-          \ 'why') %}\n{% set cmds = states('sensor.thermann_shadow_commands_in_last_24_hours') %}\n\
-          {% set interval = states('sensor.thermann_shadow_cloud_poll_interval') %}\n{% set fault\
-          \ = states('sensor.thermann_shadow_controller_fault') %}\n{% set has_fault = fault not\
-          \ in ['none', 'None', '', 'unknown', 'unavailable'] %}\n{% set el = states['sensor.hot_water_meter_power']\
-          \ %}\n{% set el_age = (as_timestamp(now()) - as_timestamp(el.last_reported | default(el.last_updated),\
-          \ default=0)) if el else none %}\n{% set el_unit = el.attributes.get('unit_of_measurement',\
-          \ '') | lower if el else '' %}\n{% set el_w = (el.state | float) * (1000 if el_unit ==\
-          \ 'kw' else 1) if el and el_age <= 900 and el_unit in ['w', 'kw'] and is_number(el.state)\
-          \ else none %}\n{% set daily_meter = states['sensor.home_hot_water_meter'] %}\n{% set day_report\
-          \ = daily_meter.last_reported | default(daily_meter.last_updated) if daily_meter else none\
-          \ %}\n{% set el_kwh = daily_meter.state | float if daily_meter and is_number(daily_meter.state)\
-          \ and daily_meter.state | float >= 0 and day_report and as_local(day_report).date() ==\
-          \ now().date() and daily_meter.attributes.get('unit_of_measurement', '') | lower == 'kwh'\
-          \ else none %}\n{% set ctrl_names = {'automatic': 'Automatic', 'guest': 'Override', 'holiday':\
-          \ 'Holiday', 'disabled': 'Off'} %}\n{% set tariff_names = {'off_peak': 'Off-peak', 'peak':\
-          \ 'Peak', 'shoulder': 'Shoulder'} %}\n{% set qual_names = {'verified': 'Commissioned',\
-          \ 'unverified': 'Not yet commissioned', 'missing': 'No circuit meter qualified'} %}\n{%\
-          \ set groups = [\n  {'title': 'Heating element', 'rows': [\n    {'label': 'Element', 'value':\
-          \ nice(el_state) if el_state not in bad else none, 'tone': 'info' if el_state == 'on' else\
-          \ 'idle'},\n    {'label': 'Circuit meter reading', 'value': (('%d' | format(el_w | round(0)))\
-          \ ~ ' W') if el_w is not none else none},\n    {'label': 'Energy today', 'value': (('%.2f'\
-          \ | format(el_kwh)) ~ ' kWh') if el_kwh is not none else none},\n    {'label': 'Circuit\
-          \ meter', 'value': qual_names.get(qual, nice(qual)) if qual not in bad else none, 'tone':\
-          \ 'ok' if qual == 'verified' else 'warn'}\n  ]},\n  {'title': 'Solar boost', 'rows': [\n\
-          \    {'label': 'Optional boost', 'value': 'Allowed' if b_on == 'on' else ('Switched off'\
-          \ if b_on == 'off' else none)},\n    {'label': 'Why', 'value': b_why if b_why else none},\n\
-          \    {'label': 'Surplus before the heater', 'value': (('%.1f' | format(surplus | float(0)))\
-          \ ~ ' kW') if surplus not in bad else none}\n  ]},\n  {'title': 'Controller', 'rows': [\n\
+          \ set s_now = state_attr('sensor.thermann_shadow_measured_surplus_excluding_element', 'current_kw')\
+          \ %}\n{% set s_low = state_attr('sensor.thermann_shadow_measured_surplus_excluding_element',\
+          \ 'lowest_kw') %}\n{% set s_need = state_attr('sensor.thermann_shadow_measured_surplus_excluding_element',\
+          \ 'required_kw') %}\n{% set s_held = state_attr('sensor.thermann_shadow_measured_surplus_excluding_element',\
+          \ 'qualified_minutes') %}\n{% set s_for = state_attr('sensor.thermann_shadow_measured_surplus_excluding_element',\
+          \ 'needed_minutes') %}\n{% set others = (state_attr('sensor.thermann_shadow_solar_boost_reason',\
+          \ 'blockers') or [])[1:4] %}\n{% set set_c = (tgt_r | float(0) | round(0) | int) if tgt_r\
+          \ not in bad else none %}\n{% set b_on = states('switch.thermann_shadow_enable_optional_solar_boost')\
+          \ %}\n{% set b_why = state_attr('sensor.thermann_shadow_solar_boost_reason', 'why') %}\n\
+          {% set c_why = state_attr('sensor.thermann_shadow_automatic_control_reason', 'why') %}\n\
+          {% set cmds = states('sensor.thermann_shadow_commands_in_last_24_hours') %}\n{% set interval\
+          \ = states('sensor.thermann_shadow_cloud_poll_interval') %}\n{% set fault = states('sensor.thermann_shadow_controller_fault')\
+          \ %}\n{% set has_fault = fault not in ['none', 'None', '', 'unknown', 'unavailable'] %}\n\
+          {% set el = states['sensor.hot_water_meter_power'] %}\n{% set el_age = (as_timestamp(now())\
+          \ - as_timestamp(el.last_reported | default(el.last_updated), default=0)) if el else none\
+          \ %}\n{% set el_unit = el.attributes.get('unit_of_measurement', '') | lower if el else\
+          \ '' %}\n{% set el_w = (el.state | float) * (1000 if el_unit == 'kw' else 1) if el and\
+          \ el_age <= 900 and el_unit in ['w', 'kw'] and is_number(el.state) else none %}\n{% set\
+          \ daily_meter = states['sensor.home_hot_water_meter'] %}\n{% set day_report = daily_meter.last_reported\
+          \ | default(daily_meter.last_updated) if daily_meter else none %}\n{% set el_kwh = daily_meter.state\
+          \ | float if daily_meter and is_number(daily_meter.state) and daily_meter.state | float\
+          \ >= 0 and day_report and as_local(day_report).date() == now().date() and daily_meter.attributes.get('unit_of_measurement',\
+          \ '') | lower == 'kwh' else none %}\n{% set ctrl_names = {'automatic': 'Automatic', 'guest':\
+          \ 'Override', 'holiday': 'Holiday', 'disabled': 'Off'} %}\n{% set tariff_names = {'off_peak':\
+          \ 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder'} %}\n{% set qual_names = {'verified':\
+          \ 'Commissioned', 'unverified': 'Not yet commissioned', 'missing': 'No circuit meter qualified'}\
+          \ %}\n{% set groups = [\n  {'title': 'Heating element', 'rows': [\n    {'label': 'Element',\
+          \ 'value': nice(el_state) if el_state not in bad else none, 'tone': 'info' if el_state\
+          \ == 'on' else 'idle'},\n    {'label': 'Circuit meter reading', 'value': (('%d' | format(el_w\
+          \ | round(0))) ~ ' W') if el_w is not none else none},\n    {'label': 'Energy today', 'value':\
+          \ (('%.2f' | format(el_kwh)) ~ ' kWh') if el_kwh is not none else none},\n    {'label':\
+          \ 'Circuit meter', 'value': qual_names.get(qual, nice(qual)) if qual not in bad else none,\
+          \ 'tone': 'ok' if qual == 'verified' else 'warn'},\n    {'label': 'Heater thermostat',\
+          \ 'value': ('Set to ' ~ set_c ~ ' °C. Heats when the bottom falls to about ' ~ (set_c -\
+          \ 8) ~ ' °C') if (set_c is not none and mode_r | lower == 'manual') else ('Off' if mode_r\
+          \ | lower == 'off' else none)}\n  ] + ([{'label': 'Protective pause', 'value': 'The heater\
+          \ has paused itself, usually because of hot surroundings. It resumes by itself', 'tone':\
+          \ 'warn'}] if is_state('sensor.thermann_shadow_heater_protective_pause', 'yes') else [])},\n\
+          \  {'title': 'Solar boost', 'rows': [\n    {'label': 'Optional boost', 'value': 'Allowed'\
+          \ if b_on == 'on' else ('Switched off' if b_on == 'off' else none)},\n    {'label': 'Why',\
+          \ 'value': b_why if b_why else none}\n  ] + ([{'label': 'Also waiting for', 'value': others\
+          \ | join(', ')}] if others else []) + [\n    {'label': 'Surplus before the heater', 'value':\
+          \ (('%.1f' | format(s_now | float(0))) ~ ' kW (needs ' ~ ('%.1f' | format(s_need | float(0)))\
+          \ ~ ')') if s_now is not none and s_need is not none else ((('%.1f' | format(surplus |\
+          \ float(0))) ~ ' kW') if surplus not in bad else none)},\n    {'label': 'Held at that level',\
+          \ 'value': (s_held ~ ' of ' ~ s_for ~ ' minutes') if s_held is not none and s_for is not\
+          \ none else none, 'tone': 'ok' if s_held is not none and s_held == s_for else 'idle'},\n\
+          \    {'label': 'Lowest in 10 minutes', 'value': (('%.1f' | format(s_low | float(0))) ~\
+          \ ' kW') if s_low is not none else none}\n  ]},\n  {'title': 'Controller', 'rows': [\n\
           \    {'label': 'Why the heater is in this state', 'value': c_why if c_why else none},\n\
           \  ]}\n] %}\n{% set target = ('Target ' ~ ('%d' | format(tgt_r | float(0) | round(0)) )\
           \ ~ ' °C') if tgt_r not in bad else none %}\n{% set desired = (' · desired ' ~ ('%d' |\
           \ format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not in bad and tgt_r not in bad\
           \ and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0))) else '' %}\n{% set\
-          \ stats = [\n  {'label': 'Heater', 'value': nice(mode_r) if mode_r not in bad else none,\
-          \ 'detail': (target ~ desired) if target else none},\n  {'label': 'Tariff', 'value': tariff_names.get(tariff,\
-          \ nice(tariff)) if tariff not in bad else none, 'tone': 'warn' if tariff == 'peak' else\
-          \ ('ok' if tariff == 'off_peak' else 'idle')},\n  {'label': 'Solar boost', 'value': ('Selected,\
-          \ element off' if boost == 'ACTIVE' and el_state == 'off' else nice(boost)) if boost not\
-          \ in bad else none},\n  {'label': 'Next', 'value': nice(nxt) if nxt not in bad else none,\
-          \ 'detail': ('Next poll ' ~ hhmm(poll)) if poll not in bad else none}\n] %}\n{% if ctrl\
-          \ == 'guest' and ends not in bad %}{% set left = ((as_datetime(ends, none) - now()).total_seconds()\
-          \ // 60) | int(0) if as_datetime(ends, none) is not none else none %}{% set stats = stats\
-          \ + [{'label': 'Override ends', 'value': hhmm(ends), 'tone': 'warn', 'detail': ((((left\
-          \ // 60) | string) ~ ' h ' ~ ((left % 60) | string) ~ ' min left') if left is not none\
-          \ and left > 0 else none)}] %}{% endif %}\n{{ {\n  'title': 'Hot water',\n  'icon': 'mdi:water-boiler',\n\
-          \  'badge': {'text': 'Fault: needs acknowledgement', 'tone': 'bad'} if has_fault else {'text':\
-          \ ctrl_names.get(ctrl, nice(ctrl)) if ctrl not in bad else 'Status unknown', 'tone': 'warn'\
-          \ if ctrl == 'guest' else ('idle' if ctrl in bad else 'info')},\n  'hero': {'label': 'Water\
-          \ temperature', 'value': ('%.1f' | format(t | float(0))) if t not in bad else none, 'unit':\
-          \ '°C',\n           'caption': (('Updated ' ~ (age | int(0)) ~ ' min ago') if age not in\
-          \ bad else 'Age unknown') ~ ' · last poll ' ~ (hhmm(last) if last not in bad else '—')},\n\
-          \  'stats': stats,\n  'groups': groups,\n  'columns': 2\n} | tojson }}\n"
+          \ stats = [\n  {'label': 'Heater mode', 'value': nice(mode_r) if mode_r not in bad else\
+          \ none, 'detail': (target ~ desired) if target else none},\n  {'label': 'Tariff', 'value':\
+          \ tariff_names.get(tariff, nice(tariff)) if tariff not in bad else none, 'tone': 'warn'\
+          \ if tariff == 'peak' else ('ok' if tariff == 'off_peak' else 'idle')},\n  {'label': 'Solar\
+          \ boost', 'value': ('Selected, element off' if boost == 'ACTIVE' and el_state == 'off'\
+          \ else nice(boost)) if boost not in bad else none},\n  {'label': 'Next', 'value': nice(nxt)\
+          \ if nxt not in bad else none, 'detail': ('Next poll ' ~ hhmm(poll)) if poll not in bad\
+          \ else none}\n] %}\n{% if ctrl == 'guest' and ends not in bad %}{% set left = ((as_datetime(ends,\
+          \ none) - now()).total_seconds() // 60) | int(0) if as_datetime(ends, none) is not none\
+          \ else none %}{% set stats = stats + [{'label': 'Override ends', 'value': hhmm(ends), 'tone':\
+          \ 'warn', 'detail': ((((left // 60) | string) ~ ' h ' ~ ((left % 60) | string) ~ ' min\
+          \ left') if left is not none and left > 0 else none)}] %}{% endif %}\n{{ {\n  'title':\
+          \ 'Hot water',\n  'icon': 'mdi:water-boiler',\n  'badge': {'text': 'Fault: needs acknowledgement',\
+          \ 'tone': 'bad'} if has_fault else {'text': ctrl_names.get(ctrl, nice(ctrl)) if ctrl not\
+          \ in bad else 'Status unknown', 'tone': 'warn' if ctrl == 'guest' else ('idle' if ctrl\
+          \ in bad else 'info')},\n  'hero': {'label': 'Water temperature', 'value': ('%.1f' | format(t\
+          \ | float(0))) if t not in bad else none, 'unit': '°C',\n           'caption': (('Updated\
+          \ ' ~ (age | int(0)) ~ ' min ago') if age not in bad else 'Age unknown') ~ ' · last poll\
+          \ ' ~ (hhmm(last) if last not in bad else '—')},\n  'stats': stats,\n  'groups': groups,\n\
+          \  'columns': 2\n} | tojson }}\n"
         only_groups:
         - Heating element
       controls:
@@ -1339,60 +1359,80 @@ views:
           \ %}\n{% set el_state = states('sensor.thermann_shadow_hot_water_measured_element_state')\
           \ %}\n{% set qual = states('sensor.thermann_shadow_hot_water_meter_quality') %}\n{% set\
           \ surplus = states('sensor.thermann_shadow_measured_surplus_excluding_element') %}\n{%\
-          \ set b_on = states('switch.thermann_shadow_enable_optional_solar_boost') %}\n{% set b_why\
-          \ = state_attr('sensor.thermann_shadow_solar_boost_reason', 'why') %}\n{% set c_why = state_attr('sensor.thermann_shadow_automatic_control_reason',\
-          \ 'why') %}\n{% set cmds = states('sensor.thermann_shadow_commands_in_last_24_hours') %}\n\
-          {% set interval = states('sensor.thermann_shadow_cloud_poll_interval') %}\n{% set fault\
-          \ = states('sensor.thermann_shadow_controller_fault') %}\n{% set has_fault = fault not\
-          \ in ['none', 'None', '', 'unknown', 'unavailable'] %}\n{% set el = states['sensor.hot_water_meter_power']\
-          \ %}\n{% set el_age = (as_timestamp(now()) - as_timestamp(el.last_reported | default(el.last_updated),\
-          \ default=0)) if el else none %}\n{% set el_unit = el.attributes.get('unit_of_measurement',\
-          \ '') | lower if el else '' %}\n{% set el_w = (el.state | float) * (1000 if el_unit ==\
-          \ 'kw' else 1) if el and el_age <= 900 and el_unit in ['w', 'kw'] and is_number(el.state)\
-          \ else none %}\n{% set daily_meter = states['sensor.home_hot_water_meter'] %}\n{% set day_report\
-          \ = daily_meter.last_reported | default(daily_meter.last_updated) if daily_meter else none\
-          \ %}\n{% set el_kwh = daily_meter.state | float if daily_meter and is_number(daily_meter.state)\
-          \ and daily_meter.state | float >= 0 and day_report and as_local(day_report).date() ==\
-          \ now().date() and daily_meter.attributes.get('unit_of_measurement', '') | lower == 'kwh'\
-          \ else none %}\n{% set ctrl_names = {'automatic': 'Automatic', 'guest': 'Override', 'holiday':\
-          \ 'Holiday', 'disabled': 'Off'} %}\n{% set tariff_names = {'off_peak': 'Off-peak', 'peak':\
-          \ 'Peak', 'shoulder': 'Shoulder'} %}\n{% set qual_names = {'verified': 'Commissioned',\
-          \ 'unverified': 'Not yet commissioned', 'missing': 'No circuit meter qualified'} %}\n{%\
-          \ set groups = [\n  {'title': 'Heating element', 'rows': [\n    {'label': 'Element', 'value':\
-          \ nice(el_state) if el_state not in bad else none, 'tone': 'info' if el_state == 'on' else\
-          \ 'idle'},\n    {'label': 'Circuit meter reading', 'value': (('%d' | format(el_w | round(0)))\
-          \ ~ ' W') if el_w is not none else none},\n    {'label': 'Energy today', 'value': (('%.2f'\
-          \ | format(el_kwh)) ~ ' kWh') if el_kwh is not none else none},\n    {'label': 'Circuit\
-          \ meter', 'value': qual_names.get(qual, nice(qual)) if qual not in bad else none, 'tone':\
-          \ 'ok' if qual == 'verified' else 'warn'}\n  ]},\n  {'title': 'Solar boost', 'rows': [\n\
-          \    {'label': 'Optional boost', 'value': 'Allowed' if b_on == 'on' else ('Switched off'\
-          \ if b_on == 'off' else none)},\n    {'label': 'Why', 'value': b_why if b_why else none},\n\
-          \    {'label': 'Surplus before the heater', 'value': (('%.1f' | format(surplus | float(0)))\
-          \ ~ ' kW') if surplus not in bad else none}\n  ]},\n  {'title': 'Controller', 'rows': [\n\
+          \ set s_now = state_attr('sensor.thermann_shadow_measured_surplus_excluding_element', 'current_kw')\
+          \ %}\n{% set s_low = state_attr('sensor.thermann_shadow_measured_surplus_excluding_element',\
+          \ 'lowest_kw') %}\n{% set s_need = state_attr('sensor.thermann_shadow_measured_surplus_excluding_element',\
+          \ 'required_kw') %}\n{% set s_held = state_attr('sensor.thermann_shadow_measured_surplus_excluding_element',\
+          \ 'qualified_minutes') %}\n{% set s_for = state_attr('sensor.thermann_shadow_measured_surplus_excluding_element',\
+          \ 'needed_minutes') %}\n{% set others = (state_attr('sensor.thermann_shadow_solar_boost_reason',\
+          \ 'blockers') or [])[1:4] %}\n{% set set_c = (tgt_r | float(0) | round(0) | int) if tgt_r\
+          \ not in bad else none %}\n{% set b_on = states('switch.thermann_shadow_enable_optional_solar_boost')\
+          \ %}\n{% set b_why = state_attr('sensor.thermann_shadow_solar_boost_reason', 'why') %}\n\
+          {% set c_why = state_attr('sensor.thermann_shadow_automatic_control_reason', 'why') %}\n\
+          {% set cmds = states('sensor.thermann_shadow_commands_in_last_24_hours') %}\n{% set interval\
+          \ = states('sensor.thermann_shadow_cloud_poll_interval') %}\n{% set fault = states('sensor.thermann_shadow_controller_fault')\
+          \ %}\n{% set has_fault = fault not in ['none', 'None', '', 'unknown', 'unavailable'] %}\n\
+          {% set el = states['sensor.hot_water_meter_power'] %}\n{% set el_age = (as_timestamp(now())\
+          \ - as_timestamp(el.last_reported | default(el.last_updated), default=0)) if el else none\
+          \ %}\n{% set el_unit = el.attributes.get('unit_of_measurement', '') | lower if el else\
+          \ '' %}\n{% set el_w = (el.state | float) * (1000 if el_unit == 'kw' else 1) if el and\
+          \ el_age <= 900 and el_unit in ['w', 'kw'] and is_number(el.state) else none %}\n{% set\
+          \ daily_meter = states['sensor.home_hot_water_meter'] %}\n{% set day_report = daily_meter.last_reported\
+          \ | default(daily_meter.last_updated) if daily_meter else none %}\n{% set el_kwh = daily_meter.state\
+          \ | float if daily_meter and is_number(daily_meter.state) and daily_meter.state | float\
+          \ >= 0 and day_report and as_local(day_report).date() == now().date() and daily_meter.attributes.get('unit_of_measurement',\
+          \ '') | lower == 'kwh' else none %}\n{% set ctrl_names = {'automatic': 'Automatic', 'guest':\
+          \ 'Override', 'holiday': 'Holiday', 'disabled': 'Off'} %}\n{% set tariff_names = {'off_peak':\
+          \ 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder'} %}\n{% set qual_names = {'verified':\
+          \ 'Commissioned', 'unverified': 'Not yet commissioned', 'missing': 'No circuit meter qualified'}\
+          \ %}\n{% set groups = [\n  {'title': 'Heating element', 'rows': [\n    {'label': 'Element',\
+          \ 'value': nice(el_state) if el_state not in bad else none, 'tone': 'info' if el_state\
+          \ == 'on' else 'idle'},\n    {'label': 'Circuit meter reading', 'value': (('%d' | format(el_w\
+          \ | round(0))) ~ ' W') if el_w is not none else none},\n    {'label': 'Energy today', 'value':\
+          \ (('%.2f' | format(el_kwh)) ~ ' kWh') if el_kwh is not none else none},\n    {'label':\
+          \ 'Circuit meter', 'value': qual_names.get(qual, nice(qual)) if qual not in bad else none,\
+          \ 'tone': 'ok' if qual == 'verified' else 'warn'},\n    {'label': 'Heater thermostat',\
+          \ 'value': ('Set to ' ~ set_c ~ ' °C. Heats when the bottom falls to about ' ~ (set_c -\
+          \ 8) ~ ' °C') if (set_c is not none and mode_r | lower == 'manual') else ('Off' if mode_r\
+          \ | lower == 'off' else none)}\n  ] + ([{'label': 'Protective pause', 'value': 'The heater\
+          \ has paused itself, usually because of hot surroundings. It resumes by itself', 'tone':\
+          \ 'warn'}] if is_state('sensor.thermann_shadow_heater_protective_pause', 'yes') else [])},\n\
+          \  {'title': 'Solar boost', 'rows': [\n    {'label': 'Optional boost', 'value': 'Allowed'\
+          \ if b_on == 'on' else ('Switched off' if b_on == 'off' else none)},\n    {'label': 'Why',\
+          \ 'value': b_why if b_why else none}\n  ] + ([{'label': 'Also waiting for', 'value': others\
+          \ | join(', ')}] if others else []) + [\n    {'label': 'Surplus before the heater', 'value':\
+          \ (('%.1f' | format(s_now | float(0))) ~ ' kW (needs ' ~ ('%.1f' | format(s_need | float(0)))\
+          \ ~ ')') if s_now is not none and s_need is not none else ((('%.1f' | format(surplus |\
+          \ float(0))) ~ ' kW') if surplus not in bad else none)},\n    {'label': 'Held at that level',\
+          \ 'value': (s_held ~ ' of ' ~ s_for ~ ' minutes') if s_held is not none and s_for is not\
+          \ none else none, 'tone': 'ok' if s_held is not none and s_held == s_for else 'idle'},\n\
+          \    {'label': 'Lowest in 10 minutes', 'value': (('%.1f' | format(s_low | float(0))) ~\
+          \ ' kW') if s_low is not none else none}\n  ]},\n  {'title': 'Controller', 'rows': [\n\
           \    {'label': 'Why the heater is in this state', 'value': c_why if c_why else none},\n\
           \  ]}\n] %}\n{% set target = ('Target ' ~ ('%d' | format(tgt_r | float(0) | round(0)) )\
           \ ~ ' °C') if tgt_r not in bad else none %}\n{% set desired = (' · desired ' ~ ('%d' |\
           \ format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not in bad and tgt_r not in bad\
           \ and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0))) else '' %}\n{% set\
-          \ stats = [\n  {'label': 'Heater', 'value': nice(mode_r) if mode_r not in bad else none,\
-          \ 'detail': (target ~ desired) if target else none},\n  {'label': 'Tariff', 'value': tariff_names.get(tariff,\
-          \ nice(tariff)) if tariff not in bad else none, 'tone': 'warn' if tariff == 'peak' else\
-          \ ('ok' if tariff == 'off_peak' else 'idle')},\n  {'label': 'Solar boost', 'value': ('Selected,\
-          \ element off' if boost == 'ACTIVE' and el_state == 'off' else nice(boost)) if boost not\
-          \ in bad else none},\n  {'label': 'Next', 'value': nice(nxt) if nxt not in bad else none,\
-          \ 'detail': ('Next poll ' ~ hhmm(poll)) if poll not in bad else none}\n] %}\n{% if ctrl\
-          \ == 'guest' and ends not in bad %}{% set left = ((as_datetime(ends, none) - now()).total_seconds()\
-          \ // 60) | int(0) if as_datetime(ends, none) is not none else none %}{% set stats = stats\
-          \ + [{'label': 'Override ends', 'value': hhmm(ends), 'tone': 'warn', 'detail': ((((left\
-          \ // 60) | string) ~ ' h ' ~ ((left % 60) | string) ~ ' min left') if left is not none\
-          \ and left > 0 else none)}] %}{% endif %}\n{{ {\n  'title': 'Hot water',\n  'icon': 'mdi:water-boiler',\n\
-          \  'badge': {'text': 'Fault: needs acknowledgement', 'tone': 'bad'} if has_fault else {'text':\
-          \ ctrl_names.get(ctrl, nice(ctrl)) if ctrl not in bad else 'Status unknown', 'tone': 'warn'\
-          \ if ctrl == 'guest' else ('idle' if ctrl in bad else 'info')},\n  'hero': {'label': 'Water\
-          \ temperature', 'value': ('%.1f' | format(t | float(0))) if t not in bad else none, 'unit':\
-          \ '°C',\n           'caption': (('Updated ' ~ (age | int(0)) ~ ' min ago') if age not in\
-          \ bad else 'Age unknown') ~ ' · last poll ' ~ (hhmm(last) if last not in bad else '—')},\n\
-          \  'stats': stats,\n  'groups': groups,\n  'columns': 2\n} | tojson }}\n"
+          \ stats = [\n  {'label': 'Heater mode', 'value': nice(mode_r) if mode_r not in bad else\
+          \ none, 'detail': (target ~ desired) if target else none},\n  {'label': 'Tariff', 'value':\
+          \ tariff_names.get(tariff, nice(tariff)) if tariff not in bad else none, 'tone': 'warn'\
+          \ if tariff == 'peak' else ('ok' if tariff == 'off_peak' else 'idle')},\n  {'label': 'Solar\
+          \ boost', 'value': ('Selected, element off' if boost == 'ACTIVE' and el_state == 'off'\
+          \ else nice(boost)) if boost not in bad else none},\n  {'label': 'Next', 'value': nice(nxt)\
+          \ if nxt not in bad else none, 'detail': ('Next poll ' ~ hhmm(poll)) if poll not in bad\
+          \ else none}\n] %}\n{% if ctrl == 'guest' and ends not in bad %}{% set left = ((as_datetime(ends,\
+          \ none) - now()).total_seconds() // 60) | int(0) if as_datetime(ends, none) is not none\
+          \ else none %}{% set stats = stats + [{'label': 'Override ends', 'value': hhmm(ends), 'tone':\
+          \ 'warn', 'detail': ((((left // 60) | string) ~ ' h ' ~ ((left % 60) | string) ~ ' min\
+          \ left') if left is not none and left > 0 else none)}] %}{% endif %}\n{{ {\n  'title':\
+          \ 'Hot water',\n  'icon': 'mdi:water-boiler',\n  'badge': {'text': 'Fault: needs acknowledgement',\
+          \ 'tone': 'bad'} if has_fault else {'text': ctrl_names.get(ctrl, nice(ctrl)) if ctrl not\
+          \ in bad else 'Status unknown', 'tone': 'warn' if ctrl == 'guest' else ('idle' if ctrl\
+          \ in bad else 'info')},\n  'hero': {'label': 'Water temperature', 'value': ('%.1f' | format(t\
+          \ | float(0))) if t not in bad else none, 'unit': '°C',\n           'caption': (('Updated\
+          \ ' ~ (age | int(0)) ~ ' min ago') if age not in bad else 'Age unknown') ~ ' · last poll\
+          \ ' ~ (hhmm(last) if last not in bad else '—')},\n  'stats': stats,\n  'groups': groups,\n\
+          \  'columns': 2\n} | tojson }}\n"
         only_groups:
         - Solar boost
         - Controller
@@ -1441,7 +1481,35 @@ views:
           \ %}\n{% set last = states('sensor.home_last_successful_poll') %}\n{% set poll = states('sensor.thermann_shadow_next_cloud_poll')\
           \ %}\n{% set interval = states('sensor.thermann_shadow_cloud_poll_interval') %}\n{% set\
           \ reqs = states('sensor.thermann_shadow_cloud_requests_in_last_24_hours') %}\n{% set cmds\
-          \ = states('sensor.thermann_shadow_commands_in_last_24_hours') %}\n{% set result = states('sensor.thermann_shadow_last_command_result')\
+          \ = states('sensor.thermann_shadow_commands_in_last_24_hours') %}\n{% set r_max = state_attr('sensor.thermann_shadow_cloud_requests_in_last_24_hours',\
+          \ 'budget') %}\n{% set c_max = state_attr('sensor.thermann_shadow_commands_in_last_24_hours',\
+          \ 'allowance') %}\n{% set c_left = state_attr('sensor.thermann_shadow_commands_in_last_24_hours',\
+          \ 'left_for_solar') %}\n{% set c_next = state_attr('sensor.thermann_shadow_commands_in_last_24_hours',\
+          \ 'next_returns_at') %}\n{% set starts = states('sensor.thermann_shadow_element_starts_in_last_24_hours')\
+          \ %}\n{% set bursts = states('sensor.thermann_shadow_short_heating_bursts_in_last_24_hours')\
+          \ %}\n{% set seen_h = state_attr('sensor.thermann_shadow_element_starts_in_last_24_hours',\
+          \ 'observed_hours') %}\n{% set codes = states('sensor.thermann_shadow_heater_error_codes')\
+          \ %}\n{% set cycle = states('sensor.thermann_shadow_heater_antibacterial_cycle') %}\n{%\
+          \ set settled = states('sensor.thermann_shadow_heater_temperature_unsettled') %}\n{% set\
+          \ remote = states('sensor.thermann_shadow_heater_remote_control') %}\n{% set amb = states('sensor.thermann_shadow_heater_ambient_temperature')\
+          \ %}\n{% set wifi = states('sensor.thermann_shadow_heater_wifi_signal') %}\n{% set fw =\
+          \ states('sensor.thermann_shadow_heater_firmware') %}\n{% set unknown = 'Not reported'\
+          \ %}\n{% set reports = [\n  {'title': 'Element activity in 24 h', 'collapsed': true, 'rows':\
+          \ [\n    {'label': 'Starts', 'value': starts if starts not in bad else none},\n    {'label':\
+          \ 'Shorter than 2 minutes', 'value': bursts if bursts not in bad else none},\n    {'label':\
+          \ 'Hours measured', 'value': seen_h if seen_h is not none else none}\n  ]},\n  {'title':\
+          \ 'Reported by the heater', 'collapsed': true, 'rows': [\n    {'label': 'Error codes',\
+          \ 'value': ('None' if codes == 'none' else codes ~ ' (check the Thermann app)') if codes\
+          \ not in ['unknown', 'unavailable', ''] else unknown, 'tone': 'idle' if codes in ['none',\
+          \ 'unknown', 'unavailable', ''] else 'warn'},\n    {'label': 'Antibacterial cycle', 'value':\
+          \ {'yes': 'Running (inferred)', 'no': 'Not running'}.get(cycle, unknown)},\n    {'label':\
+          \ 'Temperature reading', 'value': {'yes': 'Unsettled (experimental)', 'no': 'Settled'}.get(settled,\
+          \ unknown)},\n    {'label': 'Remote control', 'value': {'yes': 'Allowed', 'no': 'Not allowed:\
+          \ check the knob on the heater'}.get(remote, unknown)},\n    {'label': 'Air around the\
+          \ heater', 'value': (('%d' | format(amb | float(0) | round(0))) ~ ' °C') if amb not in\
+          \ bad else unknown},\n    {'label': 'Wi-Fi signal', 'value': (('%d' | format(wifi | float(0)\
+          \ | round(0))) ~ ' dBm') if wifi not in bad else unknown},\n    {'label': 'Firmware', 'value':\
+          \ fw if fw not in bad else unknown}\n  ]}\n] %}\n{% set result = states('sensor.thermann_shadow_last_command_result')\
           \ %}\n{% set cloud = states('sensor.thermann_shadow_cloud_health') %}\n{% set fault = states('sensor.thermann_shadow_controller_fault')\
           \ %}\n{% set ack_fault = state_attr('sensor.thermann_shadow_controller_fault', 'last_acknowledged_fault')\
           \ %}\n{% set ack_at = state_attr('sensor.thermann_shadow_controller_fault', 'last_acknowledged_at')\
@@ -1457,17 +1525,21 @@ views:
           \ hhmm(last) if last not in bad else none},\n    {'label': 'Next poll', 'value': hhmm(poll)\
           \ if poll not in bad else none},\n    {'label': 'Poll interval', 'value': dur(interval)\
           \ if interval not in bad else none},\n    {'label': 'Cloud requests in 24 h', 'value':\
-          \ reqs if reqs not in bad else none},\n    {'label': 'Commands in 24 h', 'value': cmds\
-          \ if cmds not in bad else none},\n    {'label': 'Last command', 'value': nice(result) if\
-          \ result not in bad else none},\n    {'label': 'Cloud connection', 'value': cloud_names.get(cloud,\
-          \ nice(cloud)) if cloud not in bad else none, 'tone': 'ok' if cloud == 'ok' else ('idle'\
-          \ if cloud in bad else 'warn')},\n    {'label': 'Heating control problem', 'value': 'None'\
-          \ if fault in ['none', 'None', ''] else ('Unknown' if fault in ['unknown', 'unavailable']\
-          \ else nice(fault)), 'tone': 'ok' if fault in ['none', 'None', ''] else ('idle' if fault\
-          \ in ['unknown', 'unavailable'] else 'bad')}\n  ],\n  'groups': [{'title': 'Previous acknowledged\
-          \ fault', 'collapsed': true, 'rows': [{'label': nice(ack_fault), 'value': as_local(as_datetime(ack_at,\
-          \ none)).strftime('%d %b %H:%M') if as_datetime(ack_at, none) is not none else none, 'tone':\
-          \ 'idle'}]}] if old else []\n} | tojson }}\n"
+          \ (reqs ~ ((' of ' ~ r_max) if r_max is not none else '')) if reqs not in bad else none},\n\
+          \    {'label': 'Commands in 24 h', 'value': (cmds ~ ((' of ' ~ c_max) if c_max is not none\
+          \ else '')) if cmds not in bad else none},\n    {'label': 'Commands left for solar', 'value':\
+          \ (c_left ~ ((' · next returns ' ~ hhmm(c_next)) if c_next else '')) if c_left is not none\
+          \ else none, 'tone': 'warn' if c_left == 0 else 'idle'},\n    {'label': 'Last command',\
+          \ 'value': nice(result) if result not in bad else none},\n    {'label': 'Cloud connection',\
+          \ 'value': cloud_names.get(cloud, nice(cloud)) if cloud not in bad else none, 'tone': 'ok'\
+          \ if cloud == 'ok' else ('idle' if cloud in bad else 'warn')},\n    {'label': 'Heating\
+          \ control problem', 'value': 'None' if fault in ['none', 'None', ''] else ('Unknown' if\
+          \ fault in ['unknown', 'unavailable'] else nice(fault)), 'tone': 'ok' if fault in ['none',\
+          \ 'None', ''] else ('idle' if fault in ['unknown', 'unavailable'] else 'bad')}\n  ],\n\
+          \  'groups': ([{'title': 'Previous acknowledged fault', 'collapsed': true, 'rows': [{'label':\
+          \ nice(ack_fault), 'value': as_local(as_datetime(ack_at, none)).strftime('%d %b %H:%M')\
+          \ if as_datetime(ack_at, none) is not none else none, 'tone': 'idle'}]}] if old else [])\
+          \ + reports\n} | tojson }}\n"
       advanced:
         type: custom:thermowatt-controls-card
         controls:
@@ -1882,20 +1954,21 @@ views:
           \ 'Heater confirmed off', 'baseline_45': 'Holding the 45 °C baseline', 'normal_storage_62':\
           \ 'Holding 62 °C storage', 'storage_70': 'Holding the 70 °C boost', 'change_requested':\
           \ 'A change is needed but is waiting for conditions', 'confirming': 'Command sent: waiting\
-          \ for confirmation', 'owner_override': 'On hold: you pressed Hold', 'disabled': 'Automatic\
-          \ control is off', 'fault_locked': 'Fault: needs acknowledgement'} %}\n{% set tariff =\
-          \ {'off_peak': 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder', 'unknown': 'Unknown'}\
-          \ %}\n{% set fault = states('sensor.thermann_shadow_controller_fault') %}\n{% set ack_fault\
-          \ = state_attr('sensor.thermann_shadow_controller_fault', 'last_acknowledged_fault') %}\n\
-          {% set ack_at = state_attr('sensor.thermann_shadow_controller_fault', 'last_acknowledged_at')\
+          \ for confirmation', 'owner_override': 'Paused: Hold is on, or the heater was changed outside\
+          \ the controller', 'protective_pause': 'The heater has paused itself: waiting for it to\
+          \ resume', 'disabled': 'Automatic control is off', 'fault_locked': 'Fault: needs acknowledgement'}\
+          \ %}\n{% set tariff = {'off_peak': 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder',\
+          \ 'unknown': 'Unknown'} %}\n{% set fault = states('sensor.thermann_shadow_controller_fault')\
+          \ %}\n{% set ack_fault = state_attr('sensor.thermann_shadow_controller_fault', 'last_acknowledged_fault')\
+          \ %}\n{% set ack_at = state_attr('sensor.thermann_shadow_controller_fault', 'last_acknowledged_at')\
           \ %}\n{% set has_fault = fault not in ['none', 'None', '', 'unknown', 'unavailable'] %}\n\
           {% set c = states('sensor.thermann_shadow_cloud_health') %}\n{% set s = states('sensor.thermann_shadow_automatic_control_state')\
           \ %}\n{% set t = states('sensor.tapo_smart_controller_electricity_tariff_status') %}\n\
           {% set w = states('sensor.tapo_smart_controller_active_health_warnings') %}\n{% set good_sup\
           \ = ['observing', 'parked', 'baseline_45', 'normal_storage_62', 'storage_70'] %}\n{% set\
-          \ wait_sup = ['change_requested', 'confirming', 'owner_override', 'disabled'] %}\n{% set\
-          \ tw_rows = [\n  {'label': 'Cloud connection', 'value': cloud.get(c, nice(c)) if c not\
-          \ in bad else 'Unknown',\n   'tone': 'ok' if c == 'ok' else ('warn' if c in ['disabled',\
+          \ wait_sup = ['change_requested', 'confirming', 'owner_override', 'protective_pause', 'disabled']\
+          \ %}\n{% set tw_rows = [\n  {'label': 'Cloud connection', 'value': cloud.get(c, nice(c))\
+          \ if c not in bad else 'Unknown',\n   'tone': 'ok' if c == 'ok' else ('warn' if c in ['disabled',\
           \ 'quota_limited', 'backoff'] else ('bad' if c in ['auth_locked', 'unavailable'] else 'idle'))},\n\
           \  {'label': 'Heating control problem', 'value': 'No problems detected' if fault in ['none',\
           \ 'None', ''] else ('Unknown' if fault in ['unknown', 'unavailable'] else nice(fault)),\n\

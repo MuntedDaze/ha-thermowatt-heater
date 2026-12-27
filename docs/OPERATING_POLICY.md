@@ -9,7 +9,7 @@ or a historical record.
 | | |
 |---|---|
 | Applies to | Controller 0.18.1 and Thermann Hot Water app 1.5.0 onward |
-| Last owner decision | 20 November 2026 |
+| Last owner decision | 27 December 2026 (command allowance, protective pause: §1.13) |
 | Temperature decision record | [decisions/HOT_WATER_TEMPERATURE.md](decisions/HOT_WATER_TEMPERATURE.md) |
 | Audit behind this document | [audits/2026-11-20/](audits/2026-11-20/README.md) |
 | History (not requirements) | [history/](history/README.md) |
@@ -170,9 +170,18 @@ cloud request budget; authentication guard and lock that is never reset
 automatically; commissioning gates; restart reconciliation; native heater
 protections untouched.
 
+### 1.13 Command allowance and protective pause (owner, 27 December 2026)
+
+- Command allowance: 12 in any 24 hours by default, adjustable 4 to 24. Essential commands may go 6 further. It guards
+  against a runaway fault. It is not a manufacturer limit and no manufacturer approval is claimed.
+- When the heater reports its own protective pause, respect it: send no heating command, do not treat it as an owner
+  change, and resume by itself afterwards. A genuine change by the owner still takes precedence.
+- Other readings from the heater are shown for information only. They never decide heating.
+- The priority is reliable, set-and-forget operation. Do not add restrictions or settings for marginal savings.
+
 ---
 
-## 2. Implementation (Controller 0.19.0, app 1.5.1)
+## 2. Implementation (Controller 0.20.0, app 1.6.0)
 
 Paths are relative to the repository root.
 
@@ -248,11 +257,56 @@ before a POST, one pre-command refresh otherwise. Planner probe freshness 75 min
 
 ### 2.8 Budgets and confirmation
 
-Optional starts limited by *Maximum commands per day*; essential commands may go
-6 further; OFF never blocked. The command that lowers the heater after an
+Optional starts are limited by *Command allowance per 24 hours* (default 12, range
+4 to 24); essential commands may go 6 further; OFF never blocked. The command that lowers the heater after an
 override is exempt from the command limit and request budget, so the daily limits cannot strand a high
 temperature (an outage, a fault lock or a failed command still can). *Cloud request budget per day* with a 10-request
 exit reserve for optional starts. App confirms with reads at 60 s and 300 s.
+
+The app also allows at most 36 fresh readings a day made just before a command
+(24 before app 1.6.0). With the older app, keep the allowance at 18 or less.
+
+**What can still stop a protective OFF or the return from an override:**
+
+| Cause | What ends it |
+|---|---|
+| Home Assistant, MQTT or the app is not running | Starting it again |
+| Internet or Thermann cloud down, backing off or refusing on quota | Recovery; the app retries later |
+| App signed out (authentication lock) | The owner allows a new sign-in |
+| Commands disabled in the app, or its policy is not `automation` | The owner |
+| Controller fault lock | The owner acknowledges it |
+| Hold, or a change made in the Thermann app | The owner resumes |
+| An earlier command still awaiting confirmation | Up to about 6 minutes |
+| No recent heater status, or the heater is not in the expected state | The next good reading |
+| Request accounting not available from the app | The app reporting it again |
+| The app's 36 fresh readings used up, or a reading tried under 60 s ago | Time |
+| The heater's own protective pause | The pause ending |
+
+Ordinary returns also wait for the 15-minute command spacing; a protective OFF does
+not. The command allowance and the 220-request budget block neither.
+
+### 2.8a Protective pause
+
+App 1.6.0 sets `protective_pause` only on firmware `07.00.09.06`, when the status
+shows Off (`Cmd` 8) with bit `0x02` of `NonVolatileErrors`. The evidence is another
+owner's comparison of two heaters with their circuit meters; it is not manufacturer
+documentation and has not been seen on the reference heater.
+
+- During a pause the state is `protective_pause`. Raising commands are held back and
+  the app refuses them too. No OFF is recorded as achieved.
+- It ends at the next reading without the flag. If the circuit meter shows heating
+  first, one early reading is requested, so a pause that ends in a peak is normally
+  noticed within about 5 to 7 minutes; without a meter, at the next scheduled reading.
+- A different mode or target afterwards is an owner change. A single plain Off just
+  after a pause must be seen twice, in case the flag and the mode update separately.
+- After 4 hours the owner is told. Nothing is sent to force the heater on.
+- Any other firmware, or an older app, behaves as before: an unexpected Off is
+  treated as a change made by the owner.
+
+### 2.8b Heater reports, element activity and notices
+
+`telemetry.py`, `element_activity.py` and `notices.py`. Display only, no cloud
+requests. Missing or malformed values show as unknown and cannot fail a poll.
 
 ### 2.9 Alerts
 

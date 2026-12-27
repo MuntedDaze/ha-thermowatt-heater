@@ -158,9 +158,9 @@ CATALOG = {
     "controller_max_commands_per_day": Setting(
         "Maximum commands per day",
         "System",
-        "Rolling 24 h limit for OPTIONAL solar starts: none is sent once this many commands have gone out. Essential commands (normal storage, baseline maintenance and the 12hr Override 62°C) may go 6 beyond it, so optional solar activity cannot consume their reserved capacity; that higher cap still stops a fault that loops. A switch to OFF is never held back. A typical weekday needs about 4 commands.",
+        "Commands allowed in any 24 hours, as protection against a runaway fault. Every command counts. Solar starts stop at this number. Required heating and overrides may go 6 beyond it, so solar can never use up their share. Switching OFF, and lowering the heater after an override, are never held back. A typical weekday needs 4 to 6 commands; an override adds 2.",
         4,
-        10,
+        24,
     ),
     "controller_confirmation_timeout_minutes": Setting(
         "Command confirmation timeout",

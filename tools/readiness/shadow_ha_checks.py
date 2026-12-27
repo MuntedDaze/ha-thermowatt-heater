@@ -30,7 +30,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import METRIC_SYSTEM
 
 ROOT = Path("/workspace")
-CURRENT_VERSION = "0.19.0"
+CURRENT_VERSION = "0.20.0"
 LEGACY = ROOT / "tools/readiness/fixtures/thermann_shadow_0_2_0"
 SETTING_DOMAINS = {"number", "time", "select", "switch", "text", "button"}
 NATIVE_CARDS = {
@@ -673,6 +673,58 @@ async def override_action(hass, name, **data):
     await hass.async_block_till_done()
 
 
+async def check_heater_reports_and_notices(hass, runtime):
+    """0.20.0 on real HA: optional heater fields, their sensors, Repairs notices."""
+    from homeassistant.helpers import issue_registry as ir
+    from homeassistant.helpers.translation import async_get_translations
+
+    from custom_components.thermann_shadow import notices
+    from custom_components.thermann_shadow.config import DEFAULT_SOURCES, DOMAIN
+
+    def shown(name):
+        return hass.states.get(f"sensor.thermann_shadow_{name}").state
+
+    mode = hass.states.get(DEFAULT_SOURCES["mode"])
+    runtime.update(dt_util.utcnow())
+    assert shown("heater_error_codes") == shown("heater_protective_pause") == "unknown"
+    hass.states.async_set(
+        DEFAULT_SOURCES["mode"],
+        "Manual",
+        {
+            "WaterHeaterSts": "41",
+            "telemetry": {
+                "volatile_errors": 0,
+                "non_volatile_errors": 0,
+                "protective_pause": False,
+                "ambient_c": 24.0,
+                "wifi_dbm": -67,
+                "firmware": "07.00.09.06",
+            },
+        },
+    )
+    runtime.update(dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert shown("heater_error_codes") == "none" and shown("heater_protective_pause") == "no"
+    assert shown("heater_antibacterial_cycle") == "yes" and shown("heater_firmware") != "unknown"
+    assert float(shown("heater_wifi_signal")) == -67
+    assert shown("element_starts_in_last_24_hours") == "unknown"  # no circuit meter mapped
+    usage = hass.states.get("sensor.thermann_shadow_commands_in_last_24_hours").attributes
+    assert usage["essential_allowance"] == usage["allowance"] + 6
+    hass.states.async_set(DEFAULT_SOURCES["mode"], mode.state, mode.attributes)
+
+    executor, registry = runtime.executor, ir.async_get(hass)
+    texts = await async_get_translations(hass, "en", "issues", [DOMAIN])
+    for key in notices.TEXT:
+        assert f"component.{DOMAIN}.issues.{key}.title" in texts, key
+    enabled, fault = executor.controller.enabled, executor.controller.fault
+    executor.controller.enabled, executor.controller.fault = True, "command_not_confirmed"
+    executor._sync_notices(dt_util.utcnow(), None)
+    assert registry.async_get_issue(DOMAIN, "controller_fault") is not None
+    executor.controller.enabled, executor.controller.fault = enabled, fault
+    executor._sync_notices(dt_util.utcnow(), None)
+    assert registry.async_get_issue(DOMAIN, "controller_fault") is None
+
+
 async def check_overrides(hass, entry):
     """Override actions on real HA Core: validation, state, persistence, cancel."""
     from homeassistant.exceptions import ServiceValidationError
@@ -1037,7 +1089,11 @@ async def _upgrade_from_0_6(folder, version):
         assert not [key for key in after if is_retired(entry.entry_id, key)], after
         added = {key.removeprefix(f"{entry.entry_id}_") for key in set(after) - set(before)}
         assert added <= (
-            ADDED_IN_0_7_0 | ADDED_IN_0_9_0 | ADDED_IN_SMART_DEVELOPMENT | ADDED_IN_0_19_0
+            ADDED_IN_0_7_0
+            | ADDED_IN_0_9_0
+            | ADDED_IN_SMART_DEVELOPMENT
+            | ADDED_IN_0_19_0
+            | ADDED_IN_0_20_0
         ), added
         for unique_id, entity_id in after.items():
             if not unique_id.endswith(RETIRED_SUFFIXES):
@@ -1194,6 +1250,19 @@ def registry_of(hass):
 RETIRED_SUFFIXES = tuple(f"_{key}" for key in RETIRED_IN_0_4_0)
 # Entities new in 0.7.0 (unique-id suffixes after the entry id).
 ADDED_IN_0_19_0 = {"override_status"}
+ADDED_IN_0_20_0 = {
+    "solar_qualified_minutes",
+    "heater_error_codes",
+    "heater_protective_pause",
+    "heater_antibacterial_cycle",
+    "heater_temperature_unsettled",
+    "heater_remote_control",
+    "heater_ambient_temperature",
+    "heater_wifi_signal",
+    "heater_firmware",
+    "element_starts_24h",
+    "element_short_bursts_24h",
+}
 
 ADDED_IN_0_7_0 = {
     "setting_morning_preferred_time",

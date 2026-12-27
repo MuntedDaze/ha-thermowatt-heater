@@ -226,6 +226,9 @@ async def main():
         assert runtime.details["controller_active"] is False
         assert runtime.values["controller"] == "shadow_observation"
         assert_entity_serialization(hass, runtime.sources)
+        from shadow_ha_checks import check_heater_reports_and_notices
+
+        await check_heater_reports_and_notices(hass, runtime)
         # The following legacy form regressions use the historic empty options
         # fixture after explicitly checking the new fresh-install defaults.
         hass.config_entries.async_update_entry(entry, options={})

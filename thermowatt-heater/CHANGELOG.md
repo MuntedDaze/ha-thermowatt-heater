@@ -1,5 +1,28 @@
 # Changelog
 
+## Controller 0.20.0 and Thermann Hot Water 1.6.0 (not released)
+
+Heating policy, timing, solar thresholds, polling, sign-in and restart behaviour are unchanged.
+
+- **Command allowance:** default 12 in any 24 hours (was 6), adjustable from 4 to 24 (was 4 to 10). Required heating and
+  overrides may still go 6 further. A saved value is kept on upgrade. The app's allowance for a fresh reading before a
+  command rises from 24 to 36 a day so it cannot run out first. The allowance guards against a runaway fault; it is not a
+  manufacturer limit. **Before going back to 0.19.0, set it to 10 or less**, or that version will not start.
+- **Protective pause:** on firmware 07.00.09.06 the heater can switch itself off for a while in hot surroundings. This was
+  mistaken for someone changing it in the Thermann app, which stopped automatic control until resumed. The controller now
+  waits, sends no heating command, and carries on by itself afterwards. A real change by the owner still takes over.
+- **Solar surplus** now shows in peaks and at weekends too, with how long it has lasted, the lowest recent value, what is
+  needed and everything that is holding a boost back.
+- **From the heater itself**, using the reply already read: error codes, antibacterial cycle, unsettled reading, remote
+  control, surrounding air temperature, Wi-Fi signal and firmware. Optional, and no extra cloud requests. The meanings come
+  from other owners, not the manufacturer. The antibacterial flag does not prove hygiene.
+- **Element starts and short bursts** over 24 hours, from the circuit meter. Counting only.
+- **Repairs notices** for conditions that need the owner: controller fault, app signed out, lost connection, heater not
+  returned from an override, circuit meter silent for an hour, and a pause longer than 4 hours. They clear by themselves.
+- **Hot Water page:** clearer wording for heater mode, thermostat, commands and requests. The card file is unchanged.
+- Credit: error-code and status-flag meanings from [m4dm4xcy/ha-thermowatt-smart](https://github.com/m4dm4xcy/ha-thermowatt-smart)
+  (MIT). No code was copied.
+
 ## Controller 0.19.0: hot water overrides (not released)
 
 - Immediate and scheduled overrides to 62 or 70 °C for 30 minutes to 24 hours, each with an explicit heating

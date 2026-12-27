@@ -185,6 +185,9 @@ def build_states(ids, scenario):
         if element_on
         else "Waiting for about 3.3 kW of surplus solar (before the element) to hold for 10 minutes.",
         short="boosting" if element_on else "needs more surplus",
+        blockers=[]
+        if element_on
+        else ["needs more surplus", "tank still warm", "waiting for probe"],
     )
     s[tw("Next intended action")] = A(
         "storage_70" if element_on else "baseline_45" if night else "normal_storage_62"
@@ -198,15 +201,38 @@ def build_states(ids, scenario):
     s[tw("12hr Override ends")] = A("unknown")
     s[tw("Hot water measured element state")] = A("on" if element_on else "off")
     s[tw("Hot water meter quality")] = A("verified")
-    s[tw("Measured surplus excluding element")] = A("-0.6" if night else "3.4")
+    s[tw("Measured surplus excluding element")] = A(
+        "-0.6" if night else "3.4",
+        current_kw=-0.6 if night else 3.6,
+        lowest_kw=-0.9 if night else 2.3,
+        required_kw=3.3,
+        qualified_minutes=0 if night else 6,
+        needed_minutes=10,
+    )
+    s[tw("Heater protective pause")] = A("no")
+    s[tw("Heater error codes")] = A("none")
+    s[tw("Heater antibacterial cycle")] = A("no")
+    s[tw("Heater temperature unsettled")] = A("no")
+    s[tw("Heater remote control")] = A("yes")
+    s[tw("Heater ambient temperature")] = A("24")
+    s[tw("Heater WiFi signal")] = A("-67")
+    s[tw("Heater firmware")] = A("07.00.09.06")
+    s[tw("Element starts in last 24 hours")] = A("17", observed_hours=23.8)
+    s[tw("Short heating bursts in last 24 hours")] = A("11")
     s[tw("Enable optional solar boost")] = A("on")
     s[tw("Automatic heater control")] = A("on")
     s[tw("Automatic control reason")] = A(
         "baseline_45",
         why="Holding the baseline temperature." if night else "Heating to 62 °C on solar surplus.",
     )
-    s[tw("Commands in last 24 hours")] = A("4")
-    s[tw("Cloud requests in last 24 hours")] = A("81")
+    s[tw("Commands in last 24 hours")] = A(
+        "4",
+        allowance=12,
+        essential_allowance=18,
+        left_for_solar=8,
+        next_returns_at="2026-12-03T07:58:00+11:00",
+    )
+    s[tw("Cloud requests in last 24 hours")] = A("81", budget=220, remaining=139)
     s[tw("Cloud poll interval")] = A("1020")
     s[tw("Current heating plan")] = A(
         "Maintain the normal night/weekend temperature." if night else "Heat to 62 °C before 16:00"
@@ -372,6 +398,9 @@ def build_states(ids, scenario):
             recovery_hold_remaining_s=180,
         )
         s["sensor.hot_water_meter_power"] = A("unavailable")
+        s[tw("Heater protective pause")] = A("yes")
+        s[tw("Heater error codes")] = A("E2, unknown flag")
+        s[tw("Element starts in last 24 hours")] = A("unknown")
         s[f"sensor.{tapo}_garage_door_position"] = A("Not closed")
         s[f"binary_sensor.{tapo}_front_door_open"] = A("on")
         s["light.bubble_lamp"] = A("unavailable", friendly_name="Bubble lamp")

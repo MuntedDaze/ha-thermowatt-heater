@@ -68,7 +68,7 @@ DEFAULT_OPTIONS = {
     "weekend_peak": False,
     "tariff_periods": '[{"days":[0,1,2,3,4],"start":"00:00","end":"07:00","kind":"off_peak"},{"days":[0,1,2,3,4],"start":"07:00","end":"10:00","kind":"peak"},{"days":[0,1,2,3,4],"start":"10:00","end":"16:00","kind":"off_peak"},{"days":[0,1,2,3,4],"start":"16:00","end":"21:00","kind":"peak"},{"days":[0,1,2,3,4],"start":"21:00","end":"00:00","kind":"off_peak"},{"days":[5,6],"start":"00:00","end":"00:00","kind":"off_peak"}]',
     "controller_command_topic": "",
-    "controller_max_commands_per_day": 6.0,
+    "controller_max_commands_per_day": 12.0,
     "controller_confirmation_timeout_minutes": 65.0,
     "controller_max_requests_per_day": 220.0,
     "controller_notify_service": "",
@@ -203,7 +203,7 @@ NEXT_RANGES = (
 )
 
 CONTROLLER_BOUNDS = {
-    "controller_max_commands_per_day": (4, 10),
+    "controller_max_commands_per_day": (4, 24),
     "controller_confirmation_timeout_minutes": (35, 120),
     "controller_max_requests_per_day": (160, 400),
 }

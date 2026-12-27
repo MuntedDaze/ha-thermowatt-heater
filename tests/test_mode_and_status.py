@@ -64,7 +64,12 @@ def test_vendor_mode_and_native_ha_mode_are_not_confused(factory, cmd, vendor, h
     assert sensor["availability"] == heater["availability"]
     assert not any("command" in key for key in sensor)
     attributes = json.loads(render(sensor["json_attributes_template"], state))
-    assert attributes == {"Cmd": str(cmd), "WaterHeaterSts": "1", "heating_status_verified": False}
+    assert attributes == {
+        "Cmd": str(cmd),
+        "WaterHeaterSts": "1",
+        "heating_status_verified": False,
+        "telemetry": {},  # this reply carries none of the optional fields
+    }
     assert bridge.session.request.call_count == 1
     assert bridge.session.request.call_args.args[0] == "GET"
 

@@ -11,6 +11,7 @@ import math
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import solar_start_headroom_kw
+from .controller import ESSENTIAL_EXTRA_COMMANDS
 from .report_codes import INTERNAL_CODES
 
 
@@ -325,9 +326,10 @@ def build(runtime, now, ha_version="unknown"):
     report = {
         "schema": 1,
         "versions": {
-            "controller": "0.19.0",
+            "controller": "0.20.0",
             "bridge": attrs.get("bridge_version")
-            if attrs.get("bridge_version") in {"1.3.17", "1.4.0", "1.4.1", "1.5.0", "1.5.1"}
+            if attrs.get("bridge_version")
+            in {"1.3.17", "1.4.0", "1.4.1", "1.5.0", "1.5.1", "1.6.0"}
             else "unreported",
             "home_assistant": ha_version
             if isinstance(ha_version, str)
@@ -348,6 +350,12 @@ def build(runtime, now, ha_version="unknown"):
             "physical_element": code(values.get("heater_meter_state")),
             "measurement_mode": code(values.get("circuit_measurement_mode")),
             "note": "Cloud mode/target and the bottom probe do not prove element ON/OFF, whole-tank temperature or water hygiene.",
+            "reported": {
+                key: value if isinstance(value, bool) else numeric(value)
+                for key, value in getattr(runtime, "heater_reports", {}).items()
+                if key not in ("firmware", "wifi_firmware")
+            },
+            "reported_note": "The heater's own flags. Meanings come from other owners and are not confirmed by the manufacturer.",
         },
         "controller": {
             "automatic": bool(ctl.enabled),
@@ -435,6 +443,10 @@ def build(runtime, now, ha_version="unknown"):
             if summary.get("protective_exit")
             else None,
             "count_24h": numeric(summary.get("commands_last_24h")),
+            "allowance_24h": numeric(executor.cfg.max_commands_per_day),
+            "essential_allowance_24h": numeric(
+                executor.cfg.max_commands_per_day + ESSENTIAL_EXTRA_COMMANDS
+            ),
             "parked_off_restore_since": stamp(summary.get("parked_off_restore_since")),
         },
         "cloud": {
@@ -442,7 +454,8 @@ def build(runtime, now, ha_version="unknown"):
             "authentication": code(obs.auth_mode) if obs else "unreported",
             "last_status_success": stamp(obs.poll_at) if obs else None,
             "requests_24h": numeric(summary.get("requests_last_24h")),
-            "requests_since_start": numeric(attrs.get("request_attempts")),
+            # The app counts over its whole life, not since its last start.
+            "lifetime_request_attempts": numeric(attrs.get("request_attempts")),
             "remaining_request_budget": max(
                 0, executor.cfg.max_requests_per_day - summary["requests_last_24h"]
             )

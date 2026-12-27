@@ -126,7 +126,8 @@ Reducing unnecessary API traffic is a design requirement, not just a performance
 - **Persistent authentication protection** limits login attempts, reuses sessions where appropriate, backs off on cloud errors and locks on authentication rejection or unsafe conditions. Restarts and upgrades do not automatically clear a lock.
 - **Exact-prior-state commands** verify that the heater is in the expected mode and target before changing it. A command requires status no older than 60 seconds.
 - **One command in flight**, sent once, then confirmed by subsequent status reads. Uncertain writes are never blindly replayed, including after a restart.
-- **Command spacing and budgets**, daily request accounting and reserved protective-exit capacity discourage unnecessary switching and requests. Protective OFF is not blocked by the optional command budget, but cloud outages can still prevent delivery or confirmation.
+- **Command spacing and budgets:** at least 15 minutes between ordinary commands, 12 commands in any 24 hours by default (adjustable 4 to 24, with 6 more for required heating and overrides) and 220 cloud requests a day. These are this project's own protections, not manufacturer limits. Neither budget can block a protective OFF or the return from an override, but [other conditions still can](docs/OPERATING_POLICY.md#28-budgets-and-confirmation).
+- **Protective pause:** when a supported heater reports that it has paused itself, the controller waits instead of treating it as a change made by the owner.
 - **Commissioning gates and fault supervision** keep read-only operation separate from automatic heating. An unresolved protective exit or uncertain state is reported honestly; ordinary missing forecasts remain diagnostic information rather than repeated nuisance alerts.
 
 The intent is to preserve the manufacturer's protections and all established bridge safeguards while making the controller useful. We do not assume that a cloud response proves element operation, or that the cloud will always be available.
@@ -206,7 +207,7 @@ Those tests support the design but cannot certify physical heater operation, plu
 
 ## Credits and disclaimer
 
-Thanks to [waterheater-dev](https://github.com/waterheater-dev) for the original [ha-thermowatt-heater](https://github.com/waterheater-dev/ha-thermowatt-heater) MQTT bridge, and the Home Assistant and companion integration communities whose work makes this setup possible.
+Thanks to [waterheater-dev](https://github.com/waterheater-dev) for the original [ha-thermowatt-heater](https://github.com/waterheater-dev/ha-thermowatt-heater) MQTT bridge, to [m4dm4xcy/ha-thermowatt-smart](https://github.com/m4dm4xcy/ha-thermowatt-smart) (MIT) for the meanings of the heater's error codes and status flags, and the Home Assistant and companion integration communities whose work makes this setup possible.
 
 This independent fork is maintained by [MuntedDaze](https://github.com/MuntedDaze). It is not affiliated with or endorsed by Thermann, Thermowatt, Reece or Ariston. The vendor cloud interface may change without notice. Installation, live authentication, command commissioning and automatic operation each require a separate deliberate decision by the person responsible for the installation.
 

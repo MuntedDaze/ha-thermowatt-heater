@@ -470,6 +470,76 @@ class SimplePolicy:
             newer = at
         return False
 
+    # --- read-only diagnostics: nothing below is used by a decision ---------------------
+
+    def qualification(self, now: datetime) -> dict:
+        """How far the surplus has got towards a solar start, for display only.
+
+        ``qualified`` is the policy's own test. The minutes repeat its walk back
+        from the latest report, so they show why it is not yet satisfied.
+        """
+        s = self.s
+        result = {
+            "required_kw": s.peak_start_kw,
+            "needed_minutes": s.qualify.total_seconds() / 60,
+            "typical_kw": self.typical_available(now),
+            "current_kw": None,
+            "lowest_kw": None,
+            "qualified_minutes": None,
+            "qualified": self.surplus_qualified(now),
+        }
+        if not self.meter_fresh(now):
+            return result
+        latest, newer, held = self.samples[-1][0], None, timedelta(0)
+        for at, _import_kw, available, _element_on in reversed(self.samples):
+            if (
+                (newer is not None and newer - at > s.meter_max_age)
+                or (self.surplus_reset_at is not None and at <= self.surplus_reset_at)
+                or available < s.peak_start_kw
+            ):
+                break
+            held = (latest - at) - self._unmeasured_within(at, latest)
+            newer = at
+        result.update(
+            current_kw=self.samples[-1][2],
+            lowest_kw=min(sample[2] for sample in self._window(now, s.qualify)),
+            qualified_minutes=min(held, s.qualify).total_seconds() / 60,
+        )
+        return result
+
+    def boost_blockers(self, snap: Snapshot) -> list[str]:
+        """Every measured condition holding back a boost now, in ``_boost``'s order.
+
+        ``_boost`` stops at the first; this lists them all, for display only. The
+        forecast's value test is left out: it is only worked out once these pass.
+        """
+        s, now = self.s, snap.now
+        reading, at = snap.reading_c, snap.reading_at
+        fresh = (
+            reading is not None and at is not None and timedelta(0) <= now - at <= s.reading_max_age
+        )
+        cooling = snap.optional_cooldown_until
+        checks = (
+            ("boost_disabled", not s.boost_enabled),
+            (snap.optional_start_quality, snap.optional_start_quality is not None),
+            ("optional_budget_reserved_for_essential_heat", not snap.optional_allowed),
+            ("protective_exit_unresolved", snap.protective_exit_pending),
+            ("solar_withdrawal_cooldown", cooling is not None and now < cooling),
+            (
+                "verified_circuit_and_grid_required",
+                not self.optional_measurement_valid(snap) or not self.meter_fresh(now),
+            ),
+            ("fresh_temperature_required", not fresh),
+            (
+                "inside_native_hysteresis_no_verified_heat",
+                fresh
+                and reading > s.storage_c - s.hysteresis_c
+                and snap.measured_element_kw is None,
+            ),
+            ("sustained_full_solar_required", not self.surplus_qualified(now)),
+        )
+        return [code for code, blocked in checks if blocked]
+
     @staticmethod
     def optional_measurement_valid(snap):
         return snap.heater_meter_valid or snap.ct_free_solar_valid

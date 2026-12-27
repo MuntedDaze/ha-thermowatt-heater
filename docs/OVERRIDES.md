@@ -53,6 +53,7 @@ has, and replaces the running one. A **scheduled** start never releases Hold.
 
 | Status | Meaning |
 |---|---|
+| restoring | Shown by the status sensor after the end, while the heater still has to be returned to normal. |
 | pending | Scheduled. `blocked` says why it has not started inside its window. |
 | active | Running. `applied` becomes true once the heater confirms the target. |
 | completed | Ended as planned. |
@@ -70,7 +71,8 @@ has, and replaces the running one. A **scheduled** start never releases Hold.
   less than 15 minutes earlier delays the lowering command until then.
 * **Restoring is never blocked by the daily limits.** A command that lowers the
   heater after an override ignores the command and request budgets, as OFF does.
-  Command spacing, freshness, bridge and fault gates still apply.
+  Command spacing, freshness, bridge and fault gates still apply; the
+  [full list](OPERATING_POLICY.md#28-budgets-and-confirmation) is in the operating policy.
 * **The restore stays owed** until a confirmed heater state shows it: a command
   that was sent, refused or never confirmed does not end it. It is saved with the
   controller state, so it survives restarts, and it is kept while automatic
@@ -83,6 +85,9 @@ has, and replaces the running one. A **scheduled** start never releases Hold.
   restored.
 * **Cloud or bridge outage:** nothing is sent; when it returns the controller
   sends what is wanted *then*.
+* **Protective pause:** if the heater pauses itself, nothing is sent until it
+  resumes. The window is not extended. A restore stays owed until a reading after
+  the pause shows the heater lowered.
 * **Failed or unconfirmed command:** the existing fault lock applies. No retry.
   A locked controller does not restore until you press *Acknowledge*.
 

@@ -217,6 +217,12 @@ not whole-tank observations. [Reproducible comparisons and limits](../history/ne
 | No heating | Check Automatic, Hold/Holiday, cloud state, observation age and blocking reason. Do not tick qualifications to hide a warning |
 | Authentication locked | Preserve state/generation; inspect official app and the bridge's safe error category. Follow deliberate operator recovery, not repeated login/restart |
 | Pending/uncertain command | Inspect official app and fresh status; never blind retry. Acknowledge only after checking; protective OFF debt may remain |
+| "The heater has paused itself" | The heater reports its own protection, usually because its surroundings are hot. Wait; automatic control carries on afterwards. Check the airflow and the Thermann app if it lasts over 4 hours |
+| Solar boost waiting with good sun | Hot Water page, **Solar boost**: it shows the surplus now, the lowest in the last 10 minutes, how long it has held and what else it is waiting for |
+| Commands left for solar is 0 | The 24-hour allowance is used up; the page shows when one returns. Required heating, overrides and OFF still work. Default 12, up to 24 |
+| Heater error code shown | Its meaning comes from other owners, not Thermann. Trust the heater's display and the Thermann app |
+| Many short bursts | Counted for information. The heater's own thermostat causes them; the controller does not try to stop them |
+| Notice in Settings, Repairs | Something needs you. Follow its text; it disappears when the condition ends |
 | Parked OFF after peak | Dedicated30-minute warning means permitted heating remains unconfirmed. Choose the intended state in the official app if available; no automatic recovery promise during outage |
 | CT-free boost unavailable | Check genuine signed grid, usable AC/house, units, freshness, setup record, boost and chosen peak policy |
 | Former CT missing | Keep fault/degraded control; inspect actual meter. Missing is not measured0W |

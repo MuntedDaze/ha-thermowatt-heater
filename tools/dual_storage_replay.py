@@ -13,6 +13,9 @@ from pathlib import Path
 
 from controller_replay import modules
 
+# The published comparison (docs/history/dual-storage) ran at the allowance of its day.
+HISTORICAL_ALLOWANCE = 6
+
 
 @dataclass(frozen=True)
 class Case:
@@ -127,8 +130,7 @@ def replay(case, strategy):
                 heater_meter_valid=case.ct,
                 optional_session_active=solar_session,
                 measured_element_kw=heater_kw if case.ct and element else None,
-                optional_allowed=len(commands)
-                < int(c.DEFAULT_OPTIONS["controller_max_commands_per_day"]),
+                optional_allowed=len(commands) < HISTORICAL_ALLOWANCE,
                 cloud_ready=pending is None,
                 # 0.17.0: the executor persists the weekend window per local day.
                 weekend_latched=latched == now.astimezone(m.HOBART).date(),

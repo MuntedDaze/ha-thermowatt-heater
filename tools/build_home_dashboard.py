@@ -888,7 +888,7 @@ SYSTEM_TEMPLATE = """\
 {% macro nice(v) -%}{{ v | replace('_', ' ') | capitalize }}{%- endmacro %}
 {% macro dayhm(v) -%}{% set d = as_datetime(v, none) %}{{ as_local(d).strftime('%d %b %H:%M') if d is not none else '' }}{%- endmacro %}
 {% set cloud = {'ok': 'Connected', 'disabled': 'Disabled', 'auth_locked': 'Sign-in locked: check the Thermann app', 'quota_limited': 'Request limit reached', 'backoff': 'Backing off after an error', 'unavailable': 'Unavailable'} %}
-{% set sup = {'observing': 'Observing: checking the heater before acting', 'parked': 'Heater confirmed off', 'baseline_45': 'Holding the 45 °C baseline', 'normal_storage_62': 'Holding 62 °C storage', 'storage_70': 'Holding the 70 °C boost', 'change_requested': 'A change is needed but is waiting for conditions', 'confirming': 'Command sent: waiting for confirmation', 'owner_override': 'On hold: you pressed Hold', 'disabled': 'Automatic control is off', 'fault_locked': 'Fault: needs acknowledgement'} %}
+{% set sup = {'observing': 'Observing: checking the heater before acting', 'parked': 'Heater confirmed off', 'baseline_45': 'Holding the 45 °C baseline', 'normal_storage_62': 'Holding 62 °C storage', 'storage_70': 'Holding the 70 °C boost', 'change_requested': 'A change is needed but is waiting for conditions', 'confirming': 'Command sent: waiting for confirmation', 'owner_override': 'Paused: Hold is on, or the heater was changed outside the controller', 'protective_pause': 'The heater has paused itself: waiting for it to resume', 'disabled': 'Automatic control is off', 'fault_locked': 'Fault: needs acknowledgement'} %}
 {% set tariff = {'off_peak': 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder', 'unknown': 'Unknown'} %}
 {% set fault = states('@@FAULT@@') %}
 {% set ack_fault = state_attr('@@FAULT@@', 'last_acknowledged_fault') %}
@@ -1027,6 +1027,13 @@ HOT_WATER_PANEL_TEMPLATE = (
 {% set el_state = states('@@ELSTATE@@') %}
 {% set qual = states('@@QUAL@@') %}
 {% set surplus = states('@@SURPLUS@@') %}
+{% set s_now = state_attr('@@SURPLUS@@', 'current_kw') %}
+{% set s_low = state_attr('@@SURPLUS@@', 'lowest_kw') %}
+{% set s_need = state_attr('@@SURPLUS@@', 'required_kw') %}
+{% set s_held = state_attr('@@SURPLUS@@', 'qualified_minutes') %}
+{% set s_for = state_attr('@@SURPLUS@@', 'needed_minutes') %}
+{% set others = (state_attr('@@BREASON@@', 'blockers') or [])[1:4] %}
+{% set set_c = (tgt_r | float(0) | round(0) | int) if tgt_r not in bad else none %}
 {% set b_on = states('@@BENABLED@@') %}
 {% set b_why = state_attr('@@BREASON@@', 'why') %}
 {% set c_why = state_attr('@@CREASON@@', 'why') %}
@@ -1041,12 +1048,16 @@ HOT_WATER_PANEL_TEMPLATE = (
 {% set groups = [
   {'title': 'Heating element', 'rows': [
     {'label': 'Element', 'value': nice(el_state) if el_state not in bad else none, 'tone': 'info' if el_state == 'on' else 'idle'},
-@@METER_ROWS@@    {'label': 'Circuit meter', 'value': qual_names.get(qual, nice(qual)) if qual not in bad else none, 'tone': 'ok' if qual == 'verified' else 'warn'}
-  ]},
+@@METER_ROWS@@    {'label': 'Circuit meter', 'value': qual_names.get(qual, nice(qual)) if qual not in bad else none, 'tone': 'ok' if qual == 'verified' else 'warn'},
+    {'label': 'Heater thermostat', 'value': ('Set to ' ~ set_c ~ ' °C. Heats when the bottom falls to about ' ~ (set_c - 8) ~ ' °C') if (set_c is not none and mode_r | lower == 'manual') else ('Off' if mode_r | lower == 'off' else none)}
+  ] + ([{'label': 'Protective pause', 'value': 'The heater has paused itself, usually because of hot surroundings. It resumes by itself', 'tone': 'warn'}] if is_state('@@PAUSE@@', 'yes') else [])},
   {'title': 'Solar boost', 'rows': [
     {'label': 'Optional boost', 'value': 'Allowed' if b_on == 'on' else ('Switched off' if b_on == 'off' else none)},
-    {'label': 'Why', 'value': b_why if b_why else none},
-    {'label': 'Surplus before the heater', 'value': (('%.1f' | format(surplus | float(0))) ~ ' kW') if surplus not in bad else none}
+    {'label': 'Why', 'value': b_why if b_why else none}
+  ] + ([{'label': 'Also waiting for', 'value': others | join(', ')}] if others else []) + [
+    {'label': 'Surplus before the heater', 'value': (('%.1f' | format(s_now | float(0))) ~ ' kW (needs ' ~ ('%.1f' | format(s_need | float(0))) ~ ')') if s_now is not none and s_need is not none else ((('%.1f' | format(surplus | float(0))) ~ ' kW') if surplus not in bad else none)},
+    {'label': 'Held at that level', 'value': (s_held ~ ' of ' ~ s_for ~ ' minutes') if s_held is not none and s_for is not none else none, 'tone': 'ok' if s_held is not none and s_held == s_for else 'idle'},
+    {'label': 'Lowest in 10 minutes', 'value': (('%.1f' | format(s_low | float(0))) ~ ' kW') if s_low is not none else none}
   ]},
   {'title': 'Controller', 'rows': [
     {'label': 'Why the heater is in this state', 'value': c_why if c_why else none},
@@ -1055,7 +1066,7 @@ HOT_WATER_PANEL_TEMPLATE = (
 {% set target = ('Target ' ~ ('%d' | format(tgt_r | float(0) | round(0)) ) ~ ' °C') if tgt_r not in bad else none %}
 {% set desired = (' · desired ' ~ ('%d' | format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not in bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0))) else '' %}
 {% set stats = [
-  {'label': 'Heater', 'value': nice(mode_r) if mode_r not in bad else none, 'detail': (target ~ desired) if target else none},
+  {'label': 'Heater mode', 'value': nice(mode_r) if mode_r not in bad else none, 'detail': (target ~ desired) if target else none},
   {'label': 'Tariff', 'value': tariff_names.get(tariff, nice(tariff)) if tariff not in bad else none, 'tone': 'warn' if tariff == 'peak' else ('ok' if tariff == 'off_peak' else 'idle')},
   {'label': 'Solar boost', 'value': ('Selected, element off' if boost == 'ACTIVE' and el_state == 'off' else nice(boost)) if boost not in bad else none},
   {'label': 'Next', 'value': nice(nxt) if nxt not in bad else none, 'detail': ('Next poll ' ~ hhmm(poll)) if poll not in bad else none}
@@ -1095,6 +1106,7 @@ def hot_water_panel(ent, columns=12, **options):
         .replace("@@ELSTATE@@", ent.thermowatt("sensor", "Hot water measured element state"))
         .replace("@@QUAL@@", ent.thermowatt("sensor", "Hot water meter quality"))
         .replace("@@SURPLUS@@", ent.thermowatt("sensor", "Measured surplus excluding element"))
+        .replace("@@PAUSE@@", ent.thermowatt("sensor", "Heater protective pause"))
         .replace("@@BENABLED@@", ent.thermowatt("switch", "Enable optional solar boost"))
         .replace("@@BREASON@@", ent.thermowatt("sensor", "Solar boost reason"))
         .replace("@@CREASON@@", ent.thermowatt("sensor", "Automatic control reason"))
@@ -1181,6 +1193,37 @@ HOT_WATER_POLL_TEMPLATE = (
 {% set interval = states('@@INTERVAL@@') %}
 {% set reqs = states('@@REQS@@') %}
 {% set cmds = states('@@CMDS@@') %}
+{% set r_max = state_attr('@@REQS@@', 'budget') %}
+{% set c_max = state_attr('@@CMDS@@', 'allowance') %}
+{% set c_left = state_attr('@@CMDS@@', 'left_for_solar') %}
+{% set c_next = state_attr('@@CMDS@@', 'next_returns_at') %}
+{% set starts = states('@@STARTS@@') %}
+{% set bursts = states('@@BURSTS@@') %}
+{% set seen_h = state_attr('@@STARTS@@', 'observed_hours') %}
+{% set codes = states('@@CODES@@') %}
+{% set cycle = states('@@CYCLE@@') %}
+{% set settled = states('@@SETTLED@@') %}
+{% set remote = states('@@REMOTE@@') %}
+{% set amb = states('@@AMBIENT@@') %}
+{% set wifi = states('@@WIFI@@') %}
+{% set fw = states('@@FIRMWARE@@') %}
+{% set unknown = 'Not reported' %}
+{% set reports = [
+  {'title': 'Element activity in 24 h', 'collapsed': true, 'rows': [
+    {'label': 'Starts', 'value': starts if starts not in bad else none},
+    {'label': 'Shorter than 2 minutes', 'value': bursts if bursts not in bad else none},
+    {'label': 'Hours measured', 'value': seen_h if seen_h is not none else none}
+  ]},
+  {'title': 'Reported by the heater', 'collapsed': true, 'rows': [
+    {'label': 'Error codes', 'value': ('None' if codes == 'none' else codes ~ ' (check the Thermann app)') if codes not in ['unknown', 'unavailable', ''] else unknown, 'tone': 'idle' if codes in ['none', 'unknown', 'unavailable', ''] else 'warn'},
+    {'label': 'Antibacterial cycle', 'value': {'yes': 'Running (inferred)', 'no': 'Not running'}.get(cycle, unknown)},
+    {'label': 'Temperature reading', 'value': {'yes': 'Unsettled (experimental)', 'no': 'Settled'}.get(settled, unknown)},
+    {'label': 'Remote control', 'value': {'yes': 'Allowed', 'no': 'Not allowed: check the knob on the heater'}.get(remote, unknown)},
+    {'label': 'Air around the heater', 'value': (('%d' | format(amb | float(0) | round(0))) ~ ' °C') if amb not in bad else unknown},
+    {'label': 'Wi-Fi signal', 'value': (('%d' | format(wifi | float(0) | round(0))) ~ ' dBm') if wifi not in bad else unknown},
+    {'label': 'Firmware', 'value': fw if fw not in bad else unknown}
+  ]}
+] %}
 {% set result = states('@@RESULT@@') %}
 {% set cloud = states('@@CLOUD@@') %}
 {% set fault = states('@@FAULT@@') %}
@@ -1198,13 +1241,14 @@ HOT_WATER_POLL_TEMPLATE = (
     {'label': 'Last successful poll', 'value': hhmm(last) if last not in bad else none},
     {'label': 'Next poll', 'value': hhmm(poll) if poll not in bad else none},
     {'label': 'Poll interval', 'value': dur(interval) if interval not in bad else none},
-    {'label': 'Cloud requests in 24 h', 'value': reqs if reqs not in bad else none},
-    {'label': 'Commands in 24 h', 'value': cmds if cmds not in bad else none},
+    {'label': 'Cloud requests in 24 h', 'value': (reqs ~ ((' of ' ~ r_max) if r_max is not none else '')) if reqs not in bad else none},
+    {'label': 'Commands in 24 h', 'value': (cmds ~ ((' of ' ~ c_max) if c_max is not none else '')) if cmds not in bad else none},
+    {'label': 'Commands left for solar', 'value': (c_left ~ ((' · next returns ' ~ hhmm(c_next)) if c_next else '')) if c_left is not none else none, 'tone': 'warn' if c_left == 0 else 'idle'},
     {'label': 'Last command', 'value': nice(result) if result not in bad else none},
     {'label': 'Cloud connection', 'value': cloud_names.get(cloud, nice(cloud)) if cloud not in bad else none, 'tone': 'ok' if cloud == 'ok' else ('idle' if cloud in bad else 'warn')},
     {'label': 'Heating control problem', 'value': 'None' if fault in ['none', 'None', ''] else ('Unknown' if fault in ['unknown', 'unavailable'] else nice(fault)), 'tone': 'ok' if fault in ['none', 'None', ''] else ('idle' if fault in ['unknown', 'unavailable'] else 'bad')}
   ],
-  'groups': [{'title': 'Previous acknowledged fault', 'collapsed': true, 'rows': [{'label': nice(ack_fault), 'value': as_local(as_datetime(ack_at, none)).strftime('%d %b %H:%M') if as_datetime(ack_at, none) is not none else none, 'tone': 'idle'}]}] if old else []
+  'groups': ([{'title': 'Previous acknowledged fault', 'collapsed': true, 'rows': [{'label': nice(ack_fault), 'value': as_local(as_datetime(ack_at, none)).strftime('%d %b %H:%M') if as_datetime(ack_at, none) is not none else none, 'tone': 'idle'}]}] if old else []) + reports
 } | tojson }}
 """
 )
@@ -1221,6 +1265,15 @@ def hot_water_diagnostics_panel(ent, columns=12):
         .replace("@@INTERVAL@@", ent.thermowatt("sensor", "Cloud poll interval"))
         .replace("@@REQS@@", ent.thermowatt("sensor", "Cloud requests in last 24 hours"))
         .replace("@@CMDS@@", ent.thermowatt("sensor", "Commands in last 24 hours"))
+        .replace("@@STARTS@@", ent.thermowatt("sensor", "Element starts in last 24 hours"))
+        .replace("@@BURSTS@@", ent.thermowatt("sensor", "Short heating bursts in last 24 hours"))
+        .replace("@@CODES@@", ent.thermowatt("sensor", "Heater error codes"))
+        .replace("@@CYCLE@@", ent.thermowatt("sensor", "Heater antibacterial cycle"))
+        .replace("@@SETTLED@@", ent.thermowatt("sensor", "Heater temperature unsettled"))
+        .replace("@@REMOTE@@", ent.thermowatt("sensor", "Heater remote control"))
+        .replace("@@AMBIENT@@", ent.thermowatt("sensor", "Heater ambient temperature"))
+        .replace("@@WIFI@@", ent.thermowatt("sensor", "Heater WiFi signal"))
+        .replace("@@FIRMWARE@@", ent.thermowatt("sensor", "Heater firmware"))
         .replace("@@RESULT@@", ent.thermowatt("sensor", "Last command result"))
         .replace("@@CLOUD@@", ent.thermowatt("sensor", "Cloud health"))
         .replace("@@FAULT@@", ent.thermowatt("sensor", "Controller fault"))
@@ -1237,7 +1290,7 @@ SYSTEM_PANEL_TEMPLATE = (
     + """\
 {% macro dayhm(v) -%}{% set d = as_datetime(v, none) %}{{ as_local(d).strftime('%d %b %H:%M') if d is not none else '' }}{%- endmacro %}
 {% set cloud = {'ok': 'Connected', 'disabled': 'Disabled', 'auth_locked': 'Sign-in locked: check the Thermann app', 'quota_limited': 'Request limit reached', 'backoff': 'Backing off after an error', 'unavailable': 'Unavailable'} %}
-{% set sup = {'observing': 'Observing: checking the heater before acting', 'parked': 'Heater confirmed off', 'baseline_45': 'Holding the 45 °C baseline', 'normal_storage_62': 'Holding 62 °C storage', 'storage_70': 'Holding the 70 °C boost', 'change_requested': 'A change is needed but is waiting for conditions', 'confirming': 'Command sent: waiting for confirmation', 'owner_override': 'On hold: you pressed Hold', 'disabled': 'Automatic control is off', 'fault_locked': 'Fault: needs acknowledgement'} %}
+{% set sup = {'observing': 'Observing: checking the heater before acting', 'parked': 'Heater confirmed off', 'baseline_45': 'Holding the 45 °C baseline', 'normal_storage_62': 'Holding 62 °C storage', 'storage_70': 'Holding the 70 °C boost', 'change_requested': 'A change is needed but is waiting for conditions', 'confirming': 'Command sent: waiting for confirmation', 'owner_override': 'Paused: Hold is on, or the heater was changed outside the controller', 'protective_pause': 'The heater has paused itself: waiting for it to resume', 'disabled': 'Automatic control is off', 'fault_locked': 'Fault: needs acknowledgement'} %}
 {% set tariff = {'off_peak': 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder', 'unknown': 'Unknown'} %}
 {% set fault = states('@@FAULT@@') %}
 {% set ack_fault = state_attr('@@FAULT@@', 'last_acknowledged_fault') %}
@@ -1248,7 +1301,7 @@ SYSTEM_PANEL_TEMPLATE = (
 {% set t = states('@@TARIFF_T@@') %}
 {% set w = states('@@WARN@@') %}
 {% set good_sup = ['observing', 'parked', 'baseline_45', 'normal_storage_62', 'storage_70'] %}
-{% set wait_sup = ['change_requested', 'confirming', 'owner_override', 'disabled'] %}
+{% set wait_sup = ['change_requested', 'confirming', 'owner_override', 'protective_pause', 'disabled'] %}
 {% set tw_rows = [
   {'label': 'Cloud connection', 'value': cloud.get(c, nice(c)) if c not in bad else 'Unknown',
    'tone': 'ok' if c == 'ok' else ('warn' if c in ['disabled', 'quota_limited', 'backoff'] else ('bad' if c in ['auth_locked', 'unavailable'] else 'idle'))},

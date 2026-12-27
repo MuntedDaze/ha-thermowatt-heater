@@ -22,6 +22,10 @@ def build():
     sensors = original.setdefault("entity", {}).setdefault("sensor", {})
     for key, labels in presentation.STATE_LABELS.items():
         sensors.setdefault(key, {})["state"] = labels
+    notices = importlib.import_module(f"{package.__name__}.notices")
+    original["issues"] = {
+        key: {"title": title, "description": text} for key, (title, text) in notices.TEXT.items()
+    }
     original["selector"] = {k: {"options": v} for k, v in text.SELECT_LABELS.items()}
     original["config"]["step"]["user"] = {
         "title": "Connect existing heater and meter readings",

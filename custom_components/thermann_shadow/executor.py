@@ -33,7 +33,11 @@ from homeassistant.util import dt as dt_util
 
 from .config import DOMAIN, solar_start_headroom_kw
 from .controller import (
+    COMMAND_WINDOW,
     CONFIRMING,
+    ESSENTIAL_EXTRA_COMMANDS,
+    PROTECTIVE_PAUSE,
+    RECOVERY,
     STEADY,
     Controller,
     ControllerConfig,
@@ -47,6 +51,7 @@ from .controller import (
     refresh_topic,
 )
 from zoneinfo import ZoneInfo
+from . import notices, telemetry
 from .adaptive import smart_plan
 from .simple_policy import HOLD, STORAGE, PolicySettings, SimplePolicy, Snapshot
 from .solar import ct_free_record, grid_sanity
@@ -63,6 +68,7 @@ SMART_OWNER_CHECK_MAX_SECONDS = 28800
 # a failing poll (up to 20 s timeout) reports backoff before the transition,
 # while a healthy poll stays <= 60 s fresh through the 20 s command interval.
 TRANSITION_POLL_LEAD = timedelta(seconds=30)
+PAUSE_REFRESH_AGE = timedelta(minutes=5)  # the app's own on-demand spacing
 
 
 def controller_config(
@@ -95,6 +101,8 @@ class Executor:
         self.listeners: set = set()
         self.last_observation: Observation | None = None
         self.last_decision = None
+        self.last_snapshot = None
+        self._notices: set[str] = set()
         self.shadow: list[dict] = []  # would-be commands while control is OFF
         self.save_failed = False
         self._saved: dict | None = None
@@ -294,6 +302,8 @@ class Executor:
         mode = states.get(sources.get("mode", ""))
         if mode is not None and mode.state in VENDOR_MODES:
             obs.mode = mode.state
+            # Same entity as the mode, so the two can never disagree in time.
+            obs.protective_pause = telemetry.decode(mode.attributes)["protective_pause"]
         heater = states.get(sources.get("heater", ""))
         if heater is not None and heater.state != "unavailable":
             obs.target_c = _number(heater.attributes.get("temperature"))
@@ -684,6 +694,7 @@ class Executor:
             == now.astimezone(ZoneInfo(runtime.settings.time_zone)).date().isoformat(),
         )
         decision = self.policy.decide(snapshot)
+        self.last_snapshot = snapshot  # display only
         if (
             decision.reason == "heater_state_not_controlled"
             and controller.last_observed_heater == "off"
@@ -781,6 +792,8 @@ class Executor:
                     LOG.warning("Controller MQTT publish failed; automatic control locked.")
                     effects += self.controller.publish_failed(now)
                     await self._save()
+            if self._pause_ended_locally(now, obs):
+                self._refresh_wanted = True
             if self._refresh_wanted and self.controller.enabled:
                 await self._request_refresh()
             for effect in effects:
@@ -809,8 +822,22 @@ class Executor:
                 now, obs, decision, min(actual_actions) if actual_actions else None
             )
             self.runtime.record_event(now, obs, decision)
+            self._sync_notices(now, obs)
             self.last_evaluated_at = now
         self._notify_listeners()
+
+    def _pause_ended_locally(self, now, obs) -> bool:
+        """The circuit meter shows heating although the last status showed the
+        heater's own pause: look once now, not at the next scheduled read, so a
+        pause that ends in a peak is not left heating. The app still applies its
+        own spacing and limits."""
+        return bool(
+            self.controller.state == PROTECTIVE_PAUSE
+            and self.runtime.circuit.valid
+            and self.runtime.circuit.state == "on"
+            and obs.poll_at is not None
+            and now - obs.poll_at >= PAUSE_REFRESH_AGE
+        )
 
     def _bridge_smart(self, health) -> bool:
         """The app is set to Smart polling and accepts v3 plans (decision D2).
@@ -928,6 +955,39 @@ class Executor:
         except Exception:  # noqa: BLE001
             LOG.debug("Notification dismiss failed.")
 
+    def _sync_notices(self, now, obs) -> None:
+        """Repairs notices follow the controller's state; they never change it."""
+        try:
+            from homeassistant.helpers import issue_registry as ir
+
+            wanted = notices.wanted(self.controller, obs, now, RECOVERY)
+            for key in self._notices - set(wanted):
+                ir.async_delete_issue(self.hass, DOMAIN, key)
+            for key, placeholders in wanted.items():
+                ir.async_create_issue(
+                    self.hass,
+                    DOMAIN,
+                    key,
+                    is_fixable=False,
+                    severity=ir.IssueSeverity.WARNING,
+                    translation_key=key,
+                    translation_placeholders=placeholders or None,
+                )
+            self._notices = set(wanted)
+        except Exception:  # noqa: BLE001 - a notice never breaks control
+            LOG.debug("Repairs notices could not be updated.")
+
+    def clear_notices(self) -> None:
+        """The integration is being unloaded: nothing would clear them later."""
+        try:
+            from homeassistant.helpers import issue_registry as ir
+
+            for key in self._notices:
+                ir.async_delete_issue(self.hass, DOMAIN, key)
+            self._notices = set()
+        except Exception:  # noqa: BLE001
+            LOG.debug("Repairs notices could not be removed.")
+
     def _notify_listeners(self) -> None:
         for listener in tuple(self.listeners):
             listener()
@@ -935,14 +995,16 @@ class Executor:
     # ------------------------------------------------------------------ display
     def policy_values(self) -> dict:
         """Read-only policy sensors (runtime display)."""
+        from .presentation import explain
         from .report import WHY
 
         decision = self.last_decision
         plan = decision.plan if decision else {}
+        solar = self.policy.qualification(dt_util.utcnow())
         return {
-            "plan_summary": WHY.get(
-                decision.reason, decision.reason.replace("_", " ").capitalize() + "."
-            )
+            "plan_summary": explain("heater_protective_pause")
+            if self.controller.state == PROTECTIVE_PAUSE
+            else WHY.get(decision.reason, decision.reason.replace("_", " ").capitalize() + ".")
             if decision
             else "Waiting for a heater observation.",
             "policy_state": decision.state if decision else None,
@@ -954,15 +1016,63 @@ class Executor:
             "peak_start": plan.get("next_peak"),
             "heating_hours_needed": plan.get("heating_hours"),
             "target_reached": None if not plan else ("yes" if plan.get("target_reached") else "no"),
-            "measured_surplus_kw": None
-            if plan.get("measured_kw") is None
-            else round(plan["measured_kw"], 2),
+            # Straight from the meter samples, in every tariff period. It was
+            # published only on the weekday off-peak path until 0.20.0.
+            "measured_surplus_kw": _rounded(solar["typical_kw"], 2),
+            "solar_qualified_minutes": _floor(solar["qualified_minutes"]),
             "shadow_command": self.shadow[-1]["would_send"] if self.shadow else None,
             "desired_temperature": plan.get("desired_target_c"),
             "heating_requirement": plan.get("heating_role"),
             "boost_eligibility": "eligible" if plan.get("boost_eligible") else "unavailable",
             "boost_reason": plan.get("boost_reason"),
             "planned_heat_kwh": plan.get("planned_heat_kwh"),
+        }
+
+    def solar_details(self) -> dict:
+        """Progress towards a solar start (attributes of the surplus sensor)."""
+        solar = self.policy.qualification(dt_util.utcnow())
+        return {
+            "current_kw": _rounded(solar["current_kw"], 1),
+            "lowest_kw": _rounded(solar["lowest_kw"], 1),
+            "required_kw": _rounded(solar["required_kw"], 1),
+            "qualified_minutes": _floor(solar["qualified_minutes"]),
+            "needed_minutes": _floor(solar["needed_minutes"]),
+            "qualified": solar["qualified"],
+        }
+
+    def boost_blockers(self) -> list[str]:
+        """Codes of everything holding back a boost now; the published reason first."""
+        decision, snapshot = self.last_decision, self.last_snapshot
+        if decision is None or snapshot is None:
+            return []
+        if decision.plan.get("boost_eligible") or self.controller.solar_session_active:
+            return []
+        first = decision.reason if decision.layer == 2 else decision.plan.get("boost_reason")
+        codes = self.policy.boost_blockers(snapshot)
+        if first in (None, "not_qualified", "useful_solar_value_exceeds_margin"):
+            return codes
+        return [first] + [code for code in codes if code != first]
+
+    def usage(self) -> dict:
+        """Command and cloud request use against their limits, for display."""
+        now = dt_util.utcnow()
+        controller, cfg = self.controller, self.cfg
+        used = controller.commands_in_window(now)
+        recent = [at for at in map(_dt, controller.commands) if now - at < COMMAND_WINDOW]
+        requests = controller.requests_last_24h(now)
+        return {
+            "commands": {
+                "allowance": cfg.max_commands_per_day,
+                "essential_allowance": cfg.max_commands_per_day + ESSENTIAL_EXTRA_COMMANDS,
+                "left_for_solar": max(0, cfg.max_commands_per_day - used),
+                "next_returns_at": (min(recent) + COMMAND_WINDOW).isoformat() if recent else None,
+            },
+            "requests": {
+                "budget": cfg.max_requests_per_day,
+                "remaining": None
+                if requests is None
+                else max(0, cfg.max_requests_per_day - requests),
+            },
         }
 
     def plan_details(self) -> dict:
@@ -1075,6 +1185,14 @@ class Executor:
             "confirming": self.controller.state == CONFIRMING,
             "exposure_estimate": "Nominal element power times unresolved duration; cost uses the highest observed import price. Not metered energy or a physical shutdown guarantee.",
         }
+
+
+def _rounded(value, digits):
+    return None if value is None else round(value, digits)
+
+
+def _floor(value):
+    return None if value is None else int(value)
 
 
 def _number(value):

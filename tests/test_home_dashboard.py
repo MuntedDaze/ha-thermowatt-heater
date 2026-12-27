@@ -1551,7 +1551,8 @@ def test_hot_water_panel_is_large_type_plain_english(home):
     }
     by_label = {s["label"]: s for s in m["stats"]}
     assert (
-        by_label["Heater"]["value"] == "Manual" and by_label["Heater"]["detail"] == "Target 62 °C"
+        by_label["Heater mode"]["value"] == "Manual"
+        and by_label["Heater mode"]["detail"] == "Target 62 °C"
     )
     assert by_label["Tariff"]["value"] == "Off-peak" and by_label["Tariff"]["tone"] == "ok"
     assert by_label["Solar boost"]["value"] == "Idle"
@@ -1619,6 +1620,42 @@ def test_hot_water_panel_explains_element_boost_and_controller_from_controller_a
     }  # polling and command counts live on their own card
 
 
+def test_hot_water_panel_shows_solar_progress_and_the_heaters_own_thermostat(home):
+    data, ent = home
+    ids = {name: eid for eid, name in ent.thermowatt_names.items()}
+    progress = {
+        "current_kw": 4.4,
+        "lowest_kw": 2.3,
+        "required_kw": 3.3,
+        "qualified_minutes": 6,
+        "needed_minutes": 10,
+    }
+    states = {
+        **HW_STATES,
+        ids["Measured surplus excluding element"]: {"state": "4.2", "attributes": progress},
+        ids["Solar boost reason"]: {
+            "state": "sustained_full_solar_required",
+            "attributes": {
+                "why": "Waiting for surplus.",
+                "blockers": ["needs more surplus", "waiting for probe", "cooling down"],
+            },
+        },
+    }
+    groups = _hot_water_group_rows(panel_json(hot_status(data), states))
+    boost, element = groups["Solar boost"], groups["Heating element"]
+    assert boost["Surplus before the heater"]["value"] == "4.4 kW (needs 3.3)"
+    assert boost["Held at that level"]["value"] == "6 of 10 minutes"
+    assert boost["Lowest in 10 minutes"]["value"] == "2.3 kW"
+    assert boost["Also waiting for"]["value"] == "waiting for probe, cooling down"
+    assert element["Heater thermostat"]["value"] == (
+        "Set to 62 °C. Heats when the bottom falls to about 54 °C"
+    )
+    assert "Protective pause" not in element
+    states[ids["Heater protective pause"]] = "yes"
+    paused = _hot_water_group_rows(panel_json(hot_status(data), states))["Heating element"]
+    assert paused["Protective pause"]["tone"] == "warn"
+
+
 def test_hot_water_panel_does_not_show_stale_or_unexpected_units_as_live(home):
     card = hot_status(home[0])
     states = {
@@ -1658,7 +1695,7 @@ def test_hot_water_panel_reported_and_desired_targets_and_override_expiry(home):
     differ = panel_json(
         card, {**HW_STATES, "sensor.thermann_shadow_desired_thermostat_temperature": "45.0"}
     )
-    assert {s["label"]: s for s in differ["stats"]}["Heater"][
+    assert {s["label"]: s for s in differ["stats"]}["Heater mode"][
         "detail"
     ] == "Target 62 °C · desired 45 °C"
     active = panel_json(
@@ -1971,15 +2008,22 @@ def test_hot_water_polling_card_shows_age_polls_and_collapses_old_faults(home):
     assert rows["Last command"]["value"] == "Confirmed"
     assert rows["Heating control problem"]["tone"] == "ok"
     # a previous acknowledged fault is secondary (collapsed); an ACTIVE fault is a visible row, never collapsed
-    assert [g["title"] for g in m["groups"]] == ["Previous acknowledged fault"] and m["groups"][0][
-        "collapsed"
-    ] is True
+    titles = [g["title"] for g in m["groups"]]
+    assert titles == [
+        "Previous acknowledged fault",
+        "Element activity in 24 h",
+        "Reported by the heater",
+    ]
+    assert all(g["collapsed"] for g in m["groups"])
+    # An app that reports nothing extra is shown as such, never as "no problem".
+    assert {r["value"] for r in m["groups"][2]["rows"]} == {"Not reported"}
+    assert m["groups"][0]["collapsed"] is True
     active = panel_json(
         card, {**states, "sensor.thermann_shadow_controller_fault": "command_not_applied"}
     )
     assert {r["label"]: r for r in active["rows"]}["Heating control problem"][
         "tone"
-    ] == "bad" and active["groups"] == []
+    ] == "bad" and "Previous acknowledged fault" not in [g["title"] for g in active["groups"]]
     stale = panel_json(card, {**states, "sensor.thermann_shadow_status_age": "58"})
     assert {r["label"]: r for r in stale["rows"]}["Heater status age"]["tone"] == "warn"
     blank = {r["label"]: r["value"] for r in panel_json(card, {})["rows"]}

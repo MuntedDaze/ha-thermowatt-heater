@@ -399,7 +399,7 @@ def test_refresh_after_an_expired_access_token_uses_the_existing_single_refresh(
             "refused_status_refresh_too_soon",
         ),
         (
-            lambda b, c: b.command_refreshes.extend([c() - 60] * 24),
+            lambda b, c: b.command_refreshes.extend([c() - 60] * 36),
             "refused_status_refresh_limit",
         ),
     ],
@@ -569,7 +569,7 @@ def test_diagnostics_report_refresh_count_and_limit(factory, clock):
         ][-1].args[1]
     )
     assert payload["command_status_refreshes_24h"] == 1
-    assert payload["command_status_refresh_limit_24h"] == 24
+    assert payload["command_status_refresh_limit_24h"] == 36
     assert payload["request_categories"]["command_refresh"] == 1
     assert payload["last_command"]["status_refresh"] == "refreshed"
     text = json.dumps(payload)

@@ -107,8 +107,10 @@ def cloudy_weekday(tmp_path_factory):
             mode="Manual",
             setpoint=45,
             pv=bursts(on=12, off=13),
+            # The audited case ran at an allowance of 6 (the default until 0.20.0).
+            options={"controller_max_commands_per_day": 6.0},
         )
-        assert rig.executor.cfg.max_commands_per_day == 6  # the production default
+        assert rig.executor.cfg.max_commands_per_day == 6
         rig.enable()
         rig.run(hobart(TUE, 8, 10), trace)
         yield rig

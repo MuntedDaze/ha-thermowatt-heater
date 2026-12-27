@@ -2464,8 +2464,10 @@ views:
         ''Heater confirmed off'', ''baseline_45'': ''Holding the 45 °C baseline'', ''normal_storage_62'':
         ''Holding 62 °C storage'', ''storage_70'': ''Holding the 70 °C boost'', ''change_requested'':
         ''A change is needed but is waiting for conditions'', ''confirming'': ''Command sent: waiting
-        for confirmation'', ''owner_override'': ''On hold: you pressed Hold'', ''disabled'': ''Automatic
-        control is off'', ''fault_locked'': ''Fault: needs acknowledgement''} %}
+        for confirmation'', ''owner_override'': ''Paused: Hold is on, or the heater was changed outside
+        the controller'', ''protective_pause'': ''The heater has paused itself: waiting for it to
+        resume'', ''disabled'': ''Automatic control is off'', ''fault_locked'': ''Fault: needs acknowledgement''}
+        %}
 
         {% set tariff = {''off_peak'': ''Off-peak'', ''peak'': ''Peak'', ''shoulder'': ''Shoulder'',
         ''unknown'': ''Unknown''} %}

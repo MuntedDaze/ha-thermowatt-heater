@@ -51,6 +51,7 @@ CHANGE_REQUESTED = "change_requested"  # policy wants another state; a gate bloc
 CONFIRMING = "confirming"  # one command published; waiting for observed status
 OWNER_OVERRIDE = "owner_override"
 FAULT_LOCKED = "fault_locked"
+PROTECTIVE_PAUSE = "protective_pause"  # the heater paused itself; nothing is sent
 STATES = (
     DISABLED,
     OBSERVING,
@@ -62,6 +63,7 @@ STATES = (
     CONFIRMING,
     OWNER_OVERRIDE,
     FAULT_LOCKED,
+    PROTECTIVE_PAUSE,
 )
 STEADY = {PARKED, BASELINE_ACTIVE, NORMAL_ACTIVE, STORAGE_ACTIVE, CHANGE_REQUESTED}
 STATE_OF = {PARKED: OFF, BASELINE_ACTIVE: BASELINE, NORMAL_ACTIVE: NORMAL, STORAGE_ACTIVE: STORAGE}
@@ -129,6 +131,11 @@ TRANSIENT_CLOUD_ALERT_DELAY = timedelta(minutes=65)
 PEAK_CONFIRMATION_ALERT_DELAY = timedelta(minutes=6)
 BRIDGE_NOT_CONFIRMED = "not_confirmed_within_limit"
 BRIDGE_UNEXPECTED_STATE = "unexpected_state_after_command"
+# Bridge 1.6.0: a heating command from OFF was not sent because the heater reports
+# its own protective pause. Nothing was written.
+BRIDGE_PAUSED = "refused_protective_pause"
+# Pauses of 45 minutes to 2 hours have been reported; a much longer one needs a look.
+PAUSE_ALERT_AFTER = timedelta(hours=4)
 
 
 def bridge_failure(result: object) -> bool:
@@ -178,9 +185,9 @@ HOLIDAY_MAX_DAYS = 60
 @dataclass(frozen=True)
 class ControllerConfig:
     command_topic: str = ""
-    # Daily limit for OPTIONAL solar starts; essential commands may go
+    # Rolling 24 h allowance. OPTIONAL solar starts stop here; essential commands may go
     # ESSENTIAL_EXTRA_COMMANDS beyond it; a park (OFF) is never held back.
-    max_commands_per_day: int = 8
+    max_commands_per_day: int = 12
     tariff_verified: bool = True
     # Supervised OFF/45/62/70 qualification (bridge 1.3.14+); required for every command.
     four_state_qualified: bool = False
@@ -244,6 +251,9 @@ class Observation:
     mode: str | None = None  # vendor mode: Manual/Schedule/Eco/Off/Holiday/Unknown
     target_c: float | None = None
     temperature_c: float | None = None
+    # The heater's own high-ambient pause, from the same status as ``mode``. None:
+    # not reported, or a firmware on which its meaning has not been observed.
+    protective_pause: bool | None = None
     element: str = "unknown"  # on/off/unknown (local meter estimate)
     element_confidence: str = "none"
     cloud_health: str | None = None
@@ -272,6 +282,11 @@ class Observation:
     @property
     def heater_state(self) -> str | None:
         return heater_state(self.mode, self.target_c)
+
+    @property
+    def paused_by_heater(self) -> bool:
+        """Off together with the pause flag: not evidence of who switched it off."""
+        return self.protective_pause is True and self.heater_state == OFF
 
 
 @dataclass
@@ -389,6 +404,9 @@ class Controller:
     last_observed_heater: str | None = None
     parked_off_restore_since: str | None = None
     protective_exit: dict | None = None
+    # The heater's own pause: {"since", "expected": states it may return to, or
+    # None for any supported one, "off_poll": first unflagged OFF after it}.
+    heater_pause: dict | None = None
     optional_cooldown_until: str | None = None
     solar_session_active: bool = False
 
@@ -434,6 +452,22 @@ class Controller:
                     key,
                     _iso(hobart_midnight(datetime.fromisoformat(value), controller.time_zone)),
                 )
+        pause = controller.heater_pause
+        if pause is not None and not (
+            isinstance(pause, dict)
+            and _valid_iso(pause.get("since"))
+            and (pause.get("off_poll") is None or _valid_iso(pause["off_poll"]))
+            and (
+                pause.get("expected") is None
+                or isinstance(pause["expected"], list)
+                and set(pause["expected"]) <= set(HEAT_RANK)
+            )
+        ):
+            controller.heater_pause = None  # any supported state is then accepted
+        elif pause is not None:
+            controller.heater_pause = {
+                key: pause.get(key) for key in ("since", "expected", "off_poll")
+            }
         intent = controller.intent
         if intent is not None and (not isinstance(intent, dict) or "target" not in intent):
             # A 0.8.x permit/park intent: its outcome is decided by the next
@@ -555,8 +589,8 @@ class Controller:
         return "automatic"
 
     def _reinspect(self, now: datetime, reason: str) -> None:
-        if self.state == CONFIRMING:
-            return  # the pending command resolves first; never interrupted
+        if self.state in (CONFIRMING, PROTECTIVE_PAUSE):
+            return  # the pending command or the heater's pause resolves first
         self.state = OBSERVING if self.enabled else DISABLED
         self.reason = reason
         self.inspect_after = _iso(now)
@@ -882,6 +916,7 @@ class Controller:
                 and self.intent is None
                 and observed.mode is not None
                 and observed.heater_state != self.heater
+                and not observed.paused_by_heater
                 and self._fresh_after_inspection(observed)
             )
             if blocked is None and (self.hold or self.state == OWNER_OVERRIDE or app_changed):
@@ -891,6 +926,8 @@ class Controller:
                 blocked = "another_override_is_active"
             if blocked is None and self.state in {OBSERVING, CONFIRMING}:
                 blocked = "waiting_for_new_heater_status"
+            if blocked is None and self.state == PROTECTIVE_PAUSE:
+                blocked = "heater_protective_pause"
             if blocked:
                 if record["blocked"] != blocked:
                     record["blocked"] = blocked
@@ -958,7 +995,7 @@ class Controller:
         last command (a read just before the bridge sends one shows the old state)."""
         if self.override_restore_from is None or self.intent is not None:
             return False
-        if not self._fresh_after_inspection(obs):
+        if not self._fresh_after_inspection(obs) or obs.paused_by_heater:
             return False
         after = _dt(self.override_restore_since)
         if (sent := self.last_command_at()) is not None:
@@ -990,7 +1027,9 @@ class Controller:
         new_poll = self._ingest_poll(obs)
         # A genuine uncontrolled mode/target invalidates older OFF evidence.
         # Unavailable entities have no mode and retain the last observation.
-        if new_poll and obs.mode is not None:
+        if self.state != PROTECTIVE_PAUSE:
+            self.heater_pause = None
+        if new_poll and obs.mode is not None and not obs.paused_by_heater:
             self.last_observed_heater = obs.heater_state
         self.last_want = {
             "state": want.state,
@@ -1045,6 +1084,7 @@ class Controller:
         if (
             self.protective_exit
             and obs.heater_state == OFF
+            and not obs.paused_by_heater  # Off now, but it will return to Manual
             and obs.poll_at is not None
             and obs.poll_at <= now
             and obs.poll_at >= _dt(self.protective_exit["since"])
@@ -1073,7 +1113,12 @@ class Controller:
             return effects
 
         fresh = self._fresh_after_inspection(obs)
-        if self.state == OBSERVING:
+        if self.state == PROTECTIVE_PAUSE:
+            self._supervise_pause(obs, new_poll, effects)
+            if self.state not in STEADY:
+                self._supervise_alerts(obs, want, cfg, effects)
+                return effects
+        elif self.state == OBSERVING:
             if not fresh:
                 self.reason = "waiting_for_new_heater_status"
                 self._supervise_alerts(obs, want, cfg, effects)
@@ -1145,15 +1190,59 @@ class Controller:
         self.heater = state
         self.state, self.reason = ACTIVE_OF[state], reason
 
+    # ------------------------------------------------------------------ the heater's own pause
+    def _enter_pause(self, now: datetime, expected: list[str] | None) -> None:
+        """Send nothing until the heater ends its own pause.
+
+        While paused the heater reports Off, so neither an owner change nor a
+        command's effect can be told from it. ``expected`` holds the states it may
+        return to without that being an owner change."""
+        if self.heater_pause is None:
+            self.heater_pause = {"since": _iso(now), "expected": expected, "off_poll": None}
+        self.solar_session_active = False
+        self.inspect_after = None
+        self.state, self.reason, self.heater = (PROTECTIVE_PAUSE, "heater_protective_pause", None)
+
+    def _supervise_pause(self, obs: Observation, new_poll: bool, effects: list[Effect]) -> None:
+        pause = self.heater_pause or {"since": _iso(obs.now), "expected": None, "off_poll": None}
+        self.heater_pause = pause
+        if obs.mode is None or not self._fresh_after_inspection(obs):
+            return  # nothing new is known, so nothing is sent
+        observed, expected = obs.heater_state, pause["expected"]
+        if obs.paused_by_heater:
+            pause["off_poll"] = None
+            return
+        if observed == OFF and expected is not None and OFF not in expected:
+            # Off without the flag. The flag and the mode may not clear together,
+            # so one more status decides; until then nothing is sent.
+            if pause["off_poll"] is None:
+                pause["off_poll"] = _iso(obs.poll_at)
+                return
+            if not new_poll or obs.poll_at <= _dt(pause["off_poll"]):
+                return
+        self.heater_pause = self.inspect_after = None
+        if observed is None:
+            self._override("unexpected_mode_or_target", obs, effects)
+        elif expected is None or observed in expected:
+            self._settle(observed, "heater_protective_pause_ended")
+        else:
+            self._override("mode_or_target_changed_outside_controller", obs, effects)
+
     def _classify(self, obs: Observation, effects: list[Effect]) -> None:
         self.inspect_after = None
         observed = obs.heater_state
+        if obs.paused_by_heater:
+            self._enter_pause(obs.now, None)
+            return
         if observed is None:
             self._override("unexpected_mode_or_target", obs, effects)
             return
         self._settle(observed, f"inspected_{observed}")
 
     def _check_external_change(self, obs: Observation, effects: list[Effect]) -> None:
+        if obs.paused_by_heater and self.heater != OFF:
+            self._enter_pause(obs.now, [self.heater])
+            return
         if obs.heater_state != self.heater:
             self._override("mode_or_target_changed_outside_controller", obs, effects)
 
@@ -1218,6 +1307,28 @@ class Controller:
             posted_at = _valid_iso(last.get("posted_at"))
             if posted_at is not None:
                 intent["sent_at"] = posted_at
+        if (
+            obs.paused_by_heater
+            and intent.get("prior") is not None
+            and (
+                (bridge_fresh and result not in BRIDGE_IN_PROGRESS_RESULTS)
+                or (new_poll and published is not None and obs.poll_at > published)
+            )
+            and obs.bridge_confirmation_pending is False
+        ):
+            # The heater paused itself around this command. Off proves neither
+            # that it took effect nor that the owner changed anything.
+            unsent = bridge_fresh and (result in OWNER_CHANGE_RESULTS or bridge_failure(result))
+            self._resolve("heater_paused", obs)
+            before = intent["prior"]
+            self._enter_pause(obs.now, [before] if unsent else sorted({before, target}))
+            return
+        if bridge_fresh and result == BRIDGE_PAUSED:
+            # Refused on a newer status than the one seen here: look again.
+            self._resolve("heater_paused", obs)
+            self.state, self.reason = OBSERVING, "heater_protective_pause"
+            self.heater, self.inspect_after = None, _iso(obs.now)
+            return
         if bridge_fresh and result in OWNER_CHANGE_RESULTS:
             # The bridge's fresh status was not the stated prior state: the
             # owner changed the heater since the last poll. Nothing was written.
@@ -1368,6 +1479,13 @@ class Controller:
                 failures.append("bridge_refresh_budget_exhausted")
         if obs.heater_state != self.heater:
             failures.append("heater_not_in_confirmed_state")
+        if (
+            obs.protective_pause
+            and self.heater is not None
+            and HEAT_RANK[target] > HEAT_RANK[self.heater]
+        ):
+            # Never ask for more heat while the heater is protecting itself.
+            failures.append("heater_protective_pause")
         last = self.last_command_at()
         spacing_exempt = target == OFF and reason in SPACING_EXEMPT_REASONS
         if (
@@ -1563,10 +1681,17 @@ class Controller:
             obs.cloud_health == "quota_limited" and obs.auth_mode == "blocked"
         )
         safety_blocked = self.fault or cloud_locked or obs.cloud_health == "disabled"
-        if self.protective_exit and (
-            safety_blocked
-            or (obs.cloud_health == "backoff" and self.intent is None)
-            or now - _dt(self.protective_exit["since"]) >= PEAK_CONFIRMATION_ALERT_DELAY
+        paused = self.state == PROTECTIVE_PAUSE
+        if paused:
+            self.active_alerts.append("heater_protective_pause")
+        if (
+            self.protective_exit
+            and not paused
+            and (
+                safety_blocked
+                or (obs.cloud_health == "backoff" and self.intent is None)
+                or now - _dt(self.protective_exit["since"]) >= PEAK_CONFIRMATION_ALERT_DELAY
+            )
         ):
             alerts.append(
                 (
@@ -1578,6 +1703,18 @@ class Controller:
                     "Electrical consumption remains unknown without a verified circuit meter. "
                     "Check the controller fault/gates and the Thermann app; use the documented "
                     "manual recovery if remote control cannot complete. No command is replayed.",
+                )
+            )
+        pause_since = _dt((self.heater_pause or {}).get("since")) if paused else None
+        if pause_since is not None and now - pause_since >= PAUSE_ALERT_AFTER:
+            alerts.append(
+                (
+                    "heater_pause_long",
+                    "Hot water: the heater has paused itself for a long time",
+                    f"The heater has reported its own protective pause since {_iso(pause_since)}. "
+                    "This is usually caused by hot surroundings and ends by itself. Hot water may run "
+                    "low. Check the air around the heater and the message in the Thermann app. Do not "
+                    "switch it off and on repeatedly. Nothing is sent until the pause ends.",
                 )
             )
         # Last OBSERVED software state is retained through unavailable entities
@@ -1853,6 +1990,7 @@ class Controller:
             "last_observed_heater": self.last_observed_heater,
             "parked_off_restore_since": self.parked_off_restore_since,
             "protective_exit": self.protective_exit,
+            "heater_pause_since": (self.heater_pause or {}).get("since"),
             "optional_cooldown_until": self.optional_cooldown_until,
             "solar_session_active": self.solar_session_active,
             "protective_exit_wait_seconds": max(
