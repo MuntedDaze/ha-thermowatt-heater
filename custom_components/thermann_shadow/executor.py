@@ -169,7 +169,7 @@ class Executor:
                 peak_policy=self.runtime.native_options["peak_heating_policy"],
                 element_kw=float(self.runtime.native_options["element_kw"]),
                 kwh_per_c=float(self.runtime.native_options["tank_litres"]) * 4.186 / 3600,
-                # Decision D3: element power + 0.3 kW (3.3 kW for a 3 kW element).
+                # Decision D3: element power, 3.0 kW for a 3 kW element.
                 peak_start_kw=float(self.runtime.native_options["element_kw"])
                 + solar_start_headroom_kw(self.runtime.native_options),
                 meter_max_age=timedelta(seconds=settings.grid_max_age_seconds),

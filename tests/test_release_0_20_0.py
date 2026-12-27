@@ -260,7 +260,7 @@ def test_qualification_agrees_with_the_policys_own_test():
             else:
                 p.add_meter(
                     now,
-                    -(3.2 if rng.random() < 0.03 else rng.choice((3.3, 3.4, 4.5))),
+                    -(2.9 if rng.random() < 0.03 else rng.choice((3.0, 3.1, 4.5))),
                     heater_kw=0.0,
                 )
             before = (list(p.samples), list(p.unmeasured), p._gap_start)
@@ -316,7 +316,7 @@ def test_the_surplus_is_known_in_every_period(tmp_path, monkeypatch, start, unti
     rig.run(hobart(*until))
     value = rig.runtime.values["measured_surplus_kw"]
     details = rig.executor.solar_details()
-    assert value is not None and details["required_kw"] == 3.3 and details["needed_minutes"] == 10
+    assert value is not None and details["required_kw"] == 3.0 and details["needed_minutes"] == 10
     # Unavailable readings give unknown, never zero.
     rig.t += 600
     rig.report(cfg_module.DEFAULT_SOURCES["grid"], "unavailable", {"unit_of_measurement": "W"})

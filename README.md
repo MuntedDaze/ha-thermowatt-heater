@@ -94,7 +94,7 @@ Use Hold / Resume, a 12-hour 62 °C Override (including peak when deliberately r
 
 Solar production is not the same as spare solar. A 5 kW inverter producing 4 kW while the rest of the house uses 2 kW leaves only 2 kW for a heater.
 
-For the reference 3 kW element, optional solar boosting normally requires **3.3 kW of qualified surplus for 10 minutes** (element rating plus 0.3 kW headroom), valid measurements, sufficient useful storage, favourable economics and available command capacity. Once heating, measured circuit power helps account for the heater's own consumption when assessing remaining available solar.
+For the reference 3 kW element, optional solar boosting normally requires **3.0 kW of qualified surplus for 10 minutes** (the element rating; 3.3 kW before controller 0.20.0), valid measurements, sufficient useful storage, favourable economics and available command capacity. Once heating, measured circuit power helps account for the heater's own consumption when assessing remaining available solar.
 
 Sustained grid import above 0.2 kW for 10 minutes, loss of valid measurements or other protective conditions can end optional heating. A cooldown prevents rapid cycling. Peak solar-only operation has its own protective exit requirements; losing measurement is not permission to keep heating on assumed solar. Exported electricity has a feed-in value, so solar boosting is not automatically free or worthwhile.
 

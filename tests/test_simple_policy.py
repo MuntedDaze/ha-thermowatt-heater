@@ -149,17 +149,17 @@ def test_peak_never_heats_from_the_grid_and_forecast_cannot_qualify():
         assert d.state == OFF, (state, d)
 
 
-def test_peak_start_needs_ten_minutes_of_3_3_kw_excluding_the_element():
+def test_peak_start_needs_ten_minutes_of_3_kw_excluding_the_element():
     p = sp.SimplePolicy(S, TARIFFS)
     start = at(MON, 9)
-    now = feed(p, start, 9, -3.5)
+    now = feed(p, start, 9, -3.0)
     assert p.decide(snap(now, OFF, reading=50)).state == OFF  # 9 minutes: not yet
-    now = feed(p, now + MIN, 2, -3.5)
+    now = feed(p, now + MIN, 2, -3.0)
     d = p.decide(snap(now, OFF, reading=50))
     assert (d.state, d.reason, d.command) == (STORE, "peak_solar_qualified", "Manual:70")
-    # 3.2 kW is below element + buffer.
+    # 2.9 kW is less than the element draws.
     q = sp.SimplePolicy(S, TARIFFS)
-    now = feed(q, start, 15, -3.2)
+    now = feed(q, start, 15, -2.9)
     assert q.decide(snap(now, OFF, reading=50)).state == OFF
 
 

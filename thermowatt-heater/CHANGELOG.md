@@ -2,7 +2,11 @@
 
 ## Controller 0.20.0 and Thermann Hot Water 1.6.0 (not released)
 
-Heating policy, timing, solar thresholds, polling, sign-in and restart behaviour are unchanged.
+Apart from the solar start threshold below, heating policy, timing, polling, sign-in and restart behaviour are unchanged.
+
+- **Solar boost starts at 3.0 kW** of measured surplus held for 10 minutes (was 3.3 kW), in and out of peaks. The element can
+  draw slightly more, so a boost starting at the limit may import a little. Import above 0.2 kW for 10 minutes, lost readings
+  and the peak rules still end it, exactly as before.
 
 - **Command allowance:** default 12 in any 24 hours (was 6), adjustable from 4 to 24 (was 4 to 10). Required heating and
   overrides may still go 6 further. A saved value is kept on upgrade. The app's allowance for a fresh reading before a

@@ -106,9 +106,9 @@ separately configured experimental CT-free GoodWe grid-meter setup. Turning
 **Enable optional solar boost** on alone does not start boosting: automatic control
 and all measurement, solar surplus, cost, peak-policy and safety requirements
 must also be satisfied.
-The3kW example needs3.3kW surplus for10 continuous minutes to start. Forecasts
+The 3 kW example needs 3.0 kW surplus for 10 continuous minutes to start (3.3 kW before 0.20.0). Forecasts
 or inferred watts cannot replace actual evidence. After startup it does **not**
-require3.3kW remaining export. A dedicated CT may credit genuine measured heater
+require 3.0 kW remaining export. A dedicated CT may credit genuine measured heater
 power only where allowed; the CT-free path never credits nominal element watts.
 
 Without a CT, open **Configure → Solar & Meters → Set up experimental CT-free

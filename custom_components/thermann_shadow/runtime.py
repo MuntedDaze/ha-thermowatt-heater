@@ -1061,7 +1061,7 @@ class ShadowRuntime:
             "shadow_mode": not self.controller_active,
             "controller_active": self.controller_active,
             "policy": "docs/OPERATING_POLICY.md",
-            # Decision D3: which solar start headroom applies (0.3 kW constant
+            # Decision D3: which solar start headroom applies (the constant
             # unless a differing pre-0.18 installed value was kept).
             "solar_start_headroom": {
                 "kw": solar_start_headroom_kw(self.native_options),

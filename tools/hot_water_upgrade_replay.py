@@ -49,9 +49,11 @@ def run_case(folder, monkeypatch, strategy, scenario):
         peak_heating_policy="Verified solar-only heating"
         if strategy in {"ct_free_all_solar", "verified_ct_all_solar"}
         else "Never schedule heating during peak",
+        export_headroom_kw=0.3,  # the 3.3 kW start threshold of the saved comparison
     )
     rig.runtime.apply_options(rig.entry.options, rig.sources)
     rig.executor.configure(rig.entry.options)
+    rig.executor.reset_policy()  # the stored threshold is not a setting that resets it
     totals = {
         k: 0.0
         for k in (

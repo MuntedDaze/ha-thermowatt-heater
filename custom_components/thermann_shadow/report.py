@@ -413,7 +413,7 @@ def build(runtime, now, ha_version="unknown"):
             )
         }
         | {
-            # Decision D3: 0.3 kW constant unless a differing pre-0.18 value was kept.
+            # Decision D3: the constant unless a differing pre-0.18 value was kept.
             "solar_start_headroom_kw": numeric(solar_start_headroom_kw(opts)),
             "solar_start_headroom_basis": "installed_pre_0_18_value"
             if "export_headroom_kw" in opts

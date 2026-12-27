@@ -30,7 +30,13 @@ own readings and the protective pause need app 1.6.0 as well.
    integration. Restart Home Assistant.
 4. **Settings > Apps > Thermann Hot Water > Update** to 1.6.0. Supervisor asks first because the version is marked as
    breaking. Do not uninstall it, delete its data or change its options.
-5. Install the updated dashboard YAML. The card file and its `?v=13` address do not change.
+5. Install the updated dashboard YAML and the card file, and change the card's resource address to `?v=13`.
+
+## The solar start threshold becomes 3.0 kW
+
+A solar boost may now start after 10 minutes of 3.0 kW surplus instead of 3.3 kW. There is nothing to set. If you
+deliberately stored another `export_headroom_kw` before 0.18, it is kept. Import above 0.2 kW for 10 minutes still ends a
+boost.
 
 ## Set the allowance to 12
 

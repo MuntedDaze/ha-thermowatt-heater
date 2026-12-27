@@ -4,7 +4,7 @@ Owner decisions of 20 November 2026:
 * the 0.7.0 morning reserve (45 C by 06:00 / 42 C by 07:00) is cancelled;
 * D1 low-water notification before the evening peak only;
 * D2 one polling configuration: the controller follows the app's Smart choice;
-* D3 0.3 kW solar start headroom is a constant (3.3 kW for 3 kW);
+* D3 solar start headroom is a constant (0.3 kW until 0.20.0, then none);
 * retired settings are migrated into an unread record, never validated.
 """
 
@@ -160,13 +160,13 @@ def test_migration_never_overwrites_an_existing_record():
 @pytest.mark.parametrize(
     "stored,kept,threshold",
     [
-        (None, None, 3.3),
-        (0.3, None, 3.3),
-        (0.30000000001, None, 3.3),
+        (None, None, 3.0),
+        (0.3, None, 3.0),  # the former default was never a choice
+        (0.30000000001, None, 3.0),
         (0.5, 0.5, 3.5),  # D3: an installed value that differs is not changed silently
         (0.0, 0.0, 3.0),
-        ("bad", None, 3.3),  # 0.17.1 could not load this; nothing to preserve
-        (9.0, None, 3.3),
+        ("bad", None, 3.0),  # 0.17.1 could not load this; nothing to preserve
+        (9.0, None, 3.0),
     ],
 )
 def test_solar_start_headroom_migration_preserves_installed_qualification(stored, kept, threshold):
@@ -182,9 +182,9 @@ def test_solar_start_headroom_migration_preserves_installed_qualification(stored
 
 
 def test_solar_start_threshold_constant():
-    assert solar.SOLAR_START_HEADROOM_KW == 0.3
-    assert c.solar_start_headroom_kw({}) == 0.3
-    assert sp.PolicySettings().peak_start_kw == pytest.approx(3.3)
+    assert solar.SOLAR_START_HEADROOM_KW == 0  # owner decision, 27 Dec 2026 (was 0.3)
+    assert c.solar_start_headroom_kw({}) == 0
+    assert sp.PolicySettings().peak_start_kw == pytest.approx(3.0)
     source = (PACKAGE / "executor.py").read_text(encoding="utf-8")
     assert "solar_start_headroom_kw(self.runtime.native_options)" in source
 

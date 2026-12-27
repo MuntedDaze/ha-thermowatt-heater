@@ -136,7 +136,7 @@
           "confirm_direction": "This is your physical check, not an automated certification. Buying electricity must be recognised as import when you turn on a known appliance.",
           "accept_experimental": "Whole-house grid readings cannot prove the element is ON/OFF. Fresh consistent grid, inverter and house readings, sustained surplus, economics, budgets and exact-prior confirmation are still required. Short peak imports can occur before OFF is confirmed.",
           "enable_boost": "Allows useful optional 70°C storage in permitted periods when the existing economic and measured-export checks pass. It does not activate heating merely because the switch is on.",
-          "allow_peak": "Off keeps all optional boost outside peak hours. On additionally permits peak solar heating: 3.3 kW export for 10 minutes to start; import over 200 W for 10 continuous minutes withdraws permission. Meter loss withdraws it immediately; cloud OFF is not electrical isolation."
+          "allow_peak": "Off keeps all optional boost outside peak hours. On additionally permits peak solar heating: 3.0 kW export for 10 minutes to start; import over 200 W for 10 continuous minutes withdraws permission. Meter loss withdraws it immediately; cloud OFF is not electrical isolation."
         }
       },
       "electricity": {

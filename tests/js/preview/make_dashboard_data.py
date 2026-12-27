@@ -183,7 +183,7 @@ def build_states(ids, scenario):
         "boost_active" if element_on else "sustained_full_solar_required",
         why="Boosting to 70 °C on measured solar surplus."
         if element_on
-        else "Waiting for about 3.3 kW of surplus solar (before the element) to hold for 10 minutes.",
+        else "Waiting for about 3.0 kW of surplus solar (before the element) to hold for 10 minutes.",
         short="boosting" if element_on else "needs more surplus",
         blockers=[]
         if element_on
@@ -205,7 +205,7 @@ def build_states(ids, scenario):
         "-0.6" if night else "3.4",
         current_kw=-0.6 if night else 3.6,
         lowest_kw=-0.9 if night else 2.3,
-        required_kw=3.3,
+        required_kw=3.0,
         qualified_minutes=0 if night else 6,
         needed_minutes=10,
         qualified=False,

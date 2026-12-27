@@ -104,13 +104,19 @@ protective OFF on sustained import, meter loss, uneconomic price or a hot tank.
 Starts only when every one of these holds: optional boost enabled; commissioned
 circuit meter or CT-free record; fresh grid meter; fresh temperature; probe at or
 below 62 °C (or measured element power); **10 minutes of sustained export of at
-least element power + 0.3 kW (3.3 kW for the 3 kW element)**; it can finish
+least element power (3.0 kW for the 3 kW element; 3.3 kW before 0.20.0)**; it can finish
 before the next peak; it saves at least the configured minimum; command budget,
 cooldown and protective-exit checks pass. It continues until 10 minutes of
 continuous import above 0.2 kW or loss of valid measurement, then withdraws
 (weekday → 62, otherwise → 45, peak → OFF) and waits the cooldown before another
 start. Solar *production* alone never qualifies a boost; only genuine measured
 grid export does.
+
+The start threshold decides only when a boost may begin, in and out of peaks. The
+element draws slightly over 3 kW, so a boost that starts at the limit can import a
+little. That is accepted up to 0.2 kW. What ends a boost does not depend on the
+threshold: 10 minutes of import above 0.2 kW, lost or stale measurement, and the
+peak rules all stay as they were.
 
 ### 1.7 Required storage without solar
 
@@ -200,7 +206,7 @@ Paths are relative to the repository root.
 | Weekend comfort window | `_weekend`, `pv_window_open` |
 | Boost qualification and economics | `_boost`, `surplus_qualified`, `importing_continuously` |
 | Native hysteresis planning constant (8 °C) | `PolicySettings.hysteresis_c` |
-| Solar start headroom constant (0.3 kW) | `solar.SOLAR_START_HEADROOM_KW` |
+| Solar start headroom constant (none since 0.20.0, before 0.3 kW) | `solar.SOLAR_START_HEADROOM_KW` |
 
 No function selects 62 or 70 before the morning peak except a qualified solar
 boost; `tests/test_operating_policy_0_18_0.py` guards this.

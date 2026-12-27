@@ -228,7 +228,7 @@ async def async_migrate_entry(hass, entry):
         )
     if kept is not None:
         log.warning(
-            "0.18.0: the stored solar start headroom is %s kW, not the agreed 0.3 kW. It is "
+            "0.18.0: the stored solar start headroom is %s kW, not the default. It is "
             "kept so solar qualification does not change; confirm it with the owner.",
             kept,
         )

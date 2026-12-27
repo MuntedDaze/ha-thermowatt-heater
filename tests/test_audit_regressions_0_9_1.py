@@ -382,9 +382,9 @@ def test_m2_an_appliance_step_with_the_heater_off_never_qualifies_a_peak_start(
             lambda loc: 0.5 + (2.5 if 545 <= loc.hour * 60 + loc.minute < 590 else 0.0)
         )
 
-    # Export 3.1 kW before the oven (below the 3.3 kW start); 0.6 kW with it on.
+    # Export 2.8 kW before the oven (below the 3.0 kW start); 0.3 kW with it on.
     rig = Oven(
-        tmp_path, monkeypatch, hobart(MON, 8, 20), reading=46.0, mode="Off", pv=lambda loc: 3.6
+        tmp_path, monkeypatch, hobart(MON, 8, 20), reading=46.0, mode="Off", pv=lambda loc: 3.3
     )
     rig.enable()
     seen = []

@@ -59,7 +59,7 @@ def replay(case, strategy):
     m, c, sp, _ = modules()
     settings, tariffs = c.parse_options({"tariff_clock": "standard"})
     s = replace(
-        sp.PolicySettings(),
+        sp.PolicySettings(peak_start_kw=3.3),  # as when the evidence was saved
         normal_c=70 if strategy == STRATEGIES[0] else 62,
         boost_enabled=strategy == STRATEGIES[2],
         feed_in_rate=settings.feed_in_rate,

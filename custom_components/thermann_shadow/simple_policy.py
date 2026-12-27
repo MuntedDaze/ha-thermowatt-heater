@@ -68,7 +68,7 @@ class PolicySettings:
     daytime_start: time = time(9)
     storage_ready: time = time(16)
     baseline_start: time = time(21)
-    peak_start_kw: float = 3.3  # element + solar.SOLAR_START_HEADROOM_KW (decision D3)
+    peak_start_kw: float = 3.0  # element + solar.SOLAR_START_HEADROOM_KW (decision D3)
     peak_import_tolerance_kw: float = IMPORT_TOLERANCE_KW
     solar_floor_kw: float = 1.0  # least measured surplus for optional (weekend) heating
     optional_heat_margin: float = 0.02  # $/kWh saving needed for heat not otherwise needed
@@ -283,7 +283,7 @@ class SimplePolicy:
                 weekend_grid_assistance_permitted=True,
                 weekend_window_opened_by=opened_by,
             )
-        # An authorised 70 session does not need the original 3.3 kW export to
+        # An authorised 70 session does not need the original start export to
         # persist after the element starts consuming it. Withdrawal uses actual
         # import and meter liveness; return to underlying comfort, not OFF.
         if state == boost and boost != baseline:
