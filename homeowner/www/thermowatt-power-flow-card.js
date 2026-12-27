@@ -6595,7 +6595,7 @@ class ThermowattOverrideCard extends TwBase {
       button.mini:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}
       button.mini[disabled]{cursor:default;opacity:.5}
       .warn{color:var(--tw-warn)}
-    </style><div class="head">${iconHtml("mdi:water-boiler")}<div class="title">Hot water overrides & holiday</div><span class="chip${toneClass(chip[1])}">${e(chip[0])}</span></div>
+    </style><div class="head">${iconHtml("mdi:water-boiler")}<div class="title">Overrides &amp; holiday</div><span class="chip${toneClass(chip[1])}">${e(chip[0])}</span></div>
     ${view.available ? "" : `<p class="note">Override details are unavailable. They need Thermann Controller 0.19.0 or later.</p>`}
     <div class="now">${view.rows.map(([k, v]) => `<div><span>${e(k)}</span><b>${e(v)}</b></div>`).join("")}</div>${active}${scheduled}${holiday}
     ${view.warnings.map((w) => `<p class="note warn">${e(w)}</p>`).join("")}${view.last ? `<p class="note">${e(view.last)}</p>` : ""}

@@ -1184,8 +1184,8 @@ views:
           \ format(s_low | float(0))) ~ ' kW') if s_low is not none else none}\n  ]},\n  {'title':\
           \ 'Controller', 'rows': [\n    {'label': 'Why the heater is in this state', 'value': c_why\
           \ if c_why else none},\n  ]}\n] %}\n{% set target = ('Confirmed target ' ~ ('%d' | format(tgt_r\
-          \ | float(0) | round(0)) ) ~ ' °C') if tgt_r not in bad else none %}\n{% set desired =\
-          \ (' · requested ' ~ ('%d' | format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not\
+          \ | float(0) | round(0)) ) ~ ' °C') if tgt_r not in bad else none %}\n{% set desired =\
+          \ (' · requested ' ~ ('%d' | format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not\
           \ in bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) |\
           \ round(0))) else '' %}\n{% set stats = [\n  {'label': 'Heater mode', 'value': nice(mode_r)\
           \ if mode_r not in bad else none, 'detail': (target ~ desired) if target else none},\n\
@@ -1415,8 +1415,8 @@ views:
           \ format(s_low | float(0))) ~ ' kW') if s_low is not none else none}\n  ]},\n  {'title':\
           \ 'Controller', 'rows': [\n    {'label': 'Why the heater is in this state', 'value': c_why\
           \ if c_why else none},\n  ]}\n] %}\n{% set target = ('Confirmed target ' ~ ('%d' | format(tgt_r\
-          \ | float(0) | round(0)) ) ~ ' °C') if tgt_r not in bad else none %}\n{% set desired =\
-          \ (' · requested ' ~ ('%d' | format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not\
+          \ | float(0) | round(0)) ) ~ ' °C') if tgt_r not in bad else none %}\n{% set desired =\
+          \ (' · requested ' ~ ('%d' | format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not\
           \ in bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) |\
           \ round(0))) else '' %}\n{% set stats = [\n  {'label': 'Heater mode', 'value': nice(mode_r)\
           \ if mode_r not in bad else none, 'detail': (target ~ desired) if target else none},\n\

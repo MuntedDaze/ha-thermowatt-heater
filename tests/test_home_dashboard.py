@@ -1553,7 +1553,7 @@ def test_hot_water_panel_is_large_type_plain_english(home):
     by_label = {s["label"]: s for s in m["stats"]}
     assert (
         by_label["Heater mode"]["value"] == "Manual"
-        and by_label["Heater mode"]["detail"] == "Confirmed target 62 °C"
+        and by_label["Heater mode"]["detail"] == "Confirmed target 62\u00a0°C"
     )
     assert by_label["Tariff"]["value"] == "Off-peak" and by_label["Tariff"]["tone"] == "ok"
     assert by_label["Solar boost"]["value"] == "Idle"
@@ -1701,7 +1701,7 @@ def test_hot_water_panel_reported_and_desired_targets_and_override_expiry(home):
     )
     assert {s["label"]: s for s in differ["stats"]}["Heater mode"][
         "detail"
-    ] == "Confirmed target 62 °C · requested 45 °C"
+    ] == "Confirmed target 62\u00a0°C · requested 45\u00a0°C"
     active = panel_json(
         card,
         {

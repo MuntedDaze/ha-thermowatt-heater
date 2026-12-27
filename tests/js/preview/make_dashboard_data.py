@@ -189,6 +189,16 @@ def build_states(ids, scenario):
         if element_on
         else ["needs more surplus", "tank still warm", "waiting for probe"],
     )
+    if scenario == "midday":  # an override is running, so no boost is evaluated
+        s[tw("Solar boost status")] = A("Waiting")
+        s[tw("Solar boost reason")] = A(
+            "unknown",
+            why="Automatic solar boosting is paused while your hot water override is in control. "
+            "It carries on by itself when the override ends.",
+            short="override running",
+            superseded_by="12hr_override",
+            blockers=[],
+        )
     s[tw("Next intended action")] = A(
         "storage_70" if element_on else "baseline_45" if night else "normal_storage_62"
     )

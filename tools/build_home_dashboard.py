@@ -1089,8 +1089,8 @@ HOT_WATER_PANEL_TEMPLATE = (
     {'label': 'Why the heater is in this state', 'value': c_why if c_why else none},
   ]}
 ] %}
-{% set target = ('Confirmed target ' ~ ('%d' | format(tgt_r | float(0) | round(0)) ) ~ ' °C') if tgt_r not in bad else none %}
-{% set desired = (' · requested ' ~ ('%d' | format(tgt_d | float(0) | round(0))) ~ ' °C') if (tgt_d not in bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0))) else '' %}
+{% set target = ('Confirmed target ' ~ ('%d' | format(tgt_r | float(0) | round(0)) ) ~ '\u00a0°C') if tgt_r not in bad else none %}
+{% set desired = (' · requested ' ~ ('%d' | format(tgt_d | float(0) | round(0))) ~ '\u00a0°C') if (tgt_d not in bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0))) else '' %}
 {% set stats = [
   {'label': 'Heater mode', 'value': nice(mode_r) if mode_r not in bad else none, 'detail': (target ~ desired) if target else none},
   {'label': 'Tariff', 'value': tariff_names.get(tariff, nice(tariff)) if tariff not in bad else none, 'tone': 'warn' if tariff == 'peak' else ('ok' if tariff == 'off_peak' else 'idle')},
