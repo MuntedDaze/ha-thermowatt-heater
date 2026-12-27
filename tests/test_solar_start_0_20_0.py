@@ -4,6 +4,7 @@ unchanged: sustained import, lost readings and the peak rules. Simulation only."
 import pytest
 
 from test_dual_storage_policy import NORMAL
+from test_integration_0_9_0 import Rig, hobart
 from test_simple_policy import MIN, MON, OFF, S, SAT, STORE, TARIFFS, at, feed, snap, sp
 
 PEAK, OFF_PEAK, WEEKEND = at(MON, 9), at(MON, 12), at(SAT, 12)
@@ -57,3 +58,27 @@ def test_a_lost_meter_in_a_peak_still_switches_off():
     now = feed(p, PEAK, 11, -3.0)
     later = now + 5 * MIN  # no reports since
     assert p.decide(snap(later, STORE, reading=55)).state == OFF
+
+
+def test_a_late_boost_into_the_evening_peak_is_switched_off_as_the_sun_fades(tmp_path, monkeypatch):
+    """The visible effect of 3.0 kW: it may start just before a peak on fading sun. The peak
+    rule still ends it after 10 minutes of import above 0.2 kW. Real bridge, simulated heater."""
+    rig = Rig(tmp_path, monkeypatch, hobart(MON, 15, 30), reading=58.0, mode="Manual", setpoint=62)
+    rig.entry.options["normal_storage_c"] = "62"
+    rig.runtime.apply_options(rig.entry.options, rig.sources)
+    rig.executor.configure(rig.entry.options)
+    rig.enable()
+    imports, boosted = [], []
+    for minute in range(150):
+        rig.run(rig.now() + MIN)
+        local = hobart(MON, 15, 31) + minute * MIN
+        on = rig.tank.mode == "Manual" and rig.tank.setpoint == 70
+        if on:
+            boosted.append(local)
+        if local >= hobart(MON, 17) and rig.tank.element:
+            imports.append(max(0.0, 3.0 - rig.runtime.values["measured_surplus_kw"]))
+    assert boosted, "3.0 kW was reached, so a boost was expected"
+    assert rig.tank.mode == "Off"
+    assert boosted[-1] < hobart(MON, 17, 45)
+    assert max(imports) < 0.5 and sum(imports) / 60 < 0.1  # kW, kWh from the grid in the peak
+    assert rig.executor.controller.fault is None

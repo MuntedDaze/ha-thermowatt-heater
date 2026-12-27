@@ -624,7 +624,12 @@ def test_the_heater_is_never_left_at_the_boost_target_after_a_window(
         rig.executor.controller.gate_failures,
     )
     rig.run(end + 90 * MIN)
-    assert rig.tank.setpoint != 70 or rig.tank.mode == "Off"
+    # Only a solar boost of its own, qualified after the override, may be at 70 again.
+    assert (
+        rig.tank.setpoint != 70
+        or rig.tank.mode == "Off"
+        or rig.executor.controller.solar_session_active
+    )
     assert len(rig.executor.controller.commands) <= 5  # no command loop
     assert rig.executor.controller.override_restore_from is None
 
