@@ -549,7 +549,9 @@ class ShadowRuntime:
         return 0 <= elapsed <= self.settings.grid_max_age_seconds
 
     def _effective_heater_state(self):
-        """Effective heater state matching Executor.decide() (including shadow mode and CONFIRMING)."""
+        """The state whose measured element power counts as the heater's own (including
+        shadow mode and CONFIRMING). Unlike the policy's planning state it keeps the
+        remembered one while a restart waits for a reading: the watts are measured."""
         from .controller import CONFIRMING, heater_state
 
         controller = self.executor.controller

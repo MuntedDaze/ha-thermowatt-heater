@@ -76,6 +76,13 @@ MESSAGES = {
     "holiday_longer_than_60_days": "A holiday can last at most 60 days.",
     "return_must_be_after_departure": "The return must be after the departure.",
     "holiday_mode_is_not_set": "No holiday is set.",
+    "override_not_found": "That override has already ended or been cancelled.",
+    "guest_mode_is_not_active": "No override is running.",
+    "override_too_many_scheduled": "Ten overrides are already scheduled. Cancel one first.",
+    "override_time_invalid": "That is not a date and time, for example 2027-01-15 14:00.",
+    "override_needs_a_duration_or_an_end": "Give either a duration or a finish time.",
+    "hot_water_controller_is_not_loaded": "The Thermann Controller is not running. Try again shortly.",
+    "controller_state_could_not_be_saved": "It could not be saved, so nothing was changed. Check Home Assistant's free disk space.",
     "automatic_control_is_off": "Automatic heater control is off. Turn it on first.",
     "acknowledge_the_controller_fault_first": "A controller fault needs your acknowledgement first.",
 }

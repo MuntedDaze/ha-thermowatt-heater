@@ -475,7 +475,7 @@ def override_toggle(ent, columns=12):
         "grey",
         tap=press(
             start,
-            "Start the 12-hour 62 °C override? It may heat during peak hours; controller safeguards still apply.",
+            "Start the 12-hour 62 °C override? It may heat during peak hours, releases Hold and replaces a running override; controller safeguards still apply.",
         ),
         hide_state=True,
     )

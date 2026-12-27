@@ -16,6 +16,7 @@ from .presentation import (
     BOOST_SUPERSEDED,
     HELP,
     STATE_LABELS,
+    WAITING_FOR_READING,
     Heartbeat,
     confirming_override,
     explain,
@@ -285,6 +286,13 @@ class ShadowSensor(SensorEntity):
                 target := executor.confirming_override_target()
             ):
                 return confirming_override(target)
+            if (
+                self.key == "decision"
+                and self.native_value == "heater_state_not_controlled"
+                and executor.controller.enabled
+                and executor.controller.state == "observing"
+            ):
+                return WAITING_FOR_READING
             s = executor.policy.s
             qualify, doubtful = (
                 s.qualify.total_seconds() / 60,

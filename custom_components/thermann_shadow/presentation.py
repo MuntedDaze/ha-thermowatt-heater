@@ -459,6 +459,10 @@ BOOST_SUPERSEDED = {
 }
 
 
+# Before the first reading after a start, restart or Resume there is nothing to plan from.
+WAITING_FOR_READING = "Waiting for a new reading from the heater before deciding anything."
+
+
 def confirming_override(target_c) -> str:
     """A command sent for the owner's override, whatever temperature it asks for."""
     return f"Waiting for the heater to confirm the override target of {target_c} °C."

@@ -522,8 +522,7 @@ class Executor:
             # While a command awaits confirmation the policy plans from the
             # state it requested (found by the end-to-end test: planning from
             # the old state wanted it back and bypassed the spacing).
-            intent = controller.intent if controller.state == CONFIRMING else None
-            state = intent["target"] if intent else controller.heater
+            state = controller.planning_state(obs)
             last = controller.last_command_at()
         else:
             state = heater_state(obs.mode, obs.target_c)
@@ -591,7 +590,8 @@ class Executor:
             # new discretionary solar purchase. Never credit aggregate inference.
             watts = (
                 runtime.circuit.watts
-                if runtime.power_budget is not None and state in (STORAGE, "normal_storage")
+                if runtime.power_budget is not None
+                and runtime._effective_heater_state() in (STORAGE, "normal_storage")
                 else 0.0
             )
             at = runtime.grid_observed_at
@@ -1068,7 +1068,11 @@ class Executor:
         decision, snapshot = self.last_decision, self.last_snapshot
         if decision is None or snapshot is None or decision.layer == 2:
             return []
-        if decision.plan.get("boost_eligible") or self.controller.solar_session_active:
+        if (
+            decision.plan.get("boost_eligible")
+            or self.controller.solar_session_active
+            or decision.reason.endswith("_continues")  # also while control is off
+        ):
             return []
         first = decision.plan.get("boost_reason")
         if first is None:

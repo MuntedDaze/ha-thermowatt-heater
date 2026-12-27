@@ -527,8 +527,10 @@ class Controller:
         state. Re-inspect from a NEW status; an unresolved intent is reconciled
         from observed status only and is never re-sent."""
         self.solar_session_active = False  # local qualification history was interrupted
-        # Home Assistant forgets its notifications on restart: raise this one again.
-        self.alerts.pop("heater_not_restored", None)
+        # Home Assistant forgets its notifications on restart. Raise again those that
+        # may mean unwanted or missing heating, if their condition still holds.
+        for key in ("heater_not_restored", "protective_exit_unresolved", "guest_mode_not_applied"):
+            self.alerts.pop(key, None)
         if (seen := _dt(self.last_poll_seen)) is not None and seen > now:
             self.last_poll_seen = None
         self.inspect_after = _iso(now)
@@ -745,15 +747,23 @@ class Controller:
             if editing is None:
                 return self._refuse("override_not_pending")
         # A waiting override keeps a start that has already been reached.
-        waiting = editing is not None and start == ov.window(editing)[0].replace(
-            second=0, microsecond=0
-        )
+        waiting = False
+        if editing is not None:
+            reached = ov.window(editing)[0]
+            if start in (reached, reached.replace(second=0, microsecond=0)):
+                start, waiting = reached, reached <= now
         try:
             record = ov.new_record(
                 now, start, end, target_c, permission, reason, scheduled=True, waiting=waiting
             )
         except ov.OverrideError as err:
             return self._refuse(str(err))
+        # A start already reached, or one inside the command spacing, must leave time
+        # to raise the heater; otherwise it would be saved only to be missed.
+        if start <= now and ov.effective_end(record) - now < ov.LAST_START:
+            return self._refuse("override_too_little_time_left")
+        if start <= (self.next_command_at(now) or now) and self._no_time_to_raise(record, now):
+            return self._refuse("override_no_time_after_command_spacing")
         others = [r for r in self.pending_overrides() if r is not editing]
         if len(others) >= ov.MAX_PENDING:
             return self._refuse("override_too_many_scheduled")
@@ -1121,7 +1131,7 @@ class Controller:
         current = _dt(self.holiday_start)
         if start is None:
             start = now
-        elif away and start == current.replace(second=0, microsecond=0):
+        elif away and start in (current, current.replace(second=0, microsecond=0)):
             start = current  # an edit that keeps a departure already made
         elif start <= now - ov.START_GRACE:
             return self._refuse("holiday_departure_passed")
@@ -1215,6 +1225,16 @@ class Controller:
 
     def last_command_at(self) -> datetime | None:
         return _dt(self.commands[-1]) if self.commands else None
+
+    def planning_state(self, obs: Observation) -> str | None:
+        """The heater state the policy may plan from. After a restart the remembered
+        one is not evidence, as the heater may have been changed meanwhile: only a new
+        reading is, and the first decision is made from it."""
+        if self.state == CONFIRMING and self.intent:
+            return self.intent["target"]
+        if self.state == OBSERVING and self.heater is not None:
+            return obs.heater_state if self._fresh_after_inspection(obs) else None
+        return self.heater
 
     def commands_in_window(self, now: datetime) -> int:
         """Commands in the rolling half-open window (now - 24 h, now].
@@ -1635,7 +1655,14 @@ class Controller:
                 self.enabled
                 and not self.hold
                 and target != OFF
-                and intent.get("reason") in OPTIONAL_REASONS
+                and (
+                    intent.get("reason") in OPTIONAL_REASONS
+                    # The boost was switched off in a peak: 62 carries on, on solar only.
+                    or (
+                        self.solar_session_active
+                        and intent.get("reason") == "peak_normal_solar_only"
+                    )
+                )
             )
             intent["confirmed_at"] = _iso(obs.poll_at)
             self._resolve("confirmed", obs)
@@ -2001,7 +2028,7 @@ class Controller:
                     and want.plan.get("wanted") in TARGET_C
                 )
                 or (
-                    self.heater is None
+                    (self.heater is None or self.state == OBSERVING)
                     and want.state == "hold"
                     and want.reason == "heater_state_not_controlled"
                     and want.plan.get("unconfirmed_restore_target_c") in TARGET_C.values()
