@@ -37,6 +37,7 @@ from .controller import (
     CONFIRMING,
     ESSENTIAL_EXTRA_COMMANDS,
     HEAT_RANK,
+    OBSERVING,
     PROTECTIVE_PAUSE,
     RECOVERY,
     STEADY,
@@ -57,7 +58,7 @@ from . import notices, telemetry
 from .adaptive import smart_plan
 from .presentation import BOOST_SUPERSEDED
 from .simple_policy import HOLD, NORMAL, STORAGE, PolicySettings, SimplePolicy, Snapshot
-from .solar import ct_free_record, grid_sanity
+from .solar import PROTECTIVE_REASONS, ct_free_record, grid_sanity
 from .model import timestamp
 
 LOG = logging.getLogger(__name__)
@@ -693,6 +694,18 @@ class Executor:
             == now.astimezone(ZoneInfo(runtime.settings.time_zone)).date().isoformat(),
         )
         decision = self.policy.decide(snapshot)
+        if (
+            state is None
+            and controller.enabled
+            and controller.state == OBSERVING
+            and controller.heater in (STORAGE, "normal_storage")
+        ):
+            # Waiting for the first reading after a restart. Memory may still say that a
+            # protective Off is owed, so that it is tracked and the owner is told. It may
+            # never ask for heat, and nothing is sent before the reading.
+            remembered = self.policy.decide(replace(snapshot, heater_state=controller.heater))
+            if remembered.state == "off" and remembered.reason in PROTECTIVE_REASONS:
+                decision = remembered
         self.last_snapshot = snapshot  # display only
         if (
             decision.reason == "heater_state_not_controlled"

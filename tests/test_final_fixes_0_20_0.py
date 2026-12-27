@@ -140,6 +140,29 @@ def test_before_the_first_reading_nothing_is_planned_from_memory():
     assert c.planning_state(new) == "baseline"
 
 
+def test_an_off_owed_in_a_peak_is_still_tracked_while_waiting_for_the_reading(
+    tmp_path, monkeypatch
+):
+    """Heating at 70 in a peak, then a restart: the owner is told until the Off is confirmed."""
+    rig = household(
+        tmp_path, monkeypatch, hobart(MON, 8, 5), reading=40.0, mode="Off", setpoint=62,
+        pv=lambda local: 4.6,
+    )  # fmt: skip
+    rig.run(hobart(MON, 9))
+    assert rig.commands() == ["Manual:70@off"]
+    rig.t += 120
+    rig.executor = rig._executor()
+    controller = rig.executor.controller
+    rig.run(rig.now() + 3 * MIN)
+    assert controller.state == "observing" and rig.commands() == ["Manual:70@off"]
+    assert controller.protective_exit is not None
+    assert "protective_exit_unresolved" in controller.active_alerts
+    rig.run(rig.now() + 40 * MIN)
+    assert (
+        "off@70" in rig.commands() and "protective_exit_unresolved" not in controller.active_alerts
+    )
+
+
 def test_the_page_says_it_waits_for_a_reading_not_that_the_mode_is_foreign():
     text = presentation.WAITING_FOR_READING
     assert "new reading" in text and "does not manage" not in text

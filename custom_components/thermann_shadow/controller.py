@@ -1229,7 +1229,8 @@ class Controller:
     def planning_state(self, obs: Observation) -> str | None:
         """The heater state the policy may plan from. After a restart the remembered
         one is not evidence, as the heater may have been changed meanwhile: only a new
-        reading is, and the first decision is made from it."""
+        reading is, and the first decision is made from it. (Until then the executor lets
+        memory ask for a protective Off, never for heat.)"""
         if self.state == CONFIRMING and self.intent:
             return self.intent["target"]
         if self.state == OBSERVING and self.heater is not None:
