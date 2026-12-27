@@ -39,7 +39,8 @@ Apart from the solar start threshold below, heating policy, timing, polling, sig
   existing Holiday mode, which switches the heater Off. Heating starts again at 00:00 on the day of return (5 hours before a
   return earlier than 05:00), so there is hot water. New actions `set_holiday` and `cancel_holiday`; the date entities still work.
 - **After a restart** the first decision is made from the new reading, not from the remembered heater setting. If the heater had been
-  changed meanwhile, the first command could be wrong. Alerts about possible heating are raised again.
+  changed meanwhile, the first command could be wrong. Alerts about possible heating are raised again. A confirmed
+  override is no longer reported as not applied while the first reading is awaited.
 - **Switching optional boost off** during a solar boost in a peak carries on at 62 °C as intended, without an Off in between.
 - **Forms:** Back and Escape close only the form, and a confirmation covers exactly what was shown.
 - **Maintenance guide** for looking after the system: `docs/MAINTENANCE.md`.

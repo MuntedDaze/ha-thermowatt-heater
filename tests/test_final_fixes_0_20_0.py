@@ -5,8 +5,9 @@ from datetime import timedelta
 import importlib
 
 import pytest
+import requests
 
-from test_audit_regressions_0_9_1 import published
+from test_audit_regressions_0_9_1 import drive, published
 from test_dual_storage_policy import NORMAL
 from test_integration_0_9_0 import MON, Rig, hobart
 from test_overrides import HOUR, ctl, ov, ready, schedule, step
@@ -161,6 +162,65 @@ def test_an_off_owed_in_a_peak_is_still_tracked_while_waiting_for_the_reading(
     assert (
         "off@70" in rig.commands() and "protective_exit_unresolved" not in controller.active_alerts
     )
+
+
+def restart(rig, cloud=True):
+    if not cloud:
+        rig.bridge.session.request.side_effect = requests.ConnectionError("down")
+    rig.t += 60
+    rig.executor = rig.runtime.executor = rig._executor()
+    return rig.executor.controller
+
+
+def test_an_off_owed_from_45_is_tracked_too_when_a_peak_starts_without_the_cloud(
+    tmp_path, monkeypatch
+):
+    """Review round 4, N-2. The accepted commit no longer told the owner."""
+    rig = household(
+        tmp_path, monkeypatch, hobart(MON, 5, 45), reading=50.0, mode="Manual", setpoint=45
+    )
+    use(rig, peak_heating_policy="Never schedule heating during peak")
+    rig.run(hobart(MON, 6, 58))
+    assert rig.executor.controller.heater == "baseline" and not rig.commands()
+    controller = restart(rig, cloud=False)
+    rig.run(hobart(MON, 8, 15))  # by now the tank may have cooled enough to heat
+    assert controller.state == "observing" and not rig.commands()  # nothing sent from memory
+    assert "peak_lockout_unverified" in controller.alerts
+
+
+def test_memory_of_45_never_asks_for_heat(tmp_path, monkeypatch):
+    """It may only ask for a protective Off: here solar and an override both want heat."""
+    rig = household(
+        tmp_path, monkeypatch, hobart(MON, 10, 30), reading=40.0, setpoint=45, pv=lambda local: 0
+    )
+    rig.run(hobart(MON, 11, 30))
+    drive(rig.executor.async_override("start", hours=2, target_c=70, permission=ov.PAID_GRID))
+    before = rig.commands()
+    restart(rig, cloud=False)
+    for _ in range(20):
+        rig.run(rig.now() + MIN)
+        assert rig.executor.last_decision.state not in ("baseline", NORMAL, STORE)
+    assert rig.commands() == before
+
+
+@pytest.mark.parametrize("cloud", [True, False])
+def test_a_restart_in_a_confirmed_override_does_not_say_it_was_not_applied(
+    tmp_path, monkeypatch, cloud
+):
+    """Review round 4, N-1. Without the cloud it is still said, once a reading is overdue."""
+    rig = household(tmp_path, monkeypatch, hobart(MON, 12), reading=50.0, setpoint=45)
+    rig.run(hobart(MON, 12, 30))
+    drive(rig.executor.async_override("start", hours=3, target_c=70, permission=ov.PAID_GRID))
+    rig.run(hobart(MON, 13))
+    assert (rig.tank.mode, rig.tank.setpoint) == ("Manual", 70)
+    controller = restart(rig, cloud)
+    told = []
+    for _ in range(100):
+        rig.run(rig.now() + MIN)
+        told.append("guest_mode_not_applied" in controller.alerts)
+    assert not any(told[:15])
+    assert any(told) is not cloud
+    assert (controller.state == "storage_70") is cloud
 
 
 def test_the_page_says_it_waits_for_a_reading_not_that_the_mode_is_foreign():

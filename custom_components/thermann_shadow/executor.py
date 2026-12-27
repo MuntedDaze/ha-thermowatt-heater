@@ -41,6 +41,7 @@ from .controller import (
     PROTECTIVE_PAUSE,
     RECOVERY,
     STEADY,
+    TARGET_C,
     Controller,
     ControllerConfig,
     Observation,
@@ -698,11 +699,12 @@ class Executor:
             state is None
             and controller.enabled
             and controller.state == OBSERVING
-            and controller.heater in (STORAGE, "normal_storage")
+            and controller.heater in TARGET_C
         ):
             # Waiting for the first reading after a restart. Memory may still say that a
-            # protective Off is owed, so that it is tracked and the owner is told. It may
-            # never ask for heat, and nothing is sent before the reading.
+            # protective Off is owed (from 45 °C too, if peaks must not heat), so that it is
+            # tracked and the owner is told. It may never ask for heat, and nothing is sent
+            # before the reading.
             remembered = self.policy.decide(replace(snapshot, heater_state=controller.heater))
             if remembered.state == "off" and remembered.reason in PROTECTIVE_REASONS:
                 decision = remembered

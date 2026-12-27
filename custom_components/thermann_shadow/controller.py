@@ -2178,16 +2178,15 @@ class Controller:
         else:
             self.forecast_missing_since = None
         started = _dt(self.guest_started)
+        wanted = "normal_storage" if self.guest_target_c == 62 else STORAGE
         if (
             self.guest_active(now)
             and not self.holiday_active(now)
             and started is not None
             and now - started >= GUEST_ALERT_AFTER
-            and self.state
-            not in {
-                ACTIVE_OF["normal_storage" if self.guest_target_c == 62 else STORAGE],
-                CONFIRMING,
-            }
+            and self.state not in {ACTIVE_OF[wanted], CONFIRMING}
+            # Confirmed before a restart, and the next reading is not overdue: not a failure.
+            and not (self.state == OBSERVING and self.heater == wanted and not status_missing)
         ):
             detail = ", ".join(self.gate_failures) or self.reason
             alerts.append(
