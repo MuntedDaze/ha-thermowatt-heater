@@ -209,7 +209,7 @@ test("length limits and impossible clock times are refused before anything is se
 test("a waiting override can be edited without moving its start", () => {
   const existing = { id: "a1", start: "2027-01-15T06:30:00+00:00" }; // 17:30
   const request = mod.overrideRequest(form({ id: "a1", end: "19:00" }), ctx(at("17:50"), { existing }));
-  assert.deepEqual([request.service, request.data.start, request.data.end, request.data.override_id], ["schedule_override", "2027-01-15 17:30", "2027-01-15 19:00", "a1"]);
+  assert.deepEqual([request.service, request.data.start, request.data.end, request.data.override_id], ["schedule_override", existing.start, "2027-01-15 19:00", "a1"]);
   // moving it to another time that has passed is still refused
   assert.match(mod.overrideRequest(form({ id: "a1", start: "17:31", end: "19:00" }), ctx(at("17:50"), { existing })).error, /has passed/);
 });
@@ -291,7 +291,7 @@ test("impossible holidays are explained before anything is sent", () => {
 test("a holiday that is on can be changed, and coming home today starts heating now", () => {
   const existing = { status: "active", start: "2027-01-10T00:07:41+00:00" }; // left 10 January 11:07
   const form = trip({ leaveNow: false, leaveDate: "2027-01-10", leaveTime: "11:07" });
-  assert.equal(mod.holidayRequest(form, ctx(at("12:00"), { existing })).data.departure, "2027-01-10 11:07");
+  assert.equal(mod.holidayRequest(form, ctx(at("12:00"), { existing })).data.departure, existing.start);
   assert.equal(mod.holidayRequest({ ...form, returnDate: "2027-01-15" }, ctx(at("12:00"), { existing })).endsNow, true);
   assert.match(mod.holidayRequest(form, ctx(at("12:00"))).error, /departure time has passed/);
 });
@@ -308,4 +308,54 @@ test("the card shows the holiday, whether the heater is really Off, and what kee
   assert.equal(held.warn, true);
   assert.match(view({ status: "scheduled" }, "Manual").note, /Normal heating carries on until you leave/);
   assert.equal(mod.overrideView(hass(st("none")), config, NOW).holiday, null);
+});
+
+// --- third review (0.20.0): M-1 to M-4 -----------------------------------------------------------------------------
+test("M-2: a passed start with a finish more than 24 hours away is refused in the form", () => {
+  const now = Date.parse("2027-01-15T18:00:20+11:00");
+  const far = form({ start: "17:50", endDate: "2027-01-16", end: "19:00" }); // 24 h 59 min 40 s from now
+  assert.match(mod.overrideTimes(far, ctx(now)).problem, /at most 24 hours/);
+  assert.match(mod.overrideRequest({ ...far, activate: true }, ctx(now)).error, /at most 24 hours/);
+  assert.equal(mod.overrideTimes({ ...far, end: "18:00" }, ctx(now)).problem, null);
+  const item = { id: "a1", target: 62, permission: "paid_grid", end: "2027-01-16T08:00:00+00:00" };
+  assert.match(mod.overrideActivation(item, ctx(now)).problem, /at most 24 hours/);
+});
+
+test("M-3: shortening a waiting override until it could never start is refused before saving", () => {
+  const existing = { id: "a1", start: "2027-01-15T06:30:00+00:00", end: "2027-01-15T08:00:00+00:00" }; // 17:30 to 19:00
+  const edit = (end, extra = {}) => mod.overrideRequest(form({ id: "a1", end }), ctx(Date.parse("2027-01-15T17:45:00+11:00"), { existing, ...extra }));
+  assert.match(edit("18:01").error, /Less than 20 minutes are left/); // the review's sequence: 16 minutes
+  assert.equal(edit("18:05").service, "schedule_override");
+  assert.match(edit("18:15", { nextCommandAt: Date.parse("2027-01-15T17:58:00+11:00"), heaterTarget: 45 }).error, /next change is possible at 17:58/);
+});
+
+test("a new schedule that command spacing would defeat is explained, a later one is not", () => {
+  const spacing = { nextCommandAt: Date.parse("2027-01-15T17:44:00+11:00"), heaterTarget: 45 };
+  assert.match(mod.overrideTimes(form({ start: "17:31", end: "18:01" }), ctx(at("17:30"), spacing)).error, /too close to the finish/);
+  assert.equal(mod.overrideTimes(form({ start: "17:45", end: "18:15" }), ctx(at("17:30"), spacing)).error, undefined);
+});
+
+test("M-4: times inside the hour that daylight saving repeats keep their exact instant when left alone", () => {
+  const now = Date.parse("2027-04-05T00:00:00Z");
+  for (const start of ["2027-04-03T15:30:00+00:00", "2027-04-03T16:30:00+00:00"]) { // 02:30 AEDT, then 02:30 AEST
+    const existing = { status: "active", start, back: "2027-04-10T07:00:00+00:00" };
+    const stay = { leaveNow: false, leaveDate: "2027-04-04", leaveTime: "02:30", returnDate: "2027-04-12", returnTime: "17:00" };
+    const request = mod.holidayRequest(stay, ctx(now, { existing }));
+    assert.equal(request.error, undefined);
+    assert.equal(request.departure, Date.parse(start));
+    assert.deepEqual(request.data, { return: "2027-04-12 17:00", departure: start });
+    // typed anew, the same clock time is ambiguous and still refused
+    assert.match(mod.holidayRequest(stay, ctx(Date.parse("2027-04-01T00:00:00Z"))).error, /happens twice/);
+  }
+  const booked = { id: "a1", start: "2027-04-03T16:30:00+00:00", end: "2027-04-03T19:00:00+00:00" };
+  const edited = mod.overrideRequest(form({ id: "a1", date: "2027-04-04", endDate: "2027-04-04", start: "02:30", end: "06:00" }), ctx(Date.parse("2027-04-01T00:00:00Z"), { existing: booked }));
+  assert.deepEqual([edited.data.start, edited.data.end], [booked.start, "2027-04-04 06:00"]);
+});
+
+test("M-1: what starting now would end is named exactly, so a confirmation belongs to it", () => {
+  const view = (patch) => mod.overrideView(hass(st("active", { start_would_end: ["replace_active", "end_holiday"], active: record(patch), holiday: { status: "active", start: "2027-01-14T00:00:00Z", heating_resumes: "2027-01-19T13:00:00Z", return: "2027-01-20T07:00:00Z", waiting: null } })), config, NOW).endsText;
+  assert.match(view({})[0], /Another override \(70 °C until 14:00\) is running/);
+  assert.match(view({})[1], /Holiday is on until Wed, 20 Jan 18:00/);
+  assert.notEqual(view({})[0], view({ target_c: 62 })[0]);
+  assert.notEqual(view({})[0], view({ end: "2027-01-15T04:00:00+00:00" })[0]);
 });
