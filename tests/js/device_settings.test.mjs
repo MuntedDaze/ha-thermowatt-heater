@@ -268,7 +268,7 @@ const version2 = (extra = {}) => home({
   "input_number.household_garage_door_alert_delay": num(0, 0, 120),
   "timer.household_door_alert_all_day": timer(0),
   "input_text.household_front_door_alert_state": st(""),
-  "input_text.household_garage_door_alert_state": st("n20261202|3|1764662400|unconfirmed"),
+  "input_text.household_garage_door_alert_state": st("1764709200|3|1764662400|unconfirmed"),
   "input_text.household_door_alert_phone": st("notify.mobile_app_example_phone"),
   "input_boolean.household_toilet_hand_off": st("off"),
   "input_boolean.household_toilet_night_ended": st("off"),
@@ -295,7 +295,7 @@ test("the door popup says what became of an alert, and warns about a phone that 
   const model = doorPopup(version2());
   assert.equal(rowById(model, "sent-front"), undefined); // no alert, nothing to say
   assert.deepEqual([rowById(model, "sent-garage").value, rowById(model, "sent-garage").tone], ["Sent, but the phone has not confirmed it", "warn"]);
-  assert.equal(mod.doorAlertText("n20261202|1|1764662400|confirmed"), "Received by the phone");
+  assert.equal(mod.doorAlertText("1764709200|1|1764662400|confirmed"), "Received by the phone");
   assert.equal(mod.doorAlertText("unknown"), null);
   assert.equal(rowById(model, "target"), undefined);
   assert.match(rowById(doorPopup(version2({ "input_text.household_door_alert_phone": st("notify.mobile_app_gone") })), "target").value, /no such phone/);
@@ -314,4 +314,31 @@ test("a light switched off by hand says so, and when it works again", () => {
   const outside = home({ "switch.front_door_light": st("off"), "switch.garage_outside_lights": st("off"), "input_boolean.household_front_light_hand_off": st("on"), "input_boolean.household_garage_light_hand_off": st("off"), "timer.household_outside_off": timer(0) });
   assert.equal(mod.lightMode(outside, own, "switch.front_door_light", NOW).text, "By hand");
   assert.equal(mod.lightMode(outside, own, "switch.garage_outside_lights", NOW).text, "Auto");
+});
+
+test("the phone setting is read as the package reads it: spaces and tabs ignored, anything else said", () => {
+  const id = "input_text.household_door_alert_phone";
+  const popup = (text) => {
+    const model = doorPopup(version2({ [id]: st(text) }));
+    return { row: rowById(model, id), warning: rowById(model, "target")?.value };
+  };
+  for (const text of ["notify.mobile_app_example_phone", " notify.mobile_app_example_phone", "\tnotify.mobile_app_example_phone \n"]) {
+    const { row, warning } = popup(text);
+    assert.deepEqual([row.value, warning], ["notify.mobile_app_example_phone", undefined], JSON.stringify(text));
+    assert.deepEqual(row.options.map((o) => o[1]), ["Home Assistant notification", "Phone: example phone"]); // listed once
+  }
+  for (const text of ["notify.mobile_app_gone", " notify.mobile_app_gone", "notify.mobile_app_gone\t"]) {
+    const { row, warning } = popup(text);
+    assert.equal(row.value, "notify.mobile_app_gone");
+    assert.match(warning, /no such phone/, JSON.stringify(text));
+  }
+  // the package cannot use these and falls back to a note inside Home Assistant
+  for (const text of ["my phone", "mobile_app_example_phone", "notify.", "notify.Mobile App", "notify.a, notify.b"]) {
+    const { row, warning } = popup(text);
+    assert.deepEqual([row.value, row.options[0], row.disabled], ["", ["", "Not set"], false], text);
+    assert.match(warning, /cannot be used.*only inside Home Assistant/, text);
+  }
+  for (const text of ["", " ", "unknown", "unavailable"]) assert.equal(popup(text).warning, undefined); // nothing chosen, or nothing known
+  assert.equal(popup("notify.persistent_notification").warning, undefined);
+  assert.equal(popup("notify.group_all").warning, undefined); // any other notify action that exists
 });

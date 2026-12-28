@@ -1732,7 +1732,7 @@ function bathroomSheet(hass, request) {
   };
 }
 
-/** What became of the alert for one door, from the package's stored "night|times sent|when|result". */
+/** What became of the alert for one door, from the package's stored "covers until|times sent|when|result". */
 export function doorAlertText(value) {
   const [, , , result] = String(value || "").split("|");
   return { waiting: "Sent, waiting for the phone", confirmed: "Received by the phone", unconfirmed: "Sent, but the phone has not confirmed it", sent: "Sent" }[result] || null;
@@ -1744,19 +1744,27 @@ function doorSheet(hass, request, now = Date.now()) {
   const tone = (looks) => (looks.every((look) => look === "ok") ? "ok" : looks.includes("on") ? "on" : "na");
   const h = helperRows(hass);
   const notify = Object.keys(hass.services?.notify || {}).filter((n) => n === "persistent_notification" || n.startsWith("mobile_app_"));
-  const current = stateOf(hass, HOUSEHOLD.door_alert_send_to)?.state || "";
+  // Read exactly as the package reads it: outer spaces and tabs do not count, and only notify.<name> can be used.
+  const saved = stateOf(hass, HOUSEHOLD.door_alert_send_to);
+  const text = unusable(saved) ? "" : String(saved.state).trim();
+  const current = /^notify\.[a-z0-9_]+$/.test(text) ? text : "";
   const nameOf = (service) => {
     const short = service.replace(/^notify\./, "");
     return short === "persistent_notification" ? "Home Assistant notification" : `Phone: ${short.replace(/^mobile_app_/, "").replace(/_/g, " ")}`;
   };
-  const targets = [...new Set([...notify.map((n) => `notify.${n}`), ...(current.startsWith("notify.") ? [current] : [])])];
+  const targets = [...new Set([...notify.map((n) => `notify.${n}`), ...(current ? [current] : [])])];
   const installed = Boolean(stateOf(hass, HOUSEHOLD.door_alert));
   const split = stateOf(hass, HOUSEHOLD.front_door_delay) || stateOf(hass, HOUSEHOLD.garage_door_delay);
   const after = (v) => (v === 0 ? "At once" : `${v} min`);
   const allDay = stateOf(hass, HOUSEHOLD.door_alert_all_day);
   const allDayLeft = timerLeft(allDay, now);
   // Home Assistant only logs a message to a phone that does not exist, so say it here
-  const known = !current.startsWith("notify.") || Boolean(hass.services?.notify?.[current.trim().slice(7)]);
+  const problem = text && !current
+    ? "The saved phone cannot be used, so alerts appear only inside Home Assistant. Choose another"
+    : current && !hass.services?.notify?.[current.slice(7)]
+      ? "Home Assistant has no such phone. Choose another"
+      : null;
+  const sendTo = h.select(HOUSEHOLD.door_alert_send_to, "Send to", [...(current ? [] : [["", "Not set"]]), ...targets.map((t) => [t, nameOf(t)])]);
   const sent = (key, label) => info(`sent-${key}`, label, doorAlertText(stateOf(hass, HOUSEHOLD[`${key}_door_state`])?.state), /unconfirmed$/.test(stateOf(hass, HOUSEHOLD[`${key}_door_state`])?.state || "") ? "warn" : "");
   const rows = [
     sent("front", "Front door alert"),
@@ -1774,8 +1782,8 @@ function doorSheet(hass, request, now = Date.now()) {
       : null,
     h.toggle(HOUSEHOLD.door_alert_ring, "Sound the hub alarm"),
     // with nothing saved the box says so, rather than showing the first choice as if it were in use
-    h.select(HOUSEHOLD.door_alert_send_to, "Send to", [...(current.startsWith("notify.") ? [] : [["", "Not set"]]), ...targets.map((t) => [t, nameOf(t)])]),
-    known ? null : info("target", "Check this", "Home Assistant has no such phone. Choose another", "warn"),
+    sendTo && { ...sendTo, value: current },
+    problem ? info("target", "Check this", problem, "warn") : null,
   ];
   return {
     title: one ? one.name : "Door alerts",
