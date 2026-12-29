@@ -54,6 +54,7 @@ views:
         towel_cancel: button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule
         tariff: sensor.tapo_smart_controller_electricity_tariff_status
         tariff_next: sensor.thermann_shadow_next_tariff_change
+        clear_faults: button.tapo_smart_controller_clear_all_faults
       - name: Ensuite
         fan_running: binary_sensor.tapo_smart_controller_ensuite_fan_running
         fan_switch: switch.tapo_smart_controller_ensuite_fan_manual_override
@@ -67,6 +68,7 @@ views:
         towel_cancel: button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule
         tariff: sensor.tapo_smart_controller_electricity_tariff_status
         tariff_next: sensor.thermann_shadow_next_tariff_change
+        clear_faults: button.tapo_smart_controller_clear_all_faults
       doors:
         garage_position: sensor.tapo_smart_controller_garage_door_position
         garage_status: sensor.tapo_smart_controller_garage_door_status
@@ -85,25 +87,29 @@ views:
         \ not in ['none', 'None', '', 'unknown', 'unavailable'] %}\n{% set c = states('sensor.thermann_shadow_cloud_health')\
         \ %}\n{% set s = states('sensor.thermann_shadow_automatic_control_state') %}\n{% set attention\
         \ = namespace(list=[]) %}\n{% set health_groups = [] %}\n{% if has_fault %}{% set attention.list\
-        \ = attention.list + [{'text': 'Heating control problem', 'tone': 'bad'}] %}{% endif %}\n\
-        {% if fault in ['unknown', 'unavailable'] %}{% set attention.list = attention.list + [{'text':\
-        \ 'Heating controller status unknown', 'tone': 'warn'}] %}{% endif %}\n{% if s == 'fault_locked'\
-        \ and not has_fault %}{% set attention.list = attention.list + [{'text': 'Heating supervision\
-        \ fault locked', 'tone': 'bad'}] %}{% endif %}\n{% set issues = state_attr('sensor.tapo_smart_controller_active_health_warnings',\
+        \ = attention.list + [{'path': 'hot-water', 'text': 'Heating control problem', 'tone': 'bad'}]\
+        \ %}{% endif %}\n{% if fault in ['unknown', 'unavailable'] %}{% set attention.list = attention.list\
+        \ + [{'path': 'hot-water', 'text': 'Heating controller status unknown', 'tone': 'warn'}]\
+        \ %}{% endif %}\n{% if s == 'fault_locked' and not has_fault %}{% set attention.list = attention.list\
+        \ + [{'path': 'hot-water', 'text': 'Heating supervision fault locked', 'tone': 'bad'}] %}{%\
+        \ endif %}\n{% set issues = state_attr('sensor.tapo_smart_controller_active_health_warnings',\
         \ 'issues') or [] %}\n{% set named = issues | selectattr('device', 'defined') | selectattr('device')\
         \ | list %}\n{% if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
-        \ 'on') %}{% for i in named %}{% set attention.list = attention.list + [{'text': i.message\
-        \ | trim('.'), 'tone': 'bad' if i.severity == 'critical' else 'warn'}] %}{% endfor %}\n{%\
-        \ if named | count < issues | count or not issues %}{% set attention.list = attention.list\
-        \ + [{'text': 'Tapo controller problem', 'tone': 'bad'}] %}{% endif %}{% endif %}\n{% if\
-        \ states('binary_sensor.tapo_smart_controller_controller_health_problem') in bad %}{% set\
-        \ attention.list = attention.list + [{'text': 'Tapo controller status unknown', 'tone': 'warn'}]\
-        \ %}{% endif %}\n{% if c in ['auth_locked', 'unavailable'] %}{% set attention.list = attention.list\
-        \ + [{'text': 'Hot water cloud connection', 'tone': 'bad'}] %}{% endif %}\n{% if c in ['unknown',\
-        \ 'none', ''] %}{% set attention.list = attention.list + [{'text': 'Hot water cloud status\
-        \ unknown', 'tone': 'warn'}] %}{% endif %}\n{% if s in bad %}{% set attention.list = attention.list\
-        \ + [{'text': 'Heating supervision status unknown', 'tone': 'warn'}] %}{% endif %}\n{% set\
-        \ src = states('sensor.home_energy_source') %}\n{% set src_reason = state_attr('sensor.home_energy_source',\
+        \ 'on') %}{% for i in named %}{% set attention.list = attention.list + [{'path': 'bathrooms'\
+        \ if i.module | default('') in ['bathroom_fan', 'towel_rail'] else ('lights-doors' if i.module\
+        \ | default('') in ['front_door_lock', 'garage_door', 'garage_unattended_close'] or i.code\
+        \ | default('') == 'light_not_responding' else 'system'), 'text': i.message | trim('.'),\
+        \ 'tone': 'bad' if i.severity == 'critical' else 'warn'}] %}{% endfor %}\n{% if named | count\
+        \ < issues | count or not issues %}{% set attention.list = attention.list + [{'text': 'Tapo\
+        \ controller problem', 'tone': 'bad'}] %}{% endif %}{% endif %}\n{% if states('binary_sensor.tapo_smart_controller_controller_health_problem')\
+        \ in bad %}{% set attention.list = attention.list + [{'text': 'Tapo controller status unknown',\
+        \ 'tone': 'warn'}] %}{% endif %}\n{% if c in ['auth_locked', 'unavailable'] %}{% set attention.list\
+        \ = attention.list + [{'path': 'hot-water', 'text': 'Hot water cloud connection', 'tone':\
+        \ 'bad'}] %}{% endif %}\n{% if c in ['unknown', 'none', ''] %}{% set attention.list = attention.list\
+        \ + [{'path': 'hot-water', 'text': 'Hot water cloud status unknown', 'tone': 'warn'}] %}{%\
+        \ endif %}\n{% if s in bad %}{% set attention.list = attention.list + [{'path': 'hot-water',\
+        \ 'text': 'Heating supervision status unknown', 'tone': 'warn'}] %}{% endif %}\n{% set src\
+        \ = states('sensor.home_energy_source') %}\n{% set src_reason = state_attr('sensor.home_energy_source',\
         \ 'reason') %}\n{% set inv_ok = state_attr('sensor.home_energy_source', 'inverter_valid')\
         \ %}\n{% set hk_ok = state_attr('sensor.home_energy_source', 'hk1000_valid') %}\n{% set hold_s\
         \ = state_attr('sensor.home_energy_source', 'recovery_hold_remaining_s') | float(0) %}\n\
@@ -123,23 +129,23 @@ views:
         \ 'tone': 'ok' if hk_ok == true else 'warn'},\n  {'label': 'Measurement age',\n   'value':\
         \ ((age | round(0) | int) ~ ' s') if age is not none else 'Unknown',\n   'tone': 'ok' if\
         \ (age is not none and age <= 120) else ('warn' if age is not none else 'idle')}\n]}] %}\n\
-        {% if src == 'no_data' %}{% set attention.list = attention.list + [{'text': 'No whole-house\
-        \ energy measurement', 'tone': 'bad'}] %}{% elif src in bad %}{% set attention.list = attention.list\
-        \ + [{'text': 'Energy measurement status unknown', 'tone': 'warn'}] %}{% elif age is not\
-        \ none and age > 900 %}{% set attention.list = attention.list + [{'text': 'Energy measurement\
-        \ is stale', 'tone': 'warn'}] %}{% endif %}\n\n{% set shelly_rows = [] %}\n{% set sx = states['sensor.hot_water_meter_power']\
+        {% if src == 'no_data' %}{% set attention.list = attention.list + [{'path': 'energy', 'text':\
+        \ 'No whole-house energy measurement', 'tone': 'bad'}] %}{% elif src in bad %}{% set attention.list\
+        \ = attention.list + [{'path': 'energy', 'text': 'Energy measurement status unknown', 'tone':\
+        \ 'warn'}] %}{% elif age is not none and age > 900 %}{% set attention.list = attention.list\
+        \ + [{'text': 'Energy measurement is stale', 'tone': 'warn'}] %}{% endif %}\n\n{% set shelly_rows\
+        \ = [] %}\n{% set sx = states['sensor.hot_water_meter_power'] %}\n{% set sage = ((as_timestamp(now())\
+        \ - as_timestamp(sx.last_reported)) if sx is not none else none) %}\n{% set sgone = sx is\
+        \ none or sx.state in bad %}\n{% set shelly_rows = shelly_rows + [{'label': 'Hot water meter',\n\
+        \   'value': 'Unavailable' if sgone else ('Reporting' if sage <= 180 else 'No report for\
+        \ ' ~ ((sage / 60) | round(0) | int) ~ ' min'),\n   'tone': 'bad' if sgone else ('ok' if\
+        \ sage <= 180 else 'warn')}] %}\n{% if sgone %}{% set attention.list = attention.list + [{'text':\
+        \ 'Hot water meter unavailable', 'tone': 'warn'}] %}{% endif %}\n\n{% set sx = states['sensor.aircon_meter_power']\
         \ %}\n{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported)) if sx is not\
         \ none else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set shelly_rows\
-        \ = shelly_rows + [{'label': 'Hot water meter',\n   'value': 'Unavailable' if sgone else\
-        \ ('Reporting' if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int) ~ '\
-        \ min'),\n   'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if sgone\
-        \ %}{% set attention.list = attention.list + [{'text': 'Hot water meter unavailable', 'tone':\
-        \ 'warn'}] %}{% endif %}\n\n{% set sx = states['sensor.aircon_meter_power'] %}\n{% set sage\
-        \ = ((as_timestamp(now()) - as_timestamp(sx.last_reported)) if sx is not none else none)\
-        \ %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set shelly_rows = shelly_rows +\
-        \ [{'label': 'Aircon meter',\n   'value': 'Unavailable' if sgone else ('Reporting' if sage\
-        \ <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int) ~ ' min'),\n   'tone': 'bad'\
-        \ if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if sgone %}{% set attention.list\
+        \ = shelly_rows + [{'label': 'Aircon meter',\n   'value': 'Unavailable' if sgone else ('Reporting'\
+        \ if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int) ~ ' min'),\n   'tone':\
+        \ 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if sgone %}{% set attention.list\
         \ = attention.list + [{'text': 'Aircon meter unavailable', 'tone': 'warn'}] %}{% endif %}\n\
         \n{% set sx = states['sensor.oven_meter_power'] %}\n{% set sage = ((as_timestamp(now()) -\
         \ as_timestamp(sx.last_reported)) if sx is not none else none) %}\n{% set sgone = sx is none\
@@ -170,6 +176,10 @@ views:
       tank: sensor.thermann_shadow_bottom_temperature
       age: sensor.thermann_shadow_status_age
       mode: sensor.thermann_shadow_hot_water_operating_mode
+      control: sensor.thermann_shadow_automatic_control_state
+      fault: sensor.thermann_shadow_controller_fault
+      override: sensor.thermann_shadow_hot_water_override
+      boost: sensor.thermann_shadow_solar_boost_status
       heater_mode: sensor.thermann_shadow_thermann_mode
       target: sensor.thermann_shadow_thermann_target
       element: sensor.thermann_shadow_hot_water_measured_element_state
@@ -1718,6 +1728,7 @@ views:
         towel_cancel: button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule
         tariff: sensor.tapo_smart_controller_electricity_tariff_status
         tariff_next: sensor.thermann_shadow_next_tariff_change
+        clear_faults: button.tapo_smart_controller_clear_all_faults
         timezone: Australia/Hobart
         history:
           hours: 24
@@ -1776,6 +1787,7 @@ views:
         towel_cancel: button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule
         tariff: sensor.tapo_smart_controller_electricity_tariff_status
         tariff_next: sensor.thermann_shadow_next_tariff_change
+        clear_faults: button.tapo_smart_controller_clear_all_faults
         timezone: Australia/Hobart
         history:
           hours: 24
@@ -1946,29 +1958,33 @@ views:
           \ + [{'title': 'Previous acknowledged fault', 'collapsed': true, 'rows': [{'label': nice(ack_fault),\
           \ 'value': ack_time or none, 'tone': 'idle'}]}] %}\n{% endif %}\n{% set attention = namespace(list=[])\
           \ %}\n{% set health_groups = [] %}\n{% if has_fault %}{% set attention.list = attention.list\
-          \ + [{'text': 'Heating control problem', 'tone': 'bad'}] %}{% endif %}\n{% if fault in\
-          \ ['unknown', 'unavailable'] %}{% set attention.list = attention.list + [{'text': 'Heating\
-          \ controller status unknown', 'tone': 'warn'}] %}{% endif %}\n{% if s == 'fault_locked'\
-          \ and not has_fault %}{% set attention.list = attention.list + [{'text': 'Heating supervision\
-          \ fault locked', 'tone': 'bad'}] %}{% endif %}\n{% set issues = state_attr('sensor.tapo_smart_controller_active_health_warnings',\
+          \ + [{'path': 'hot-water', 'text': 'Heating control problem', 'tone': 'bad'}] %}{% endif\
+          \ %}\n{% if fault in ['unknown', 'unavailable'] %}{% set attention.list = attention.list\
+          \ + [{'path': 'hot-water', 'text': 'Heating controller status unknown', 'tone': 'warn'}]\
+          \ %}{% endif %}\n{% if s == 'fault_locked' and not has_fault %}{% set attention.list =\
+          \ attention.list + [{'path': 'hot-water', 'text': 'Heating supervision fault locked', 'tone':\
+          \ 'bad'}] %}{% endif %}\n{% set issues = state_attr('sensor.tapo_smart_controller_active_health_warnings',\
           \ 'issues') or [] %}\n{% set named = issues | selectattr('device', 'defined') | selectattr('device')\
           \ | list %}\n{% if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
-          \ 'on') %}{% for i in named %}{% set attention.list = attention.list + [{'text': i.message\
-          \ | trim('.'), 'tone': 'bad' if i.severity == 'critical' else 'warn'}] %}{% endfor %}\n\
-          {% if named | count < issues | count or not issues %}{% set attention.list = attention.list\
-          \ + [{'text': 'Tapo controller problem', 'tone': 'bad'}] %}{% endif %}{% endif %}\n{% if\
-          \ states('binary_sensor.tapo_smart_controller_controller_health_problem') in bad %}{% set\
-          \ attention.list = attention.list + [{'text': 'Tapo controller status unknown', 'tone':\
-          \ 'warn'}] %}{% endif %}\n{% if c in ['auth_locked', 'unavailable'] %}{% set attention.list\
-          \ = attention.list + [{'text': 'Hot water cloud connection', 'tone': 'bad'}] %}{% endif\
-          \ %}\n{% if c in ['unknown', 'none', ''] %}{% set attention.list = attention.list + [{'text':\
-          \ 'Hot water cloud status unknown', 'tone': 'warn'}] %}{% endif %}\n{% if s in bad %}{%\
-          \ set attention.list = attention.list + [{'text': 'Heating supervision status unknown',\
-          \ 'tone': 'warn'}] %}{% endif %}\n{% set src = states('sensor.home_energy_source') %}\n\
-          {% set src_reason = state_attr('sensor.home_energy_source', 'reason') %}\n{% set inv_ok\
-          \ = state_attr('sensor.home_energy_source', 'inverter_valid') %}\n{% set hk_ok = state_attr('sensor.home_energy_source',\
-          \ 'hk1000_valid') %}\n{% set hold_s = state_attr('sensor.home_energy_source', 'recovery_hold_remaining_s')\
-          \ | float(0) %}\n{% set night = is_state('sun.sun', 'below_horizon') %}\n{% set age = states('sensor.home_energy_data_age')\
+          \ 'on') %}{% for i in named %}{% set attention.list = attention.list + [{'path': 'bathrooms'\
+          \ if i.module | default('') in ['bathroom_fan', 'towel_rail'] else ('lights-doors' if i.module\
+          \ | default('') in ['front_door_lock', 'garage_door', 'garage_unattended_close'] or i.code\
+          \ | default('') == 'light_not_responding' else 'system'), 'text': i.message | trim('.'),\
+          \ 'tone': 'bad' if i.severity == 'critical' else 'warn'}] %}{% endfor %}\n{% if named |\
+          \ count < issues | count or not issues %}{% set attention.list = attention.list + [{'text':\
+          \ 'Tapo controller problem', 'tone': 'bad'}] %}{% endif %}{% endif %}\n{% if states('binary_sensor.tapo_smart_controller_controller_health_problem')\
+          \ in bad %}{% set attention.list = attention.list + [{'text': 'Tapo controller status unknown',\
+          \ 'tone': 'warn'}] %}{% endif %}\n{% if c in ['auth_locked', 'unavailable'] %}{% set attention.list\
+          \ = attention.list + [{'path': 'hot-water', 'text': 'Hot water cloud connection', 'tone':\
+          \ 'bad'}] %}{% endif %}\n{% if c in ['unknown', 'none', ''] %}{% set attention.list = attention.list\
+          \ + [{'path': 'hot-water', 'text': 'Hot water cloud status unknown', 'tone': 'warn'}] %}{%\
+          \ endif %}\n{% if s in bad %}{% set attention.list = attention.list + [{'path': 'hot-water',\
+          \ 'text': 'Heating supervision status unknown', 'tone': 'warn'}] %}{% endif %}\n{% set\
+          \ src = states('sensor.home_energy_source') %}\n{% set src_reason = state_attr('sensor.home_energy_source',\
+          \ 'reason') %}\n{% set inv_ok = state_attr('sensor.home_energy_source', 'inverter_valid')\
+          \ %}\n{% set hk_ok = state_attr('sensor.home_energy_source', 'hk1000_valid') %}\n{% set\
+          \ hold_s = state_attr('sensor.home_energy_source', 'recovery_hold_remaining_s') | float(0)\
+          \ %}\n{% set night = is_state('sun.sun', 'below_horizon') %}\n{% set age = states('sensor.home_energy_data_age')\
           \ | float(none) %}\n{% set health_groups = health_groups + [{'title': 'Energy measurement',\
           \ 'rows': [\n  {'label': 'Whole-house measurement',\n   'value': 'GoodWe inverter (preferred\
           \ source)' if src == 'inverter' else ('HK1000 in use: a healthy fallback, measurements\
@@ -1985,21 +2001,21 @@ views:
           \  {'label': 'Measurement age',\n   'value': ((age | round(0) | int) ~ ' s') if age is\
           \ not none else 'Unknown',\n   'tone': 'ok' if (age is not none and age <= 120) else ('warn'\
           \ if age is not none else 'idle')}\n]}] %}\n{% if src == 'no_data' %}{% set attention.list\
-          \ = attention.list + [{'text': 'No whole-house energy measurement', 'tone': 'bad'}] %}{%\
-          \ elif src in bad %}{% set attention.list = attention.list + [{'text': 'Energy measurement\
-          \ status unknown', 'tone': 'warn'}] %}{% elif age is not none and age > 900 %}{% set attention.list\
-          \ = attention.list + [{'text': 'Energy measurement is stale', 'tone': 'warn'}] %}{% endif\
-          \ %}\n\n{% set shelly_rows = [] %}\n{% set sx = states['sensor.hot_water_meter_power']\
+          \ = attention.list + [{'path': 'energy', 'text': 'No whole-house energy measurement', 'tone':\
+          \ 'bad'}] %}{% elif src in bad %}{% set attention.list = attention.list + [{'path': 'energy',\
+          \ 'text': 'Energy measurement status unknown', 'tone': 'warn'}] %}{% elif age is not none\
+          \ and age > 900 %}{% set attention.list = attention.list + [{'text': 'Energy measurement\
+          \ is stale', 'tone': 'warn'}] %}{% endif %}\n\n{% set shelly_rows = [] %}\n{% set sx =\
+          \ states['sensor.hot_water_meter_power'] %}\n{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported))\
+          \ if sx is not none else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{%\
+          \ set shelly_rows = shelly_rows + [{'label': 'Hot water meter',\n   'value': 'Unavailable'\
+          \ if sgone else ('Reporting' if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0)\
+          \ | int) ~ ' min'),\n   'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}]\
+          \ %}\n{% if sgone %}{% set attention.list = attention.list + [{'text': 'Hot water meter\
+          \ unavailable', 'tone': 'warn'}] %}{% endif %}\n\n{% set sx = states['sensor.aircon_meter_power']\
           \ %}\n{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported)) if sx is not\
           \ none else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set shelly_rows\
-          \ = shelly_rows + [{'label': 'Hot water meter',\n   'value': 'Unavailable' if sgone else\
-          \ ('Reporting' if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int) ~\
-          \ ' min'),\n   'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if\
-          \ sgone %}{% set attention.list = attention.list + [{'text': 'Hot water meter unavailable',\
-          \ 'tone': 'warn'}] %}{% endif %}\n\n{% set sx = states['sensor.aircon_meter_power'] %}\n\
-          {% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported)) if sx is not none\
-          \ else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set shelly_rows =\
-          \ shelly_rows + [{'label': 'Aircon meter',\n   'value': 'Unavailable' if sgone else ('Reporting'\
+          \ = shelly_rows + [{'label': 'Aircon meter',\n   'value': 'Unavailable' if sgone else ('Reporting'\
           \ if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int) ~ ' min'),\n  \
           \ 'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if sgone %}{%\
           \ set attention.list = attention.list + [{'text': 'Aircon meter unavailable', 'tone': 'warn'}]\

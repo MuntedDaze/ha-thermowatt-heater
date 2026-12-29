@@ -361,10 +361,15 @@ test("a fault commands nothing, even while a manual request is on, and gives the
     for (const tile of [t["Main Bathroom:fan"], t["Main Bathroom:towel"]]) {
       assert.equal(tile.look, "bad");
       assert.deepEqual(commandsOf(tile.plan), []);
-      assert.equal(tile.plan.explain.options[0].path, "bathrooms");
+      assert.equal(tile.plan.ask.options[0].path, "bathrooms");
     }
-    assert.equal(t["Main Bathroom:fan"].plan.explain.text, "The relay did not switch off.");
+    assert.match(t["Main Bathroom:fan"].plan.ask.text, /^The relay did not switch off\. Press the device's own switch/);
   }
+  // with the controller's own button, and only for a relay: it is the acknowledgement that exists already
+  const room = { ...ROOM, clear_faults: "button.clear" };
+  const withButton = (over) => mod.fanPlan({ states: { ...tileStates(over), "button.clear": st("unknown") } }, room);
+  assert.deepEqual(withButton({ "sensor.fs": st("fault_relay") }).ask.options[0].action, { domain: "button", service: "press", entity_id: "button.clear" });
+  assert.deepEqual(withButton({ "sensor.fs": st("fault_sensor") }).explain.options.map((o) => o.id), ["page"]);
   assert.deepEqual(commandsOf(tiles({ "sensor.ws": st("fault_relay") })["Main Bathroom:towel"].plan), []);
 });
 
@@ -439,4 +444,18 @@ test("Home bill: the total comes first, a credit is green, unknown is a dash, pa
   assert.match(mod.homeMoney({ rates: { shortNote: "Controller price differs." } }).note, /differs/);
   assert.equal(mod.homeMoney(null).items[0].text, "—");
   assert.match(mod.homeMoney({ rates: { reason: "tariff unverified" } }).note, /Costs withheld/);
+});
+
+test("problems: the critical ones first, every one named, and a way to each affected page", () => {
+  const model = mod.attentionModel({ items: [
+    { text: "Front door contact is offline", tone: "warn", path: "lights-doors" },
+    { text: "Ensuite fan is not following commands", tone: "bad", path: "bathrooms" },
+    { text: "Garage button battery is low", tone: "warn", path: "somewhere-else" },
+  ] });
+  const q = mod.problemQuestion(model.chips);
+  assert.equal(q.title, "3 problems, 1 critical");
+  assert.deepEqual(q.text.split("\n"), ["Critical: Ensuite fan is not following commands", "Front door contact is offline", "Garage button battery is low"]);
+  assert.deepEqual(q.options, [{ label: "Open Bathrooms", path: "bathrooms" }, { label: "Open Lights & Doors", path: "lights-doors" }, { label: "Open System", path: "system" }]);
+  assert.equal(mod.problemQuestion(model.chips.slice(0, 1)).title, "1 problem");
+  assert.deepEqual(mod.attentionModel({ items: [] }), { state: "ok", chips: [] });
 });

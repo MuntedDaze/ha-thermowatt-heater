@@ -276,6 +276,10 @@ def test_home_is_one_tablet_fitted_card_in_a_panel_view(home):
         "tank",
         "age",
         "mode",
+        "control",
+        "fault",
+        "override",
+        "boost",
         "heater_mode",
         "target",
         "element",
@@ -290,11 +294,15 @@ def test_home_is_one_tablet_fitted_card_in_a_panel_view(home):
         card["health"]["path"],
     } <= paths
     text = json.dumps({k: v for k, v in card.items() if k not in ("health", "status")})
-    # the towel popup's "cancel drying" is the only controller button Home knows about
+    # the towel popup's "cancel drying" is the only everyday controller button Home knows about
     for name in ("main_bathroom", "ensuite"):
         cancel = f"button.tapo_smart_controller_{name}_towel_rail_cancel_drying_schedule"
         assert text.count(cancel) == 1
         text = text.replace(cancel, "")
+    # and, for each bathroom, the acknowledgement of a relay fault that the controller already has
+    clear = "button.tapo_smart_controller_clear_all_faults"
+    assert text.count(clear) == 2
+    text = text.replace(clear, "")
     for detail in ("humidity", "temperature", "bottom_temperature", "next_cloud_poll", "button."):
         assert detail not in text, detail
     # large display cards: no graphs, entity lists or markdown crowd the main screen
@@ -2442,6 +2450,29 @@ def test_system_page_names_the_tapo_device_and_the_reason(home):
     old = {"message": "Sensor offline", "severity": "warning", "code": "x"}
     assert items([old]) == [("Tapo controller problem", "bad")]
     assert items(None) == [("Tapo controller problem", "bad")]
+
+
+def test_each_problem_leads_to_the_page_of_the_affected_device(home):
+    problem = "binary_sensor.tapo_smart_controller_controller_health_problem"
+    warnings = "sensor.tapo_smart_controller_active_health_warnings"
+    issues = [
+        {**_issue("Ensuite fan is not following commands.", "critical"), "module": "bathroom_fan"},
+        {**_issue("Front door contact is offline."), "module": "front_door_lock"},
+        {**_issue("Porch light does not respond."), "code": "light_not_responding"},
+        {**_issue("Garage button battery is low."), "module": "system", "code": "battery_low"},
+    ]
+    state = {"state": "4", "attributes": {"issues": issues}}
+    fault = "sensor.thermann_shadow_controller_fault"
+    model = system_model(home, **{problem: "on", warnings: state, fault: "publish_failed"})
+    assert [i["path"] for i in model["attention"]] == [
+        "hot-water",
+        "bathrooms",
+        "lights-doors",
+        "lights-doors",
+        "system",
+    ]
+    paths = {v["path"] for v in home[0]["views"]}
+    assert {i["path"] for i in model["attention"]} <= paths
 
 
 def test_batteries_and_sensors_are_reported_once_by_the_tapo_controller(home):

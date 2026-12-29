@@ -216,6 +216,17 @@ async function main() {
         await tile("light.living_room_light").click();
         await assertCall("tapo_smart_controller.household_light", "light.living_room_light");
         expect((await calls())[0].data.on).toBe(true);
+        // once the controller confirms it, a message says when automatic control resumes and offers to change that
+        const lampSensor = "sensor.tapo_smart_controller_lamps_automation";
+        const before = await page.evaluate((id) => document.querySelector("home-assistant").hass.states[id], lampSensor);
+        const byHand = { on: true, hold: "next_change", until: null, source: "dashboard", waiting_for_room: false };
+        await setState(lampSensor, before.state, { ...before.attributes, lights: before.attributes.lights.map((l) => (l.entity_id === "light.living_room_light" ? { ...l, override: byHand } : l)) });
+        await expect(page.getByText(/Living room light stays on until/).first()).toBeVisible();
+        await page.screenshot({ path: `${output}/light-message-${name}.png` });
+        await page.getByRole("button", { name: "Change", exact: true }).click();
+        await expect(page.locator("[data-tw-sheet] [role=dialog]")).toContainText("Living room light");
+        await page.keyboard.press("Escape");
+        await setState(lampSensor, before.state, before.attributes);
         // doors are monitoring only: a tap opens their page and commands nothing
         await clear();
         await tile("door:garage").click();
@@ -398,14 +409,23 @@ async function main() {
         await expect(action("Automatic heating: not available")).toBeDisabled();
         await accept(action("Acknowledge controller fault"), "button.press", acknowledge);
         // two problems at once on Home: the worst by name, the rest counted, and a tap opens the System page
-        const problems = [{ message: "Front door contact is offline.", severity: "warning", device: "Front door contact", code: "sensor_unavailable" }];
+        const problems = [{ message: "Front door contact is offline.", severity: "warning", device: "Front door contact", module: "front_door_lock", code: "contact_unavailable" }];
         await setState("binary_sensor.tapo_smart_controller_controller_health_problem", "on");
         await setState("sensor.tapo_smart_controller_active_health_warnings", "1", { issues: problems });
         await go("home");
         const system = page.locator("thermowatt-attention-strip .zone.sys");
-        await expect(system).toContainText(/Heating control problem\s*\+\d more/);
+        const faults = page.locator("thermowatt-attention-strip [data-problems]");
+        await expect(faults).toContainText(/Heating control problem\s*\+\d more/);
         await expect(system).toHaveAttribute("aria-label", /Front door contact is offline/);
         await page.screenshot({ path: `${output}/home-problems-${name}.png` });
+        // the problems open their details and lead to the affected page; "System" goes straight to its page
+        await faults.click();
+        await expect(confirm()).toContainText("Critical: Heating control problem");
+        await expect(confirm()).toContainText("Front door contact is offline");
+        await page.screenshot({ path: `${output}/problem-details-${name}.png` });
+        await confirm().getByRole("button", { name: "Open Lights & Doors", exact: true }).click();
+        await expect(page).toHaveURL(`${base}/lights-doors`);
+        await go("home");
         await system.click();
         await expect(page).toHaveURL(`${base}/system`);
         await setState("binary_sensor.tapo_smart_controller_controller_health_problem", "off");
@@ -446,6 +466,18 @@ async function main() {
         await page.getByRole("button", { name: "More: Garage door: alert after" }).click();
         await expect.poll(calls).toHaveLength(1);
         expect((await calls())[0].data).toEqual({ automation: "doors", delays: { garage_door: 11 } });
+        await clear();
+        // switching the alerts off says what is lost, and keeping them sends nothing
+        await page.getByRole("switch", { name: "Alert when left open" }).click();
+        await expect(confirm()).toContainText("Nobody will be told");
+        await page.screenshot({ path: `${output}/door-alerts-off-${name}.png` });
+        await confirm().getByRole("button", { name: "Keep the alerts" }).click();
+        await expect(confirm()).toHaveCount(0);
+        expect(await calls()).toEqual([]);
+        await page.getByRole("switch", { name: "Alert when left open" }).click();
+        await confirm().getByRole("button", { name: "Turn alerts off" }).click();
+        await expect.poll(calls).toHaveLength(1);
+        expect((await calls())[0].data).toEqual({ automation: "doors", enabled: false });
         await clear();
         await page.getByRole("switch", { name: "24-hour monitoring", exact: true }).click();
         await assertCall("tapo_smart_controller.household_watch_doors");

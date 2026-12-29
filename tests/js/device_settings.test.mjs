@@ -67,7 +67,9 @@ const service = (name, data) => ({ domain: "tapo_smart_controller", service: `ho
 test("a light's mode says whether it follows its schedule, is counting down, or was changed by hand", () => {
   const hass = home();
   const mode = (id, h = hass) => mod.lightMode(h, household, id, NOW);
-  assert.deepEqual(mode("light.lamp_a"), { kind: "auto", text: "Auto" });
+  assert.deepEqual(mode("light.lamp_a"), { kind: "auto", text: "Scheduled" });
+  assert.deepEqual(mode("switch.drive"), { kind: "auto", text: "Auto" }); // it follows activity
+  assert.deepEqual(mode("switch.drive", home({}, { outside: { suspended: true, lights: [lamp("switch.drive")] } })), { kind: "paused", text: "Paused" });
   assert.deepEqual(mode("light.lamp_b"), { kind: "manual", text: "Manual to Thu 05:30" });
   assert.deepEqual(mode("switch.porch"), { kind: "timed", text: "Off in 2m" });
   assert.deepEqual(mode("switch.toilet"), { kind: "manual", text: "By hand" });
@@ -255,18 +257,18 @@ test("bathroom popups show the controller's view of the room and offer what the 
 });
 
 test("tank, mode, target, element and tariff are shown as published, in household time", () => {
-  const status = { tariff: "sensor.t", price: "sensor.p", next_change: "sensor.n", tank: "sensor.k", age: "sensor.a", mode: "sensor.m", target: "sensor.g", heater_mode: "sensor.h", element: "sensor.e", tank_path: "hot-water", tariff_path: "energy" };
-  const states = { "sensor.t": st("off_peak"), "sensor.p": st("0.1702"), "sensor.n": st("2026-12-02T20:00:00+00:00"), "sensor.k": st("56.4"), "sensor.a": st("7"), "sensor.m": st("automatic"), "sensor.g": st("62"), "sensor.h": st("Manual"), "sensor.e": st("off") };
+  const status = { tariff: "sensor.t", price: "sensor.p", next_change: "sensor.n", tank: "sensor.k", age: "sensor.a", mode: "sensor.m", control: "sensor.c", fault: "sensor.x", override: "sensor.o", boost: "sensor.b", target: "sensor.g", heater_mode: "sensor.h", element: "sensor.e", tank_path: "hot-water", tariff_path: "energy" };
+  const states = { "sensor.t": st("off_peak"), "sensor.p": st("0.1702"), "sensor.n": st("2026-12-02T20:00:00+00:00"), "sensor.k": st("56.4"), "sensor.a": st("7"), "sensor.m": st("automatic"), "sensor.c": st("normal_storage_62"), "sensor.x": st("none"), "sensor.b": st("Waiting"), "sensor.g": st("62"), "sensor.h": st("Manual"), "sensor.e": st("off") };
   const facts = () => mod.statusFacts({ states }, status, NOW);
   // the target is what was asked for; whether the element heats is a separate, measured fact
-  assert.deepEqual(facts().map((f) => [f.text, f.path]), [["56° · Auto · set 62° · element off", "hot-water"], ["Off-peak 17c to Thu 07:00", "energy"]]);
+  assert.deepEqual(facts().map((f) => [f.text, f.path]), [["56° · Daytime heating · set 62° · element off", "hot-water"], ["Off-peak 17c to Thu 07:00", "energy"]]);
   states["sensor.e"] = st("on");
   states["sensor.m"] = st("guest");
-  assert.equal(facts()[0].text, "56° · Override · set 62° · heating");
+  assert.equal(facts()[0].text, "56° · Manual override · set 62° · heating");
   states["sensor.e"] = st("unavailable"); // no meter reading: nothing is claimed about the element
   states["sensor.h"] = st("off");
   states["sensor.m"] = st("disabled");
-  assert.equal(facts()[0].text, "56° · Auto off · heater off");
+  assert.equal(facts()[0].text, "56° · Automatic off");
   states["sensor.a"] = st("80");
   assert.deepEqual([facts()[0].text.slice(0, 14), facts()[0].tone], ["56° 80 min ago", "warn"]);
   states["sensor.a"] = st("300");
@@ -367,7 +369,7 @@ test("any schedule name works, and watching doors counts even with the schedules
   for (const name of ["None", "Unknown", "unavailable"]) {
     const hass = home();
     hass.states["sensor.lamps"].state = name;
-    assert.equal(mod.lightMode(hass, household, "light.lamp_a", NOW).text, "Auto", name);
+    assert.equal(mod.lightMode(hass, household, "light.lamp_a", NOW).text, "Scheduled", name);
   }
   assert.equal(mod.doorsHint(home({}, { doors: { enabled: false, watch_until: at(3600) } }), household, NOW), "Alert until 20:15");
 });
@@ -386,4 +388,57 @@ test("a tank reading without a known age is not shown as current", () => {
   const states = { "sensor.k": st("56.4"), "sensor.a": st("unavailable") };
   const [fact] = mod.statusFacts({ states }, { tank: "sensor.k", age: "sensor.a" }, NOW);
   assert.deepEqual([fact.text, fact.tone], ["56° (age unknown)", "warn"]);
+});
+
+test("the hot water mode is the controller's own state, in words", () => {
+  const status = { control: "sensor.c", mode: "sensor.m", fault: "sensor.x", override: "sensor.o", boost: "sensor.b", tariff: "sensor.t" };
+  const mode = (control, more = {}, now = NOW) => mod.hotWaterMode({ states: { "sensor.c": st(control), "sensor.m": st("automatic"), "sensor.x": st("none"), "sensor.b": st("Waiting"), "sensor.t": st("off_peak"), ...more } }, status, now);
+  const NIGHT = Date.parse("2026-12-02T14:00:00Z"); // 01:00 in Hobart
+  assert.equal(mode("baseline_45", {}, NIGHT).text, "Overnight baseline");
+  assert.equal(mode("baseline_45").text, "Baseline"); // a weekend afternoon can also hold the baseline
+  assert.equal(mode("normal_storage_62").text, "Daytime heating");
+  assert.equal(mode("normal_storage_62", { "sensor.b": st("ACTIVE") }).text, "Solar boost");
+  assert.equal(mode("storage_70").text, "Solar boost");
+  assert.equal(mode("parked", { "sensor.t": st("peak") }).text, "Peak standby");
+  assert.equal(mode("parked").text, "Standby");
+  assert.equal(mode("confirming").text, "Changing");
+  const override = (source) => ({ "sensor.m": st("guest"), "sensor.o": st("active", { active: { source } }) });
+  assert.equal(mode("normal_storage_62", override("immediate")).text, "Manual override");
+  assert.equal(mode("normal_storage_62", override("scheduled")).text, "Scheduled override");
+  assert.equal(mode("parked", { "sensor.m": st("holiday") }).text, "Holiday");
+  assert.deepEqual(mode("protective_pause"), { text: "Protective pause", tone: "warn" });
+  assert.deepEqual(mode("disabled", { "sensor.m": st("disabled") }), { text: "Automatic off", tone: "warn" });
+  assert.deepEqual(mode("owner_override"), { text: "On hold", tone: "warn" });
+  for (const fault of [mode("fault_locked"), mode("parked", { "sensor.x": st("publish_failed") })]) assert.deepEqual(fault, { text: "Fault", tone: "bad" });
+  assert.deepEqual(mode("unavailable"), { text: "Mode unknown", tone: "warn" }); // never guessed
+  assert.equal(mod.hotWaterMode({ states: {} }, {}), null);
+});
+
+test("switching off or pausing door alerts says what is lost; switching them on asks nothing", () => {
+  const model = doorPopup(home());
+  const off = rowById(model, "enabled").set(false);
+  assert.match(off.confirm, /Nobody will be told.*no phone message and no hub alarm/);
+  assert.deepEqual([off.confirm_title, off.confirm_label, off.cancel_label], ["Turn door alerts off?", "Turn alerts off", "Keep the alerts"]);
+  assert.deepEqual(off.data, { automation: "doors", enabled: false });
+  assert.equal(rowById(model, "enabled").set(true).confirm, undefined);
+  const pause = rowById(model, "pause").set("1440");
+  assert.match(pause.confirm, /until the pause ends/);
+  assert.deepEqual(pause.data, { automation: "doors", minutes: 1440 });
+  assert.equal(rowById(model, "pause").set("").confirm, undefined);
+  assert.match(rowById(doorPopup(home({}, { doors: { watch_until: at(3600) } })), "enabled").set(false).confirm, /24-hour monitoring goes on/);
+  assert.equal(rowById(light(home(), "light.lamp_a"), "enabled").set(false).confirm, undefined); // a lamp protects nothing
+});
+
+test("a schedule's own off-delay is part of its description", () => {
+  assert.match(mod.scheduleLine(schedule("x", "X", "motion", time("21:00"), time("06:00"), { delay_minutes: 5 })), /^On with movement, off after 5 min · /);
+});
+
+test("when a change by hand ends is said the same way everywhere", () => {
+  const view = mod.householdView(home(), household, "outside");
+  const until = (held) => mod.heldUntil(view, { waiting_for_room: false, until: null, ...held }, NOW);
+  assert.equal(until({ hold: "duration", until: at(1800) }), "until 19:45");
+  assert.equal(until({ hold: "next_event" }), "until the next movement or door");
+  assert.equal(until({ hold: "next_event", waiting_for_room: true }), "until the room has been empty for 30 seconds");
+  assert.equal(until({ hold: "next_change" }), "until Thu 05:30");
+  assert.equal(until({ hold: "manual" }), "until you resume it");
 });

@@ -386,6 +386,7 @@ def seed(hass):
         "Current import price": "0.1702",
         "Next tariff change": (now + timedelta(hours=5)).isoformat(),
         "Hot water measured element state": "off",
+        "Automatic control state": "normal_storage_62",
     }
     for custom in (True, False):
         _, ent = build.build_dashboard(custom=custom)

@@ -930,3 +930,21 @@ test("a bathroom shows the shower, then the drying, and the last fan run when th
   assert.equal(mod.lastFanRun(status({}), now), null); // Controller 0.4.4
   assert.equal(mod.lastFanRun(undefined, now), null);
 });
+
+test("after a light was switched by hand: how long it stays so, with one press to change it", async () => {
+  mod.clearPending();
+  const said = [];
+  const view = { automation: "lamps", enabled: true, blocked: null, schedules: [], next_change: { at: "2099-01-01T00:00:00Z" }, lights: [{ entity_id: "light.a", override: null }] };
+  const states = { "light.a": st("on"), "sensor.lamps": { state: "Evening", attributes: view } };
+  const card = {
+    isConnected: true, dispatchEvent: (e) => said.push(e.detail),
+    _hass: { states, callService: async () => void (view.lights[0].override = { on: false, hold: "next_change", until: null, source: "dashboard", waiting_for_room: false }) },
+  };
+  await mod.runPlan(card, (hass) => mod.lightPlan(hass, { lamps: "sensor.lamps" }, "light.a", "Dining light"));
+  assert.equal(said.length, 0); // never before the controller has confirmed it
+  await new Promise((done) => setTimeout(done, 700));
+  assert.match(said[0].message, /^Dining light stays off until 1 Jan \d\d:\d\d\.$/);
+  assert.equal(said[0].action.text, "Change");
+  assert.equal(said.length, 1);
+  mod.clearPending();
+});
