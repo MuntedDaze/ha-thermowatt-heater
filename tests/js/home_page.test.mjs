@@ -324,16 +324,18 @@ test("adding a run to a fan that is already running asks first, and an automatic
 test("old, failed or previous-day money is never shown as current", () => {
   const now = Date.UTC(2026, 11, 2, 3, 0);
   const dayStart = mod.startOfLocalDay(now, "Australia/Hobart");
-  const result = { dayStart, today: { importCost: 2, exportCredit: 1, net: -1, importKwh: 5, exportKwh: 2, missingHours: 10, importMissing: 10, exportMissing: 0 }, yesterday: { net: 0.5, missingHours: 24 } };
+  const result = { dayStart, today: { importCost: 2, exportCredit: 1, energy: 1, total: 2.7, supply: { total: 1.7 }, importKwh: 5, exportKwh: 2, missingHours: 10, importMissing: 10, exportMissing: 0 }, yesterday: { total: 0.5, missingHours: 24 } };
   const view = (extra) => mod.moneyView(result, { now, loadedAt: now - 60e3, timeZone: "Australia/Hobart", ...extra });
   const fresh = view();
-  assert.equal(fresh.items[0].text, "−$2.00");
+  assert.equal(fresh.items[0].text, "$2.70");
   assert.match(fresh.items[0].sub, /10 h missing/);
-  assert.doesNotMatch(fresh.items[1].sub, /missing/);
-  assert.equal(fresh.items[3].sub, "24 h missing");
+  assert.match(fresh.items[1].sub, /10 h missing/);
+  assert.doesNotMatch(fresh.items[2].sub, /missing/);
+  assert.deepEqual(fresh.yesterday, { text: "$0.50", cls: "", missing: 24 });
   assert.match(view({ failed: true }).note, /refresh failed; figures from \d\d:\d\d/);
   for (const stale of [view({ loadedAt: now - 16 * 60e3 }), view({ now: dayStart + 25 * 3600e3, loadedAt: dayStart + 25 * 3600e3 })]) {
     assert.ok(stale.items.every((i) => i.text === "—"));
+    assert.equal(stale.yesterday, null);
     assert.match(stale.note, /not updated since/);
   }
 });
@@ -348,18 +350,16 @@ test("door tiles are monitoring only and never claim a lock", () => {
   assert.ok(!/lock/i.test(JSON.stringify([x["door:garage"], x["door:front"]])));
 });
 
-test("Home money: spent is red and negative, earned green, unknown a dash, partial labelled", () => {
+test("Home bill: the total comes first, a credit is green, unknown is a dash, partial is labelled", () => {
   const m = mod.homeMoney({
-    today: { importCost: 2.5, importKwh: 12, exportCredit: 3, exportKwh: 30, net: 0.5, missingHours: 0 },
-    yesterday: { importCost: 4, importKwh: 20, exportCredit: null, exportKwh: null, net: null, missingHours: 2 },
+    today: { importCost: 2.5, importKwh: 12, exportCredit: 3, exportKwh: 30, energy: -0.5, supply: { total: 1.723469, assumed: false }, total: 1.223469, missingHours: 0 },
+    yesterday: { importCost: 4, importKwh: 20, exportCredit: null, exportKwh: null, energy: null, supply: { total: 1.723469 }, total: null, missingHours: 2 },
     rates: { reason: null, exportReason: null },
   });
-  assert.deepEqual(m.items.map((i) => [i.id, i.text, i.cls]), [["import", "−$2.50", "neg"], ["export", "+$3.00", "pos"], ["net", "+$0.50", "pos"], ["yesterday", "—", ""]]);
-  assert.match(m.items[3].sub, /2 h missing/);
+  assert.deepEqual(m.items.map((i) => [i.id, i.text, i.cls]), [["total", "$1.22", ""], ["import", "$2.50", ""], ["export", "−$3.00", "pos"], ["supply", "$1.72", ""]]);
+  assert.equal(m.items[0].label, "Estimated bill today");
+  assert.deepEqual(m.yesterday, null); // an unknown total is not shown as a figure
   assert.match(mod.homeMoney({ rates: { shortNote: "Controller price differs." } }).note, /differs/);
-  const withSupply = mod.homeMoney({ today: { importCost: 2.5, exportCredit: 3, net: 0.5 }, supply: { total: 1.723469, days: 1, assumed: false } });
-  assert.deepEqual(withSupply.total, { text: "−$1.22", cls: "neg" }); // net energy minus one day's supply
-  assert.equal(mod.homeMoney({ today: { net: null }, supply: { total: 1.7 } }).total, null);
   assert.equal(mod.homeMoney(null).items[0].text, "—");
   assert.match(mod.homeMoney({ rates: { reason: "tariff unverified" } }).note, /Costs withheld/);
 });

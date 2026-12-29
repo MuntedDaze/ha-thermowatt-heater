@@ -505,10 +505,7 @@ export function askTariff(initial) {
   });
 }
 
-/**
- * Today's and yesterday's import cost, export credit and net for the Home page, from the same statistics, buckets,
- * rates and `periodCost` as the Energy page.
- */
+/** Today's and yesterday's bill for the Home page, from the same statistics, prices and `billFor` as the Energy page. */
 export async function loadHouseCost(hass, config, now = Date.now()) {
   const timeZone = config.timezone || DEFAULT_TIMEZONE;
   const dayStart = startOfLocalDay(now, timeZone);
@@ -517,10 +514,9 @@ export async function loadHouseCost(hass, config, now = Date.now()) {
   const rates = resolveRates(hass.states || {}, tariff.config, now, timeZone);
   const house = await loadHouseBuckets(hass, config, yesterday, now);
   const period = (from, to) =>
-    periodCost({ importBuckets: house.import, exportBuckets: house.export, from, to, now, tariff: config.tariff, rates: rates.rates, exportRates: rates.exportRates, timeZone });
-  const tomorrow = shiftDay(now, 1, timeZone);
-  const supply = supplyCharge(tariff.config.daily_supply_charge, dayStart, tomorrow, now, timeZone);
-  return { today: period(dayStart, tomorrow), yesterday: period(yesterday, dayStart), rates, supply, tariffError: tariff.error, generatedAt: now, dayStart };
+    billFor({ importBuckets: house.import, exportBuckets: house.export, from, to, now, tariff: config.tariff, rates: rates.rates, exportRates: rates.exportRates, supplySchedule: tariff.config.daily_supply_charge, timeZone });
+  const today = period(dayStart, shiftDay(now, 1, timeZone));
+  return { today, yesterday: period(yesterday, dayStart), rates, supply: today.supply, tariffError: tariff.error, generatedAt: now, dayStart };
 }
 
 /** Solar used directly today: the package figure, only while the package says its daily meters are complete. */
@@ -2158,21 +2154,26 @@ export function statusFacts(hass, status, now = Date.now(), timeZone = DEFAULT_T
   return facts;
 }
 
-/** The four money figures of the Home page. Money spent is negative; a value that cannot be known is a dash. */
+/** The Home page's bill: today's estimated total first, then what it is made of. Unknown is a dash, never zero. */
 export function homeMoney(result) {
   const today = result?.today;
   const yesterday = result?.yesterday;
   const part = (hours) => (hours > 0 ? ` · ${hours} h missing` : "");
   const kwh = (value) => (value === null || value === undefined ? "no data" : `${value.toFixed(value < 10 ? 2 : 1)} kWh`);
-  const item = (id, label, value, assumed, sub) => ({ id, label, text: fmtSigned(value, assumed), cls: moneyClass(value), sub });
-  const total = today && today.net !== null && result.supply ? today.net - result.supply.total : null;
+  const item = (id, label, value, assumed, sub) => ({ id, label, text: fmtBill(value, assumed), cls: billClass(value), sub });
+  const supply = today?.supply ?? null;
+  const energyOnly = Boolean(today) && !supply; // no supply charge configured: never called a bill
+  const main = !today ? null : energyOnly ? today.energy : today.total;
+  const waiting = Boolean(today?.supplyOnly);
+  const soFar = waiting ? "supply charge only so far" : main !== null && Math.round(main * 100) < 0 ? "in credit so far" : "so far";
+  const before = yesterday ? (energyOnly ? yesterday.energy : yesterday.total) : null;
   return {
-    total: total === null ? null : { text: fmtSigned(total, today.assumed || result.supply.assumed), cls: moneyClass(total) },
+    yesterday: before === null || before === undefined ? null : { text: fmtBill(before, yesterday.totalAssumed), cls: billClass(before), missing: yesterday.missingHours || 0 },
     items: [
-      item("import", "Import cost", today && today.importCost !== null ? -today.importCost : null, today?.importAssumed, today ? `${kwh(today.importKwh)}${part(today.importMissing)}` : "loading"),
-      item("export", "Export credit", today ? today.exportCredit : null, today?.exportAssumed, today ? `${kwh(today.exportKwh)}${part(today.exportMissing)}` : "loading"),
-      item("net", "Net today", today ? today.net : null, today?.assumed, today ? `so far${part(today.missingHours)}` : "loading"),
-      item("yesterday", "Net yesterday", yesterday ? yesterday.net : null, yesterday?.assumed, yesterday ? (yesterday.missingHours > 0 ? `${yesterday.missingHours} h missing` : "full day") : "loading"),
+      item("total", energyOnly ? "Energy cost today" : "Estimated bill today", main, today?.totalAssumed, today ? `${soFar}${part(today.missingHours)}` : "loading"),
+      item("import", "Import", today ? today.importCost : null, today?.importAssumed, today ? (waiting ? "no reading yet" : `${kwh(today.importKwh)}${part(today.importMissing)}`) : "loading"),
+      item("export", "Export credit", today && today.exportCredit !== null ? -today.exportCredit : null, today?.exportAssumed, today ? (waiting ? "no reading yet" : `${kwh(today.exportKwh)}${part(today.exportMissing)}`) : "loading"),
+      item("supply", "Supply", supply ? supply.total : null, supply?.assumed, today ? (supply ? "full day" : "not set") : "loading"),
     ],
     note: result?.rates?.reason
       ? `Costs withheld: ${result.rates.reason}.`
@@ -2236,12 +2237,14 @@ const HOME_CSS = `
   .h ha-icon{--mdc-icon-size:calc(var(--u)*1.7);color:var(--primary-color);flex:none}
   .t{flex:1;min-width:0;font-size:max(12.5px,calc(var(--u)*1.05));font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .hint{font-size:max(12px,calc(var(--u)*.98));color:var(--secondary-text-color);white-space:nowrap}
-  .hint b{font-weight:600;color:var(--primary-text-color)}.hint b.neg{color:var(--error-color,#e53935)}.hint b.pos{color:var(--success-color,#43a047)}
+  .hint b{font-weight:600;color:var(--primary-text-color)}.hint b.pos{color:var(--success-color,#43a047)}
   .figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:calc(var(--u)*.6)}
   .fig{min-width:0}
+  .figs{grid-template-columns:minmax(0,1.45fr) repeat(3,minmax(0,1fr))}
+  .fig.main .k{color:var(--primary-text-color);font-weight:600}.fig.main .v{font-size:max(24px,calc(var(--u)*2.35));line-height:1.05}
   .fig .k{font-size:max(12px,calc(var(--u)*1));color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .fig .v{font-size:max(19px,calc(var(--u)*1.85));font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--primary-text-color);white-space:nowrap}
-  .fig .v.neg{color:var(--error-color,#e53935)}.fig .v.pos{color:var(--success-color,#43a047)}
+  .fig .v.pos{color:var(--success-color,#43a047)}
   .fig .s{font-size:max(11.5px,calc(var(--u)*.95));color:var(--secondary-text-color);line-height:1.25}
   .warn{font-size:max(12px,calc(var(--u)*1));color:var(--warning-color,#fb8c00);line-height:1.3}
   .tg{display:flex;flex-direction:column;gap:calc(var(--u)*.35);min-height:0;flex:1 1 auto}
@@ -2440,7 +2443,7 @@ class ThermowattHomePage extends BaseUi {
     if (c.weather && c.weather.entity) this._kids.push(this._kid("thermowatt-weather-card", { timezone: c.timezone, days: 7, ...c.weather }, wx));
     else wx.insertAdjacentHTML("afterbegin", '<ha-card class="pg"><div class="empty">Weather is not configured.</div></ha-card>');
     if (c.cost) {
-      root.getElementById("c-cost").insertAdjacentHTML("beforeend", `<ha-card class="pg money" id="money" data-nav="${escapeHtml(c.cost.path || "energy")}" tabindex="0" role="link" aria-label="Grid money. Open the Energy page"></ha-card>`);
+      root.getElementById("c-cost").insertAdjacentHTML("beforeend", `<ha-card class="pg money" id="money" data-nav="${escapeHtml(c.cost.path || "energy")}" tabindex="0" role="link" aria-label="Electricity bill. Open the Energy page"></ha-card>`);
     }
     if (c.health && c.health.template) this._kids.push(this._kid("thermowatt-attention-strip", { template: c.health.template, path: c.health.path }, root.getElementById("c-strip")));
     if (!this._wired) {
@@ -2551,8 +2554,8 @@ class ThermowattHomePage extends BaseUi {
     if (this._keys.money === key) return;
     this._keys.money = key;
     card.innerHTML =
-      `<div class="h">${iconHtml("mdi:cash-multiple")}<div class="t">Grid money${model.total ? " · energy only" : ""}</div>${model.total ? `<span class="hint" data-money="total">Today with supply <b class="${model.total.cls}">${escapeHtml(model.total.text)}</b> ›</span>` : '<span class="hint">variable energy only ›</span>'}</div>` +
-      `<div class="figs">${model.items.map((i) => `<div class="fig" data-money="${i.id}"><div class="k">${escapeHtml(i.label)}</div><div class="v ${i.cls}">${escapeHtml(i.text)}</div><div class="s">${escapeHtml(i.sub)}</div></div>`).join("")}</div>` +
+      `<div class="h">${iconHtml("mdi:cash-multiple")}<div class="t">Electricity bill</div><span class="hint" data-money="yesterday">${model.yesterday ? `Yesterday <b class="${model.yesterday.cls}">${escapeHtml(model.yesterday.text)}</b>${model.yesterday.missing ? ` (${model.yesterday.missing} h missing)` : ""} ` : ""}›</span></div>` +
+      `<div class="figs">${model.items.map((i) => `<div class="fig${i.id === "total" ? " main" : ""}" data-money="${i.id}"><div class="k">${escapeHtml(i.label)}</div><div class="v ${i.cls}">${escapeHtml(i.text)}</div><div class="s">${escapeHtml(i.sub)}</div></div>`).join("")}</div>` +
       (model.note ? `<div class="warn">${escapeHtml(model.note)}</div>` : "");
     this._fit();
   }
@@ -3582,6 +3585,7 @@ const DE_CSS = `
   table.cost td.none{text-align:left;color:var(--secondary-text-color);font-size:13px;white-space:normal}
   table.cost .money{font-size:15.5px;font-weight:600;color:var(--primary-text-color)}
   .money.neg{color:var(--error-color,#e53935)}.money.pos{color:var(--success-color,#43a047)}
+  table.cost td.saved .money{font-weight:500;color:var(--secondary-text-color)}
   table.cost .money.neg{color:var(--error-color,#e53935)}table.cost .money.pos{color:var(--success-color,#43a047)}
   .toggle{display:flex;gap:6px}
   .toggle button{all:unset;cursor:pointer;font-size:14px;padding:5px 14px;border:1px solid var(--divider-color,#555);border-radius:999px;color:var(--primary-text-color)}
@@ -3943,7 +3947,7 @@ function balanceHtml(s, view, compact) {
  * Periods. Every period boundary is a LOCAL midnight (Australia/Hobart, daylight saving included: a day can be 23 or
  * 25 hours). The statistics are hourly, so energy is only ever summed over whole hours.
  * ---------------------------------------------------------------------------------------------- */
-export const ENERGY_PERIODS = ["last24", "today", "yesterday", "week", "month", "lastmonth"];
+export const ENERGY_PERIODS = ["last24", "today", "yesterday", "week", "month", "lastmonth", "custom"];
 export const DEVICE_PERIODS = ["today", "yesterday", "week", "month", "lastmonth", "custom"];
 
 const isoDay = /^\d{4}-\d{2}-\d{2}$/;
@@ -3974,6 +3978,10 @@ export function periodBounds(key, now, tz = DEFAULT_TIMEZONE, custom = null) {
       return { from: monthStart, to: shiftMonth(now, 1, tz), label: monthLabel(now, tz).split(" ")[0], live: true };
     case "lastmonth":
       return { from: shiftMonth(now, -1, tz), to: monthStart, label: "Last month", live: false };
+    case "year": {
+      const { year } = zonedParts(now, tz);
+      return { from: localMidnight(year, 1, 1, tz), to: localMidnight(year + 1, 1, 1, tz), label: "This year", live: true };
+    }
     case "custom": {
       if (!custom || !isoDay.test(String(custom.from)) || !isoDay.test(String(custom.to))) return null;
       const [fy, fm, fd] = custom.from.split("-").map(Number);
@@ -4123,6 +4131,68 @@ export function supplyCharge(schedule, from, to, now = Date.now(), timeZone = DE
   return out;
 }
 
+/**
+ * One period as an electricity bill: import charges − export credit + daily supply charges. Costs are positive and a
+ * negative total is a credit. Every bill figure on every page comes from here.
+ *  - A supply charge is counted in full from the start of each day, once per calendar day.
+ *  - Where recording began inside the period, supply is counted from that day too (`recordedFrom`), so a fixed charge is
+ *    never set against days without energy figures. A gap after that is `missingHours`: its energy is left out and said.
+ *  - In the first minutes of a day there is no energy record yet: the bill is the supply charge alone (`supplyOnly`).
+ *  - `avoided` is what solar used directly would have cost from the grid. It is a saving, never part of the bill.
+ */
+export function billFor({ importBuckets, exportBuckets, solarBuckets = null, from, to, now = Date.now(), tariff, rates, exportRates, supplySchedule, timeZone = DEFAULT_TIMEZONE }) {
+  const cost = periodCost({ importBuckets, exportBuckets, from, to, now, tariff, rates, exportRates, timeZone });
+  const began = (buckets) => (buckets && buckets.length ? buckets.reduce((first, b) => (b.unallocated ? first : Math.min(first, b.start)), Infinity) : Infinity);
+  const first = Math.max(began(importBuckets), began(exportBuckets));
+  const late = Number.isFinite(first) && first > from && first < Math.min(to, now);
+  const recordedFrom = late && coverage(importBuckets, from, first, now).expected > 0 ? first : null;
+  let missingHours = cost.missingHours;
+  if (recordedFrom !== null) {
+    missingHours = Math.max(...[importBuckets, exportBuckets].map((buckets) => {
+      const c = coverage(buckets, recordedFrom, to, now - COMPILE_LAG_MS);
+      return c.expected - c.present;
+    }));
+  }
+  const supply = supplyCharge(supplySchedule, recordedFrom === null ? from : startOfLocalDay(recordedFrom, timeZone), to, now, timeZone);
+  const waiting = Boolean(importBuckets && exportBuckets && rates && exportRates) && cost.importKwh === null && cost.exportKwh === null &&
+    now >= from && coverage(importBuckets, from, to, now - COMPILE_LAG_MS).expected === 0;
+  const energy = cost.net === null ? null : -cost.net;
+  const total = supply === null ? null : energy !== null ? energy + supply.total : waiting ? supply.total : null;
+  return {
+    ...cost,
+    missingHours,
+    energy,
+    supply,
+    total,
+    totalAssumed: cost.assumed || Boolean(supply && supply.assumed),
+    supplyOnly: waiting && total !== null,
+    recordedFrom,
+    avoided: solarBuckets && exportBuckets ? avoidedCost({ solarBuckets, exportBuckets, from, to: Math.min(to, now), tariff, rates, timeZone }) : null,
+  };
+}
+
+/** Solar used directly (generation − export in the same interval), valued at the import price of that time. */
+export function avoidedCost({ solarBuckets, exportBuckets, from, to, tariff, rates, timeZone = DEFAULT_TIMEZONE }) {
+  if (!rates || !rates.length) return null;
+  const out = new Map(exportBuckets.filter((b) => !b.unallocated).map((b) => [`${b.start}|${b.end}`, b.kwh]));
+  // whole intervals only; the counters step in 0.1 kWh, so single intervals may be slightly negative and are not cut off
+  const direct = solarBuckets
+    .filter((b) => !b.unallocated && b.start >= from && b.end <= to && out.has(`${b.start}|${b.end}`))
+    .map((b) => ({ start: b.start, end: b.end, kwh: b.kwh - out.get(`${b.start}|${b.end}`) }));
+  const total = accumulate(direct, { from, to, tariff, rates, timeZone });
+  return total && total.cost !== null ? { kwh: Math.max(0, total.kwh), value: Math.max(0, total.cost), assumed: total.assumed } : null;
+}
+
+/** A bill amount: "$3.42" to pay, "−$0.45" in credit, "—" unknown. */
+export function fmtBill(value, assumed = false) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const cents = Math.round(value * 100);
+  return `${assumed ? "≈" : ""}${cents < 0 ? "−" : ""}$${(Math.abs(cents) / 100).toFixed(2)}`;
+}
+
+/** Colour class of a bill amount: a credit is green; an ordinary charge is not an alarm. */
+export const billClass = (value) => (Number.isFinite(value) && value !== null && Math.round(value * 100) < 0 ? "pos" : "");
+
 /** Money with an explicit sign: "−$1.20" spent, "+$0.45" earned, "—" unknown. */
 export function fmtSigned(value, assumed = false) {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
@@ -4133,7 +4203,7 @@ export function fmtSigned(value, assumed = false) {
 /** Colour class for a signed amount: red spent, green earned, neutral for zero or unknown. */
 export const moneyClass = (value) => (!Number.isFinite(value) || value === null || Math.round(value * 100) === 0 ? "" : value < 0 ? "neg" : "pos");
 
-export const COST_PERIODS = [["today", "Today"], ["yesterday", "Yesterday"], ["thisweek", "This week"], ["lastweek", "Last week"], ["month", "This month"], ["lastmonth", "Last month"]];
+export const COST_PERIODS = [["today", "Today"], ["yesterday", "Yesterday"], ["thisweek", "This week"], ["lastweek", "Last week"], ["month", "This month"], ["lastmonth", "Last month"], ["year", "This year"]];
 
 function makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuckets, unsupported, house }) {
   const memo = new Map();
@@ -4301,43 +4371,55 @@ function tariffPart(s, admin) {
   );
 }
 
-function energyCostPart(s, selected, admin = false) {
-  const head = `<div class="head">${iconHtml("mdi:cash-multiple")}<div class="title">Energy cost</div><span class="chip t-idle">${s.prices.supplyConfigured ? "Energy and supply" : "Variable energy only"}</span></div>`;
+function energyCostPart(s, selected, admin = false, custom = null) {
+  const bill = s.prices.supplyConfigured;
+  const head = `<div class="head">${iconHtml("mdi:cash-multiple")}<div class="title">${bill ? "Estimated electricity bill" : "Energy cost"}</div><span class="chip t-idle">${bill ? "Energy and supply" : "Variable energy only"}</span></div>`;
   const periods = [...COST_PERIODS];
   if (selected === "last24") periods.push(["last24", "Last 24 h"]);
   if (selected === "week") periods.push(["week", "Last 7 days"]);
-  const bill = s.prices.supplyConfigured;
-  const money = (label, value, assumed, kwh) => `<td data-label="${label}"><span class="money ${moneyClass(value)}">${fmtSigned(value, assumed)}</span>${kwh === undefined ? "" : `<small>${kwh === null ? "no data" : `${kwhShort(kwh)} kWh`}</small>`}</td>`;
+  if (selected === "custom") periods.push(["custom", periodBounds("custom", s.generatedAt, s.tz, custom)?.label || "Custom range"]);
+  const usage = (kwh) => (kwh === null ? "no data" : `${kwhShort(kwh)} kWh`);
+  const money = (label, value, assumed, sub) => `<td data-label="${label}"><span class="money ${billClass(value)}">${fmtBill(value, assumed)}</span>${sub === undefined ? "" : `<small>${sub}</small>`}</td>`;
+  const day = (ms) => new Date(ms).toLocaleDateString("en-AU", { timeZone: s.tz, day: "numeric", month: "short" });
   let anyAssumed = false;
   let anyPartial = false;
+  let anyLate = false;
   const rows = periods
     .map(([key, label]) => {
-      const c = s.costFor(key);
-      if (!c) return `<tr><th scope="row">${label}</th><td colspan="${bill ? 5 : 3}" class="none">Outside the loaded history</td></tr>`;
+      const c = s.costFor(key, custom);
+      if (!c) return `<tr><th scope="row">${escapeHtml(label)}</th><td colspan="${bill ? 5 : 4}" class="none">${key === "custom" ? "Choose a start and an end date above" : "Outside the loaded history"}</td></tr>`;
       const partial = c.missingHours > 0;
-      anyAssumed = anyAssumed || c.assumed;
+      anyAssumed = anyAssumed || c.totalAssumed;
       anyPartial = anyPartial || partial;
-      const estimate = bill && c.net !== null && c.supply ? c.net - c.supply.total : null;
+      anyLate = anyLate || c.recordedFrom !== null;
+      const marks = [
+        c.recordedFrom === null ? "" : `<small class="part">from ${day(c.recordedFrom)}</small>`,
+        partial ? `<small class="part">${c.missingHours} h missing</small>` : "",
+        c.supplyOnly ? '<small class="part">supply only so far</small>' : "",
+      ].join(" ");
       return (
-        `<tr data-cost="${key}" class="${key === selected ? "sel" : ""}"><th scope="row">${label}${partial ? `<small class="part" title="${c.missingHours} hours without statistics">partial</small>` : ""}</th>` +
-        money("Import cost", c.importCost === null ? null : -c.importCost, c.importAssumed, c.importKwh) +
-        money("Export credit", c.exportCredit, c.exportAssumed, c.exportKwh) +
-        money(bill ? "Net energy" : "Net", c.net, c.assumed) +
-        (bill ? money("Supply", c.supply ? -c.supply.total : null, Boolean(c.supply && c.supply.assumed)) + money("Est. total", estimate, c.assumed || Boolean(c.supply && c.supply.assumed)) : "") +
+        `<tr data-cost="${key}" class="${key === selected ? "sel" : ""}"><th scope="row">${escapeHtml(label)}${marks}</th>` +
+        (bill ? money("Est. bill", c.total, c.totalAssumed) : money("Net energy", c.energy, c.assumed)) +
+        money("Import", c.importCost, c.importAssumed, usage(c.importKwh)) +
+        money("Export credit", c.exportCredit === null ? null : -c.exportCredit, c.exportAssumed, usage(c.exportKwh)) +
+        (bill ? money("Supply", c.supply ? c.supply.total : null, Boolean(c.supply && c.supply.assumed), c.supply ? `${+c.supply.days.toFixed(1)} day${c.supply.days === 1 ? "" : "s"}` : undefined) : "") +
+        `<td data-label="Solar saving" class="saved"><span class="money">${c.avoided ? fmtBill(c.avoided.value, c.avoided.assumed) : "—"}</span>${c.avoided ? `<small>${usage(c.avoided.kwh)}</small>` : ""}</td>` +
         "</tr>"
       );
     })
     .join("");
   const notes = [];
   if (s.prices.reason) notes.push(`<b>Costs withheld:</b> ${escapeHtml(s.prices.reason)}.`);
-  else if (s.prices.exportReason) notes.push(`<b>Export credit and net withheld:</b> ${escapeHtml(s.prices.exportReason)}.`);
+  else if (s.prices.exportReason) notes.push(`<b>Export credit and total withheld:</b> ${escapeHtml(s.prices.exportReason)}.`);
   for (const note of s.prices.notes) notes.push(escapeHtml(note));
-  notes.push("Net is export credit minus import cost: <span class=\"money neg\">red</span> is money spent, <span class=\"money pos\">green</span> is net earnings. Today includes the hour in progress.");
-  if (anyPartial) notes.push("<b>partial</b>: some completed hours have no statistics, so the figures cover the recorded hours only.");
+  notes.push(`${bill ? "Est. bill = import − export credit + one supply charge for each day, counted in full from the start of the day." : "No daily supply charge is configured, so no bill is estimated. Net energy = import − export credit."} A minus sign is a credit. Today includes the hour in progress.`);
+  notes.push("Solar saving is what solar used directly in the house would have cost from the grid. It is already left out of the bill and is not subtracted from it.");
+  if (anyLate) notes.push("<b>from</b> a date: Home Assistant has no energy record before it, so energy and supply are both counted from that day only.");
+  if (anyPartial) notes.push("<b>h missing</b>: hours without a record. Their energy is not included, so the real bill is probably different.");
   const from = s.prices.tariff && s.prices.tariff.confirmedFrom;
   if (anyAssumed) notes.push(`≈ uses a price that is not confirmed for that date.${from ? ` Confirmed prices start ${new Date(`${from}T12:00:00Z`).toLocaleDateString("en-AU", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" })}; earlier days are estimates at those prices.` : ""}`);
-  notes.push(bill ? "Net energy leaves out the daily supply charge. Est. total = net energy minus supply, one charge per calendar day including today. An estimate, not your retailer's bill: payments, rebates, concessions and account credit are not included." : "No daily supply charge is configured, so no total is estimated. These figures are not a bill.");
-  return `${head}<div class="scroll"><table class="cost"><thead><tr><th></th><th>Import cost</th><th>Export credit</th><th>Net${bill ? " energy" : ""}</th>${bill ? "<th>Supply</th><th>Est. total</th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>${notes.map((n) => `<p class="note">${n}</p>`).join("")}${s.prices.tariff ? tariffPart(s, admin) : ""}`;
+  if (bill) notes.push("An estimate, not your retailer's bill: payments, rebates, concessions and account credit are not included. To compare with a bill, choose Custom range above and enter the bill's first and last day.");
+  return `${head}<div class="scroll"><table class="cost"><thead><tr><th></th>${bill ? "<th>Est. bill</th>" : "<th>Net energy</th>"}<th>Import</th><th>Export credit</th>${bill ? "<th>Supply</th>" : ""}<th>Solar saving</th></tr></thead><tbody>${rows}</tbody></table></div>${notes.map((n) => `<p class="note">${n}</p>`).join("")}${s.prices.tariff ? tariffPart(s, admin) : ""}`;
 }
 
 function deviceKpisPart(s, p, asOf) {
@@ -4582,11 +4664,24 @@ export async function computeState(hass, c) {
   // Any period (Today, Yesterday, 7 days, month, custom range...), computed on demand from the buckets already loaded.
   const periods = makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuckets, unsupported, house });
   // Import cost / export credit / net of any period, from the same buckets and prices as everything else on the page.
-  const costFor = (key) => {
-    const bounds = periodBounds(key, now, tz);
-    if (!bounds || bounds.from < historyStart) return null;
-    const cost = periodCost({ importBuckets: buckets.get("house:import"), exportBuckets: buckets.get("house:export"), from: bounds.from, to: bounds.to, now, tariff: c.tariff, rates: prices.rates, exportRates: prices.exportRates, timeZone: tz });
-    return { ...bounds, ...cost, supply: supplyCharge(priced.daily_supply_charge, bounds.from, bounds.to, now, tz) };
+  const yearStart = periodBounds("year", now, tz).from;
+  const billBuckets = Object.fromEntries(houseDefs.map((key) => [key, houseItems[key].source ? buckets.get(`house:${key}`) : null]));
+  let billFrom = historyStart;
+  if (yearStart < historyStart && billBuckets.import) {
+    try {
+      const older = await olderHouseBuckets(hass, houseDefs.filter((key) => houseItems[key].source).map((key) => houseItems[key].source), yearStart, historyStart, now);
+      for (const key of houseDefs) {
+        if (billBuckets[key]) billBuckets[key] = Object.freeze([...(older.get(house[key]) || []), ...billBuckets[key].filter((b) => b.start >= historyStart)]);
+      }
+      billFrom = yearStart;
+    } catch {
+      // the year's row then says it is outside the loaded history; every other period is unaffected
+    }
+  }
+  const costFor = (key, custom) => {
+    const bounds = periodBounds(key, now, tz, custom);
+    if (!bounds || bounds.from < billFrom) return null;
+    return { ...bounds, ...billFor({ importBuckets: billBuckets.import, exportBuckets: billBuckets.export, solarBuckets: billBuckets.solar, from: bounds.from, to: bounds.to, now, tariff: c.tariff, rates: prices.rates, exportRates: prices.exportRates, supplySchedule: priced.daily_supply_charge, timeZone: tz }) };
   };
   const running = runningHour({ buckets, houseDefs, now });
   const daily7 = [];
@@ -4635,6 +4730,28 @@ export async function computeState(hass, c) {
     generatedAt: now,
     historyStart,
   };
+}
+
+/** The hours of this year before the loaded history, for the year's bill. They no longer change, so they are read rarely. */
+const olderCache = new WeakMap();
+const OLDER_REFRESH_MS = 6 * HOUR_MS;
+async function olderHouseBuckets(hass, sources, from, to, now) {
+  const session = hass.connection || hass;
+  const id = JSON.stringify([sources.map((s) => s.entityId), from, to]);
+  const hit = olderCache.get(session);
+  if (hit && hit.id === id && now - hit.at < OLDER_REFRESH_MS) return hit.map;
+  const rows = await withTimeout(hass.callWS({
+    type: "recorder/statistics_during_period",
+    start_time: new Date(from - HOUR_MS).toISOString(),
+    end_time: new Date(to).toISOString(),
+    statistic_ids: sources.map((s) => s.entityId),
+    period: "hour",
+    types: ["change"],
+    units: { energy: "kWh" },
+  }));
+  const map = new Map(sources.map((s) => [s.entityId, toBuckets((rows || {})[s.entityId], s, true).filter((b) => b.start < to)]));
+  olderCache.set(session, { id, at: now, map });
+  return map;
 }
 
 /** What the Energy page shows about the tariff itself: prices in force now, schedule, history. */
@@ -4901,7 +5018,7 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
       const p = s.period ? s.period(sel, shared.custom) : null;
       const wide = Math.max(0, (this.clientWidth || 360));
       if (part === "periods") sections.push(periodChips(s, keys, sel, shared.custom, view === "energy" ? "Energy period" : "Device energy period") + (p ? "" : `<p class="note">${sel === "custom" ? "Pick a start and an end date (at most one year, not in the future)." : "This period is not available."}</p>`));
-      else if (part === "energycost") sections.push(energyCostPart(s, sel, Boolean(this._hass?.user?.is_admin)));
+      else if (part === "energycost") sections.push(energyCostPart(s, sel, Boolean(this._hass?.user?.is_admin), shared.custom));
       else if (!p) sections.push(`<p class="note">${sel === "custom" ? "Choose a valid custom range above." : "No data for this period."}</p>`);
       else if (part === "energybalance") sections.push(energyBalancePart(s, p, wide));
       else if (part === "energydaily") sections.push(energyDailyPart(s, wide));
