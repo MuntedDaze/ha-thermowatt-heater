@@ -54,7 +54,6 @@ views:
         towel_cancel: button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule
         tariff: sensor.tapo_smart_controller_electricity_tariff_status
         tariff_next: sensor.thermann_shadow_next_tariff_change
-        clear_faults: button.tapo_smart_controller_clear_all_faults
       - name: Ensuite
         fan_running: binary_sensor.tapo_smart_controller_ensuite_fan_running
         fan_switch: switch.tapo_smart_controller_ensuite_fan_manual_override
@@ -68,7 +67,6 @@ views:
         towel_cancel: button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule
         tariff: sensor.tapo_smart_controller_electricity_tariff_status
         tariff_next: sensor.thermann_shadow_next_tariff_change
-        clear_faults: button.tapo_smart_controller_clear_all_faults
       doors:
         garage_position: sensor.tapo_smart_controller_garage_door_position
         garage_status: sensor.tapo_smart_controller_garage_door_status
@@ -133,34 +131,34 @@ views:
         \ 'No whole-house energy measurement', 'tone': 'bad'}] %}{% elif src in bad %}{% set attention.list\
         \ = attention.list + [{'path': 'energy', 'text': 'Energy measurement status unknown', 'tone':\
         \ 'warn'}] %}{% elif age is not none and age > 900 %}{% set attention.list = attention.list\
-        \ + [{'text': 'Energy measurement is stale', 'tone': 'warn'}] %}{% endif %}\n\n{% set shelly_rows\
-        \ = [] %}\n{% set sx = states['sensor.hot_water_meter_power'] %}\n{% set sage = ((as_timestamp(now())\
+        \ + [{'path': 'energy', 'text': 'Energy measurement is stale', 'tone': 'warn'}] %}{% endif\
+        \ %}\n\n{% set shelly_rows = [] %}\n{% set sx = states['sensor.hot_water_meter_power'] %}\n\
+        {% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported)) if sx is not none else\
+        \ none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set shelly_rows = shelly_rows\
+        \ + [{'label': 'Hot water meter',\n   'value': 'Unavailable' if sgone else ('Reporting' if\
+        \ sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int) ~ ' min'),\n   'tone':\
+        \ 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if sgone %}{% set attention.list\
+        \ = attention.list + [{'text': 'Hot water meter unavailable', 'tone': 'warn'}] %}{% endif\
+        \ %}\n\n{% set sx = states['sensor.aircon_meter_power'] %}\n{% set sage = ((as_timestamp(now())\
         \ - as_timestamp(sx.last_reported)) if sx is not none else none) %}\n{% set sgone = sx is\
-        \ none or sx.state in bad %}\n{% set shelly_rows = shelly_rows + [{'label': 'Hot water meter',\n\
+        \ none or sx.state in bad %}\n{% set shelly_rows = shelly_rows + [{'label': 'Aircon meter',\n\
         \   'value': 'Unavailable' if sgone else ('Reporting' if sage <= 180 else 'No report for\
         \ ' ~ ((sage / 60) | round(0) | int) ~ ' min'),\n   'tone': 'bad' if sgone else ('ok' if\
         \ sage <= 180 else 'warn')}] %}\n{% if sgone %}{% set attention.list = attention.list + [{'text':\
-        \ 'Hot water meter unavailable', 'tone': 'warn'}] %}{% endif %}\n\n{% set sx = states['sensor.aircon_meter_power']\
+        \ 'Aircon meter unavailable', 'tone': 'warn'}] %}{% endif %}\n\n{% set sx = states['sensor.oven_meter_power']\
         \ %}\n{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported)) if sx is not\
         \ none else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set shelly_rows\
-        \ = shelly_rows + [{'label': 'Aircon meter',\n   'value': 'Unavailable' if sgone else ('Reporting'\
+        \ = shelly_rows + [{'label': 'Oven meter',\n   'value': 'Unavailable' if sgone else ('Reporting'\
         \ if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int) ~ ' min'),\n   'tone':\
         \ 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if sgone %}{% set attention.list\
-        \ = attention.list + [{'text': 'Aircon meter unavailable', 'tone': 'warn'}] %}{% endif %}\n\
-        \n{% set sx = states['sensor.oven_meter_power'] %}\n{% set sage = ((as_timestamp(now()) -\
-        \ as_timestamp(sx.last_reported)) if sx is not none else none) %}\n{% set sgone = sx is none\
-        \ or sx.state in bad %}\n{% set shelly_rows = shelly_rows + [{'label': 'Oven meter',\n  \
-        \ 'value': 'Unavailable' if sgone else ('Reporting' if sage <= 180 else 'No report for '\
-        \ ~ ((sage / 60) | round(0) | int) ~ ' min'),\n   'tone': 'bad' if sgone else ('ok' if sage\
-        \ <= 180 else 'warn')}] %}\n{% if sgone %}{% set attention.list = attention.list + [{'text':\
-        \ 'Oven meter unavailable', 'tone': 'warn'}] %}{% endif %}\n\n{% set health_groups = health_groups\
-        \ + [{'title': 'Dedicated circuit meters (Shelly)', 'rows': shelly_rows}] %}\n{% set fgen\
-        \ = as_timestamp(states('input_datetime.emhass_forecast_generated'), none) %}\n{% set fmin\
-        \ = ((as_timestamp(now()) - fgen) / 60) if fgen is not none else none %}\n{% set emhass_rows\
-        \ = [\n  {'label': 'Forecast last updated',\n   'value': ((fmin | round(0) | int) ~ ' min\
-        \ ago') if fmin is not none else 'Unknown',\n   'tone': 'ok' if (fmin is not none and fmin\
-        \ <= 45) else ('warn' if fmin is not none else 'idle')}\n] %}\n{% set emhass_rows = emhass_rows\
-        \ + [{'label': 'Solar forecast', 'value': 'Available' if is_number(states('sensor.p_pv_forecast'))\
+        \ = attention.list + [{'text': 'Oven meter unavailable', 'tone': 'warn'}] %}{% endif %}\n\
+        \n{% set health_groups = health_groups + [{'title': 'Dedicated circuit meters (Shelly)',\
+        \ 'rows': shelly_rows}] %}\n{% set fgen = as_timestamp(states('input_datetime.emhass_forecast_generated'),\
+        \ none) %}\n{% set fmin = ((as_timestamp(now()) - fgen) / 60) if fgen is not none else none\
+        \ %}\n{% set emhass_rows = [\n  {'label': 'Forecast last updated',\n   'value': ((fmin |\
+        \ round(0) | int) ~ ' min ago') if fmin is not none else 'Unknown',\n   'tone': 'ok' if (fmin\
+        \ is not none and fmin <= 45) else ('warn' if fmin is not none else 'idle')}\n] %}\n{% set\
+        \ emhass_rows = emhass_rows + [{'label': 'Solar forecast', 'value': 'Available' if is_number(states('sensor.p_pv_forecast'))\
         \ else 'Unavailable (hot water still runs without it)', 'tone': 'ok' if is_number(states('sensor.p_pv_forecast'))\
         \ else 'warn'}] %}\n{% set health_groups = health_groups + [{'title': 'Solar forecast (EMHASS)',\
         \ 'rows': emhass_rows}] %}\n\n{% set attention_groups = [{'title': 'Needs attention', 'rows':\
@@ -1728,7 +1726,6 @@ views:
         towel_cancel: button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule
         tariff: sensor.tapo_smart_controller_electricity_tariff_status
         tariff_next: sensor.thermann_shadow_next_tariff_change
-        clear_faults: button.tapo_smart_controller_clear_all_faults
         timezone: Australia/Hobart
         history:
           hours: 24
@@ -1787,7 +1784,6 @@ views:
         towel_cancel: button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule
         tariff: sensor.tapo_smart_controller_electricity_tariff_status
         tariff_next: sensor.thermann_shadow_next_tariff_change
-        clear_faults: button.tapo_smart_controller_clear_all_faults
         timezone: Australia/Hobart
         history:
           hours: 24
@@ -2004,42 +2000,43 @@ views:
           \ = attention.list + [{'path': 'energy', 'text': 'No whole-house energy measurement', 'tone':\
           \ 'bad'}] %}{% elif src in bad %}{% set attention.list = attention.list + [{'path': 'energy',\
           \ 'text': 'Energy measurement status unknown', 'tone': 'warn'}] %}{% elif age is not none\
-          \ and age > 900 %}{% set attention.list = attention.list + [{'text': 'Energy measurement\
-          \ is stale', 'tone': 'warn'}] %}{% endif %}\n\n{% set shelly_rows = [] %}\n{% set sx =\
-          \ states['sensor.hot_water_meter_power'] %}\n{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported))\
+          \ and age > 900 %}{% set attention.list = attention.list + [{'path': 'energy', 'text':\
+          \ 'Energy measurement is stale', 'tone': 'warn'}] %}{% endif %}\n\n{% set shelly_rows =\
+          \ [] %}\n{% set sx = states['sensor.hot_water_meter_power'] %}\n{% set sage = ((as_timestamp(now())\
+          \ - as_timestamp(sx.last_reported)) if sx is not none else none) %}\n{% set sgone = sx\
+          \ is none or sx.state in bad %}\n{% set shelly_rows = shelly_rows + [{'label': 'Hot water\
+          \ meter',\n   'value': 'Unavailable' if sgone else ('Reporting' if sage <= 180 else 'No\
+          \ report for ' ~ ((sage / 60) | round(0) | int) ~ ' min'),\n   'tone': 'bad' if sgone else\
+          \ ('ok' if sage <= 180 else 'warn')}] %}\n{% if sgone %}{% set attention.list = attention.list\
+          \ + [{'text': 'Hot water meter unavailable', 'tone': 'warn'}] %}{% endif %}\n\n{% set sx\
+          \ = states['sensor.aircon_meter_power'] %}\n{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported))\
           \ if sx is not none else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{%\
-          \ set shelly_rows = shelly_rows + [{'label': 'Hot water meter',\n   'value': 'Unavailable'\
+          \ set shelly_rows = shelly_rows + [{'label': 'Aircon meter',\n   'value': 'Unavailable'\
           \ if sgone else ('Reporting' if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0)\
           \ | int) ~ ' min'),\n   'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}]\
-          \ %}\n{% if sgone %}{% set attention.list = attention.list + [{'text': 'Hot water meter\
-          \ unavailable', 'tone': 'warn'}] %}{% endif %}\n\n{% set sx = states['sensor.aircon_meter_power']\
-          \ %}\n{% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported)) if sx is not\
-          \ none else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set shelly_rows\
-          \ = shelly_rows + [{'label': 'Aircon meter',\n   'value': 'Unavailable' if sgone else ('Reporting'\
+          \ %}\n{% if sgone %}{% set attention.list = attention.list + [{'text': 'Aircon meter unavailable',\
+          \ 'tone': 'warn'}] %}{% endif %}\n\n{% set sx = states['sensor.oven_meter_power'] %}\n\
+          {% set sage = ((as_timestamp(now()) - as_timestamp(sx.last_reported)) if sx is not none\
+          \ else none) %}\n{% set sgone = sx is none or sx.state in bad %}\n{% set shelly_rows =\
+          \ shelly_rows + [{'label': 'Oven meter',\n   'value': 'Unavailable' if sgone else ('Reporting'\
           \ if sage <= 180 else 'No report for ' ~ ((sage / 60) | round(0) | int) ~ ' min'),\n  \
           \ 'tone': 'bad' if sgone else ('ok' if sage <= 180 else 'warn')}] %}\n{% if sgone %}{%\
-          \ set attention.list = attention.list + [{'text': 'Aircon meter unavailable', 'tone': 'warn'}]\
-          \ %}{% endif %}\n\n{% set sx = states['sensor.oven_meter_power'] %}\n{% set sage = ((as_timestamp(now())\
-          \ - as_timestamp(sx.last_reported)) if sx is not none else none) %}\n{% set sgone = sx\
-          \ is none or sx.state in bad %}\n{% set shelly_rows = shelly_rows + [{'label': 'Oven meter',\n\
-          \   'value': 'Unavailable' if sgone else ('Reporting' if sage <= 180 else 'No report for\
-          \ ' ~ ((sage / 60) | round(0) | int) ~ ' min'),\n   'tone': 'bad' if sgone else ('ok' if\
-          \ sage <= 180 else 'warn')}] %}\n{% if sgone %}{% set attention.list = attention.list +\
-          \ [{'text': 'Oven meter unavailable', 'tone': 'warn'}] %}{% endif %}\n\n{% set health_groups\
-          \ = health_groups + [{'title': 'Dedicated circuit meters (Shelly)', 'rows': shelly_rows}]\
-          \ %}\n{% set fgen = as_timestamp(states('input_datetime.emhass_forecast_generated'), none)\
-          \ %}\n{% set fmin = ((as_timestamp(now()) - fgen) / 60) if fgen is not none else none %}\n\
-          {% set emhass_rows = [\n  {'label': 'Forecast last updated',\n   'value': ((fmin | round(0)\
-          \ | int) ~ ' min ago') if fmin is not none else 'Unknown',\n   'tone': 'ok' if (fmin is\
-          \ not none and fmin <= 45) else ('warn' if fmin is not none else 'idle')}\n] %}\n{% set\
-          \ emhass_rows = emhass_rows + [{'label': 'Solar forecast', 'value': 'Available' if is_number(states('sensor.p_pv_forecast'))\
-          \ else 'Unavailable (hot water still runs without it)', 'tone': 'ok' if is_number(states('sensor.p_pv_forecast'))\
-          \ else 'warn'}] %}\n{% set health_groups = health_groups + [{'title': 'Solar forecast (EMHASS)',\
-          \ 'rows': emhass_rows}] %}\n\n{% set attention_groups = [{'title': 'Needs attention', 'rows':\
-          \ [{'label': 'Right now', 'value': 'Nothing needs attention' if not attention.list else\
-          \ (attention.list | map(attribute='text') | join('; ')), 'tone': 'ok' if not attention.list\
-          \ else ('bad' if (attention.list | selectattr('tone', 'equalto', 'bad') | list) else 'warn')}]}]\
-          \ %}\n{{ {\n  'title': 'System status',\n  'icon': 'mdi:stethoscope',\n  'attention': attention.list,\n\
+          \ set attention.list = attention.list + [{'text': 'Oven meter unavailable', 'tone': 'warn'}]\
+          \ %}{% endif %}\n\n{% set health_groups = health_groups + [{'title': 'Dedicated circuit\
+          \ meters (Shelly)', 'rows': shelly_rows}] %}\n{% set fgen = as_timestamp(states('input_datetime.emhass_forecast_generated'),\
+          \ none) %}\n{% set fmin = ((as_timestamp(now()) - fgen) / 60) if fgen is not none else\
+          \ none %}\n{% set emhass_rows = [\n  {'label': 'Forecast last updated',\n   'value': ((fmin\
+          \ | round(0) | int) ~ ' min ago') if fmin is not none else 'Unknown',\n   'tone': 'ok'\
+          \ if (fmin is not none and fmin <= 45) else ('warn' if fmin is not none else 'idle')}\n\
+          ] %}\n{% set emhass_rows = emhass_rows + [{'label': 'Solar forecast', 'value': 'Available'\
+          \ if is_number(states('sensor.p_pv_forecast')) else 'Unavailable (hot water still runs\
+          \ without it)', 'tone': 'ok' if is_number(states('sensor.p_pv_forecast')) else 'warn'}]\
+          \ %}\n{% set health_groups = health_groups + [{'title': 'Solar forecast (EMHASS)', 'rows':\
+          \ emhass_rows}] %}\n\n{% set attention_groups = [{'title': 'Needs attention', 'rows': [{'label':\
+          \ 'Right now', 'value': 'Nothing needs attention' if not attention.list else (attention.list\
+          \ | map(attribute='text') | join('; ')), 'tone': 'ok' if not attention.list else ('bad'\
+          \ if (attention.list | selectattr('tone', 'equalto', 'bad') | list) else 'warn')}]}] %}\n\
+          {{ {\n  'title': 'System status',\n  'icon': 'mdi:stethoscope',\n  'attention': attention.list,\n\
           \  'groups': attention_groups + tw_groups + [\n    {'title': 'Tapo Smart Controller', 'rows':\
           \ [\n      {'label': 'Health', 'value': ('Problem reported' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
           \ 'on') else ('No problems detected' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\

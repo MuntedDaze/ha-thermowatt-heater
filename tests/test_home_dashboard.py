@@ -294,15 +294,11 @@ def test_home_is_one_tablet_fitted_card_in_a_panel_view(home):
         card["health"]["path"],
     } <= paths
     text = json.dumps({k: v for k, v in card.items() if k not in ("health", "status")})
-    # the towel popup's "cancel drying" is the only everyday controller button Home knows about
+    # the towel popup's "cancel drying" is the only controller button Home knows about
     for name in ("main_bathroom", "ensuite"):
         cancel = f"button.tapo_smart_controller_{name}_towel_rail_cancel_drying_schedule"
         assert text.count(cancel) == 1
         text = text.replace(cancel, "")
-    # and, for each bathroom, the acknowledgement of a relay fault that the controller already has
-    clear = "button.tapo_smart_controller_clear_all_faults"
-    assert text.count(clear) == 2
-    text = text.replace(clear, "")
     for detail in ("humidity", "temperature", "bottom_temperature", "next_cloud_poll", "button."):
         assert detail not in text, detail
     # large display cards: no graphs, entity lists or markdown crowd the main screen

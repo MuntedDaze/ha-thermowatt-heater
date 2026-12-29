@@ -360,17 +360,13 @@ test("a fault commands nothing, even while a manual request is on, and gives the
     const t = tiles({ "sensor.fs": st("fault_relay", { reason: "The relay did not switch off." }), "switch.fm": st(manual), "binary_sensor.w": st("on", { relay_mismatch: true }), "switch.wm": st(manual) });
     for (const tile of [t["Main Bathroom:fan"], t["Main Bathroom:towel"]]) {
       assert.equal(tile.look, "bad");
-      assert.deepEqual(commandsOf(tile.plan), []);
-      assert.equal(tile.plan.ask.options[0].path, "bathrooms");
+      // nothing but clearing this one device's own fault, after a look at it
+      assert.deepEqual(commandsOf(tile.plan).map((a) => [a.service, a.entity_id]), [["clear_fault", tile.id.endsWith("fan") ? "switch.fm" : "switch.wm"]]);
+      assert.equal(tile.plan.ask.options[1].path, "bathrooms");
     }
     assert.match(t["Main Bathroom:fan"].plan.ask.text, /^The relay did not switch off\. Press the device's own switch/);
   }
-  // with the controller's own button, and only for a relay: it is the acknowledgement that exists already
-  const room = { ...ROOM, clear_faults: "button.clear" };
-  const withButton = (over) => mod.fanPlan({ states: { ...tileStates(over), "button.clear": st("unknown") } }, room);
-  assert.deepEqual(withButton({ "sensor.fs": st("fault_relay") }).ask.options[0].action, { domain: "button", service: "press", entity_id: "button.clear" });
-  assert.deepEqual(withButton({ "sensor.fs": st("fault_sensor") }).explain.options.map((o) => o.id), ["page"]);
-  assert.deepEqual(commandsOf(tiles({ "sensor.ws": st("fault_relay") })["Main Bathroom:towel"].plan), []);
+  assert.deepEqual(tiles({ "sensor.fs": st("fault_sensor") })["Main Bathroom:fan"].plan.explain.options.map((o) => o.id), ["page"]); // a sensor recovers by itself
 });
 
 test("a second tap sends nothing until the device has answered or 12 seconds have passed", async () => {

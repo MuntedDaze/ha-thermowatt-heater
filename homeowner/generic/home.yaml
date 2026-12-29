@@ -37,7 +37,6 @@ views:
         towel_cancel: button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule
         tariff: sensor.tapo_smart_controller_electricity_tariff_status
         tariff_next: sensor.thermann_shadow_next_tariff_change
-        clear_faults: button.tapo_smart_controller_clear_all_faults
       - name: Ensuite
         fan_running: binary_sensor.tapo_smart_controller_ensuite_fan_running
         fan_switch: switch.tapo_smart_controller_ensuite_fan_manual_override
@@ -51,7 +50,6 @@ views:
         towel_cancel: button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule
         tariff: sensor.tapo_smart_controller_electricity_tariff_status
         tariff_next: sensor.thermann_shadow_next_tariff_change
-        clear_faults: button.tapo_smart_controller_clear_all_faults
       doors:
         garage_position: sensor.tapo_smart_controller_garage_door_position
         garage_status: sensor.tapo_smart_controller_garage_door_status
@@ -784,7 +782,6 @@ views:
         towel_cancel: button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule
         tariff: sensor.tapo_smart_controller_electricity_tariff_status
         tariff_next: sensor.thermann_shadow_next_tariff_change
-        clear_faults: button.tapo_smart_controller_clear_all_faults
         history:
           hours: 24
           lanes:
@@ -842,7 +839,6 @@ views:
         towel_cancel: button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule
         tariff: sensor.tapo_smart_controller_electricity_tariff_status
         tariff_next: sensor.thermann_shadow_next_tariff_change
-        clear_faults: button.tapo_smart_controller_clear_all_faults
         history:
           hours: 24
           lanes:

@@ -20,7 +20,7 @@ Lights pages and the popups all use them, so they cannot disagree. A plan is one
 - After a light was switched, a message says when automatic control resumes, once the controller has confirmed it. **Change** opens
   the light's settings. Lights never ask anything beforehand.
 - Switching off or pausing door alerts first says that nobody will be told.
-- A relay fault offers the controller's own *Clear All Faults* after a look at the device.
+- A relay fault offers to try again after a look at the device. That clears this one device's fault and nothing else.
 - Lights are sent on or off, never "toggle", so a late state can not turn a press around.
 - Whether a room is damp is the controller's own judgement (`moisture`), also when its sensor cannot see the steam.
 

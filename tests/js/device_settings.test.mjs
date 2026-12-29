@@ -77,6 +77,10 @@ test("a light's mode says whether it follows its schedule, is counting down, or 
   assert.equal(mode("switch.porch", held({ hold: "duration", until: at(8 * 60) })).text, "Manual 8m");
   assert.equal(mode("switch.porch", held({ hold: "until", until: "2026-12-02T10:30:00Z" })).text, "Manual to 21:30");
   assert.equal(mode("switch.porch", held({ hold: "manual" })).text, "Held by hand");
+  // paused schedules, but between them the light follows movement: it still does, and still counts down
+  const follows = (extra) => home({ "switch.toilet": st("on") }, { toilet: { suspended: true, lights: [lamp("switch.toilet", extra)] } });
+  assert.equal(mode("switch.toilet", follows({ off_at: at(40) })).text, "Off in 40s");
+  assert.equal(mode("switch.toilet", follows({})).text, "Auto");
   assert.equal(mode("switch.porch", home({}, { outside: { lights: [lamp("switch.porch", { problem: "It does not respond." })] } })).text, "Not responding");
   assert.equal(mode("switch.porch", home({}, { outside: { enabled: false, lights: [lamp("switch.porch")] } })), null);
   assert.equal(mode("switch.porch", home({}, { outside: { blocked: "The package is still installed.", lights: [lamp("switch.porch")] } })), null);
@@ -160,7 +164,7 @@ test("a change by hand says how it ends and can be ended", () => {
   const model = light(home(), "light.lamp_b");
   assert.deepEqual([rowById(model, "held").label, rowById(model, "held").value], ["Switched off by hand", "Until Thu 05:30"]);
   assert.deepEqual(rowById(model, "resume").call, service("resume", { entity_id: ["light.lamp_b"] }));
-  assert.match(rowById(light(home(), "switch.toilet"), "held").value, /empty for 30 seconds/);
+  assert.match(rowById(light(home(), "switch.toilet"), "held").value, /comes back to the empty room/);
   const left = light(home({}, { toilet: { lights: [lamp("switch.toilet", { override: { on: false, hold: "next_event", until: null, waiting_for_room: false } })] } }), "switch.toilet");
   assert.equal(rowById(left, "held").value, "Until the next visit");
   const both = light(home({}, { outside: { lights: [lamp("switch.porch", { off_at: at(95), override: { on: true, hold: "until", until: "2026-12-02T10:30:00Z" } })] } }), "switch.porch");
@@ -398,7 +402,9 @@ test("the hot water mode is the controller's own state, in words", () => {
   assert.equal(mode("baseline_45").text, "Baseline"); // a weekend afternoon can also hold the baseline
   assert.equal(mode("normal_storage_62").text, "Daytime heating");
   assert.equal(mode("normal_storage_62", { "sensor.b": st("ACTIVE") }).text, "Solar boost");
-  assert.equal(mode("storage_70").text, "Solar boost");
+  assert.equal(mode("storage_70").text, "Storage 70°"); // solar only when the controller says so
+  assert.equal(mode("normal_storage_62", {}, NIGHT).text, "Storage heating");
+  assert.equal(mode("owner_override", { "sensor.m": st("holiday") }).text, "On hold"); // nothing is controlled, holiday or not
   assert.equal(mode("parked", { "sensor.t": st("peak") }).text, "Peak standby");
   assert.equal(mode("parked").text, "Standby");
   assert.equal(mode("confirming").text, "Changing");
@@ -438,7 +444,7 @@ test("when a change by hand ends is said the same way everywhere", () => {
   const until = (held) => mod.heldUntil(view, { waiting_for_room: false, until: null, ...held }, NOW);
   assert.equal(until({ hold: "duration", until: at(1800) }), "until 19:45");
   assert.equal(until({ hold: "next_event" }), "until the next movement or door");
-  assert.equal(until({ hold: "next_event", waiting_for_room: true }), "until the room has been empty for 30 seconds");
+  assert.equal(until({ hold: "next_event", waiting_for_room: true }), "until someone comes back to the empty room");
   assert.equal(until({ hold: "next_change" }), "until Thu 05:30");
   assert.equal(until({ hold: "manual" }), "until you resume it");
 });

@@ -1393,7 +1393,7 @@ SYSTEM_HEALTH_ENERGY = """\
    'value': ((age | round(0) | int) ~ ' s') if age is not none else 'Unknown',
    'tone': 'ok' if (age is not none and age <= 120) else ('warn' if age is not none else 'idle')}
 ]}] %}
-{% if src == 'no_data' %}{% set attention.list = attention.list + [{'path': 'energy', 'text': 'No whole-house energy measurement', 'tone': 'bad'}] %}{% elif src in bad %}{% set attention.list = attention.list + [{'path': 'energy', 'text': 'Energy measurement status unknown', 'tone': 'warn'}] %}{% elif age is not none and age > 900 %}{% set attention.list = attention.list + [{'text': 'Energy measurement is stale', 'tone': 'warn'}] %}{% endif %}
+{% if src == 'no_data' %}{% set attention.list = attention.list + [{'path': 'energy', 'text': 'No whole-house energy measurement', 'tone': 'bad'}] %}{% elif src in bad %}{% set attention.list = attention.list + [{'path': 'energy', 'text': 'Energy measurement status unknown', 'tone': 'warn'}] %}{% elif age is not none and age > 900 %}{% set attention.list = attention.list + [{'path': 'energy', 'text': 'Energy measurement is stale', 'tone': 'warn'}] %}{% endif %}
 """
 
 SYSTEM_HEALTH_SHELLY_ROW = """\
@@ -1685,7 +1685,6 @@ TILE_BATHROOM_KEYS = (
     "towel_cancel",
     "tariff",
     "tariff_next",
-    "clear_faults",
 )
 
 
@@ -2404,7 +2403,6 @@ def bathroom_card_config(ent, name, index, compact=False):
         # what decides whether a rail may heat now, and when that changes
         "tariff": ent.tapo("sensor", "Electricity Tariff Status"),
         "tariff_next": ent.thermowatt("sensor", "Next tariff change"),
-        "clear_faults": ent.tapo("button", "Clear All Faults"),
         **_timezone(ent),
     }
     if compact:
