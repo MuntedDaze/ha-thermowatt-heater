@@ -17,6 +17,10 @@ Lights pages and the popups all use them, so they cannot disagree. A plan is one
 - After a question the plan is worked out again. If the chosen action is no longer offered, nothing is sent and a message says so.
 - A press that was sent shows **Working…** until the device's state changes, for at most 12 seconds. Further presses send nothing.
   The state shown is always the confirmed one.
+- After a light was switched, a message says when automatic control resumes, once the controller has confirmed it. **Change** opens
+  the light's settings. Lights never ask anything beforehand.
+- Switching off or pausing door alerts first says that nobody will be told.
+- A relay fault offers the controller's own *Clear All Faults* after a look at the device.
 - Lights are sent on or off, never "toggle", so a late state can not turn a press around.
 - Whether a room is damp is the controller's own judgement (`moisture`), also when its sensor cannot see the steam.
 

@@ -278,6 +278,10 @@ Payments, rebates, concessions and account credit are not included.
   still nothing after the first hour, the total is withheld.
 * *Solar saving* is generation minus export, at the import price of that hour. It is not in the bill and not subtracted from it.
 
+**Two different checks.** The *formula* is verified: with a bill's own quantities it gives that bill's amounts to the cent. The
+*recorded energy* is not reconciled by that: it needs one complete billing period in Home Assistant's own records, compared with
+the bill's kWh for import peak, import off-peak and export. Until that has been done, treat the dashboard's totals as estimates.
+
 **Checking against a bill:** the dashboard prices what Home Assistant recorded from the inverter or meter, so it
 differs from a retailer's bill wherever recording has gaps or that meter differs from the retailer's. Choose **Custom range** on
 the Energy page and enter the bill's first and last day.

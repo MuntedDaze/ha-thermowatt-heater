@@ -84,9 +84,11 @@ The Home card measures the space it has and sizes itself to it: two columns from
 * **Electricity bill:** today's estimated total first, then import, export credit and the daily supply charge, and
   yesterday's total. A minus sign is a credit. `≈` marks a price not confirmed for that date, and missing hours are stated.
   An estimate, not the retailer's bill. See [Costs](DEVICE_ENERGY.md#tariffs).
-* **Status line:** **System** with a green tick, or the worst problem by name and how many more there are; the tank's last
-  temperature, control mode, requested temperature and whether the element heats now; the tariff until its next change. Each
-  part opens its own page. On a narrow screen "element off" is left out; "heating" never is.
+* **Status line:** **System** with a green tick, or the worst problem by name and how many more there are. "System" opens the
+  System page; the problems open a window with all of them, critical ones first, and a way to each affected page. Then the tank's
+  last temperature near the bottom, the controller's own operating mode, the requested temperature and whether the element
+  heats now; and the tariff until its next change. On a narrow screen the requested temperature and "element off" are left out;
+  "heating" never is.
 * **Weather:** current conditions and seven days.
 * **Lights:** one tile per light in `lights.household`. A tap switches it the other way. A hand marks a change made by a person
   and shows when it ends.

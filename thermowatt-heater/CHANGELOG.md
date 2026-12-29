@@ -15,8 +15,14 @@ door settings say that they need it; everything else works.
   year, a custom range to compare with a bill, and what directly used solar saved (never part of the bill). Where recording
   began inside a period, energy and supply are both counted from that day. Just after midnight the supply charge is shown
   alone until the first reading. **A cost is now a plain amount and a minus sign means credit.**
-- **Status line:** a green tick and "System", or what is wrong and how many. The tank's last temperature with its age, the
-  control mode, the requested temperature and whether the element heats; the tariff. Each opens its own page.
+- **After switching a light** a message says when automatic control resumes, with one press to change that. Tiles tell
+  scheduled, automatic, by hand, paused and not responding apart.
+- **Door alerts:** switching them off or pausing them says what is lost before it happens.
+- **Status line:** a green tick and "System", or the worst problem by name and how many more. "System" opens its page; the
+  problems open their details, critical ones first, with a way to the page of each affected device.
+- **Hot water** on Home: the tank's last temperature with its age, the controller's mode (overnight baseline, daytime heating,
+  solar boost, peak standby, manual or scheduled override, holiday, protective pause, hold, automatic off, fault), the
+  requested temperature and whether the element heats. It opens the Hot water page, the tariff the Energy page.
 - Low batteries and offline sensors are no longer listed here: the controller reports them once. `system_health.tapo_sensors`
   and `tapo_contacts` are no longer read.
 
