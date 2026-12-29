@@ -216,3 +216,12 @@ test("a plug's own settings are never offered as lamps, but a real lamp plug sti
   const found = mod.discoverLights(hass, { discover: true });
   assert.deepEqual(found.candidates.map((c) => c.entityId), ["switch.garden_lamp_plug"]);
 });
+
+test("a card removed during a drag shows the light's state again when it returns", () => {
+  const hass = homeWith({ "light.dim": light("Dimmable", "on", { brightness: 255 }) });
+  const card = make(hass, {});
+  card._dragging = true;
+  card.disconnectedCallback();
+  card.hass = homeWith({ "light.dim": light("Dimmable", "on", { brightness: 51 }) });
+  assert.match(card.sr.innerHTML, /value="20"/);
+});

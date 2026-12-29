@@ -401,7 +401,7 @@ export function scheduleText(tariff) {
   return `${head}${clock}. All other times${weekdays ? " and weekends" : ""} are off-peak.`;
 }
 
-/** A time or date field has several stops of its own, and is always followed by a button of the same form. */
+/** Going forward, a time or date field has several stops of its own, and is always followed by a button of the same form. */
 const inParts = (el) => el?.type === "time" || el?.type === "date";
 
 /** Ask for one tariff change. Resolves to a validated record, or null. */
@@ -435,7 +435,7 @@ function guardForm(holder, root, onClose) {
       event.stopPropagation();
       close();
     } else if (event.key === "Tab") {
-      if (inParts(root.activeElement)) return;
+      if (inParts(root.activeElement) && !event.shiftKey) return;
       // one stop per group of choices, as the browser does it
       const all = [...root.querySelectorAll("button,select,input")].filter((el) => !el.disabled && el.getClientRects().length &&
         (el.type !== "radio" || el.checked || (!root.querySelector(`input[name="${el.name}"]:checked`) && el === root.querySelector(`input[name="${el.name}"]`))));
@@ -1116,6 +1116,10 @@ class ThermowattLightsCard extends BaseUi {
   set hass(hass) {
     this._hass = hass;
     this._render();
+  }
+
+  disconnectedCallback() {
+    this._dragging = false; // a press that ends elsewhere must not leave the card waiting for it
   }
 
   getCardSize() {
@@ -2225,8 +2229,9 @@ export function openSheet(card, request) {
     }
     await send(row.set(value), row.id);
     // the list then shows what the controller holds, not what was asked for
+    if (el.tagName !== "SELECT") return; // a time stays as typed; the line above it shows what holds now
     setTimeout(() => {
-      if (done || (el.isConnected && el.value === String(rowOf(row.id)?.value ?? ""))) return;
+      if (done || (!row.placeholder && root.activeElement === el) || (el.isConnected && el.value === String(rowOf(row.id)?.value ?? ""))) return;
       repaint(row.id);
       render();
     }, row.placeholder ? 0 : 2000);
@@ -2305,7 +2310,7 @@ export function openSheet(card, request) {
       event.stopPropagation();
       close();
     } else if (event.key === "Tab") {
-      if (inParts(root.activeElement)) return;
+      if (inParts(root.activeElement) && !event.shiftKey) return;
       const all = [...root.querySelectorAll("button,select,input")].filter((el) => !el.disabled);
       const at = all.indexOf(root.activeElement);
       event.preventDefault();
