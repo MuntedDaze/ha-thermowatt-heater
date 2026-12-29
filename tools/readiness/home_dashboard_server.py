@@ -188,6 +188,7 @@ def household(now):
                 ],
                 "phone": "notify.persistent_notification",
                 "phone_can_confirm": False,
+                "watch_rings": True,
                 "watch_until": None,
             },
         ),

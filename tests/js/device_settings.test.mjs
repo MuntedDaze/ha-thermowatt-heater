@@ -22,7 +22,7 @@ const automation = (key, text, extra = {}) => st(text, {
 });
 const DOORS = {
   modes: ["alert", "phone"], schedules: [schedule("d1", "Night", "alert", time("21:00"), time("08:00"))],
-  next_change: { at: "2026-12-02T10:00:00Z", schedule: "d1" }, phone: "notify.persistent_notification", phone_can_confirm: false, watch_until: null,
+  next_change: { at: "2026-12-02T10:00:00Z", schedule: "d1" }, phone: "notify.persistent_notification", phone_can_confirm: false, watch_until: null, watch_rings: true,
   doors: [
     { key: "front_door", name: "Front door", contact: "binary_sensor.fc", delay_minutes: 5, open_since: null, alert: null },
     { key: "garage_door", name: "Garage door", contact: "binary_sensor.gc", delay_minutes: 0, open_since: null, alert: null },
@@ -322,6 +322,7 @@ test("each door has its own delay, and 24-hour monitoring starts, counts down an
   assert.deepEqual([front.describe(front.value), rowById(model, "delay-garage_door").describe(0)], ["5 min", "At once"]);
   assert.deepEqual(front.set(6), service("settings", { automation: "doors", delays: { front_door: 6 } }));
   assert.deepEqual([rowById(model, "watch").on, rowById(model, "watch").set(true)], [false, service("watch_doors", { on: true })]);
+  assert.deepEqual([rowById(model, "rings").on, rowById(model, "rings").set(false)], [true, service("settings", { automation: "doors", watch_rings: false })]);
   const running = rowById(doorPopup(home({}, { doors: { watch_until: at(3 * 3600 + 600) } })), "watch");
   assert.deepEqual([running.on, running.hint, running.set(false).data], [true, "Ends in 3h 10m", { on: false }]);
 });

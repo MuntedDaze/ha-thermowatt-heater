@@ -1945,6 +1945,7 @@ function doorSheet(hass, request, now, timeZone) {
       { type: "switch", id: "enabled", label: "Alert when left open", on: view.enabled, set: (v) => change({ enabled: v }) },
       ...view.doors.map((d) => ({ type: "stepper", id: `delay-${d.key}`, label: `${d.name}: alert after`, value: d.delay_minutes, min: 0, max: 120, step: 1, describe: after, set: (v) => change({ delays: { [d.key]: v } }) })),
       { type: "switch", id: "watch", label: "24-hour monitoring", on: watching !== null, hint: watching === null ? "Alert at any time of day, ends by itself" : `Ends in ${countdownText(watching)}`, set: (v) => house("watch_doors", { on: v }) },
+      view.modes.includes("alert") ? { type: "switch", id: "rings", label: "Ring the hub for 24-hour monitoring", hint: "Outside the schedules. Each schedule has its own choice", on: view.watch_rings, set: (v) => change({ watch_rings: v }) } : null,
       { type: "select", id: "phone", label: "Send to", value: current, options: [...(current ? [] : [["", "Not set"]]), ...targets.map((t) => [t, nameOf(t)])], set: (v) => change({ phone: v }) },
       missing ? info("target", "Check this", "Home Assistant has no such phone. Choose another", "warn") : !current ? info("target", "Check this", "No phone is chosen, so alerts appear only inside Home Assistant", "warn") : null,
     ], "The hub rings once for each alert, in schedules that include the alarm."));
