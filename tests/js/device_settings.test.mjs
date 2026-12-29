@@ -337,3 +337,17 @@ test("the door popup says what became of an alert, and warns about a phone that 
   assert.match(rowById(gone, "target").value, /no such phone/);
   assert.equal(rowById(gone, "phone").value, "notify.mobile_app_gone"); // still shown for what it is
 });
+
+test("these fixtures have exactly the attributes the controller publishes", async () => {
+  const fs = await import("node:fs");
+  const names = JSON.parse(fs.readFileSync(new URL("../../homeowner/tapo_entity_contract.json", import.meta.url), "utf8")).household_attributes;
+  const states = home().states;
+  for (const key of ["lamps", "outside", "toilet"]) {
+    const have = Object.keys(states[`sensor.${key}`].attributes);
+    for (const name of [...names.every, ...names.lights]) assert.ok(have.includes(name), `${key}: ${name}`);
+    for (const l of states[`sensor.${key}`].attributes.lights) assert.deepEqual(Object.keys(l).sort(), [...names.light].sort());
+  }
+  const have = Object.keys(states["sensor.doors"].attributes);
+  for (const name of [...names.every, ...names.doors]) assert.ok(have.includes(name), `doors: ${name}`);
+  for (const d of states["sensor.doors"].attributes.doors) assert.deepEqual(Object.keys(d).sort(), [...names.door].sort());
+});

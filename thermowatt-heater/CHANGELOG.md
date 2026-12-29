@@ -1,5 +1,25 @@
 # Changelog
 
+## Dashboard: schedules, state-aware tiles and the electricity bill (not released)
+
+Card file and dashboard: use `?v=15`, **together with Tapo Smart Controller 0.6.0**. With an earlier controller the light and
+door settings say that they need it; everything else works.
+
+- **Tiles** offer what makes sense now: a fan that runs says whether the room is still damp before you stop it, and a timed run
+  can be ended or made longer; a towel rail at the peak price says that drying is queued and when it starts. An unavailable
+  or faulty device explains itself. A press shows "Working…" until the device has really answered, and more presses send
+  nothing.
+- **Light and door settings:** any number of schedules with a form to add, change, reorder and delete them; pausing; how long a
+  change by hand lasts, as a habit or for this time only; when it ends; one press to resume.
+- **Electricity bill:** Home leads with today's estimated bill, the full daily supply charge included. The Energy page adds this
+  year, a custom range to compare with a bill, and what directly used solar saved (never part of the bill). Where recording
+  began inside a period, energy and supply are both counted from that day. Just after midnight the supply charge is shown
+  alone until the first reading. **A cost is now a plain amount and a minus sign means credit.**
+- **Status line:** a green tick and "System", or what is wrong and how many. The tank's last temperature with its age, the
+  control mode, the requested temperature and whether the element heats; the tariff. Each opens its own page.
+- Low batteries and offline sensors are no longer listed here: the controller reports them once. `system_health.tapo_sensors`
+  and `tapo_contacts` are no longer read.
+
 ## Dashboard: Tapo improvements (not released)
 
 Card file and dashboard only: use `?v=14`. Works with Tapo Smart Controller 0.4.4; made for 0.5.0 and household package 2.

@@ -1,53 +1,45 @@
-# Home page device settings popups
+# Tiles, questions and settings popups
 
-How the settings popups in `homeowner/www/thermowatt-power-flow-card.js` behave. Code and tests are the
-authority (`tests/js/device_settings.test.mjs`).
+How the device controls in `homeowner/www/thermowatt-power-flow-card.js` behave. Code and tests are the authority
+(`tests/js/home_page.test.mjs`, `tests/js/device_settings.test.mjs`, `tools/readiness/home_dashboard.cjs`).
 
-## Interaction
+## One decision for every page
 
-| Where | Tap | Hold (0.5 s) or settings button |
-|---|---|---|
-| Home light, fan and towel tiles | The quick action, as before | Popup |
-| Home door tiles | Opens Lights & Doors, as before | Popup |
-| Lights & Doors, Bathrooms | Existing controls | Popup from the settings button |
+`fanPlan`, `towelPlan` and `lightPlan` work out what a tap means from the confirmed states. The Home tiles, the Bathrooms and
+Lights pages and the popups all use them, so they cannot disagree. A plan is one of three:
 
-On Home each tile is a split button: the device on the left and its settings in a separate segment on the right,
-both at least 48 px, never overlapping (`tools/readiness/home_dashboard.cjs` checks this at four sizes). Where space is
-short the tile drops its small icon so the name fits, lights and bathrooms sit two to a row, and only if the page would
-still scroll (a tablet with the sidebar open) does the right column take some width from the power diagram.
+| Plan | Example |
+|---|---|
+| `action`: do it at once | A light; starting a fan; starting a towel rail at off-peak |
+| `ask`: explain, then offer the possible actions | Stopping a fan (is the room still damp?), stopping or cancelling drying, queueing drying at the peak price |
+| `explain`: nothing can be done here | An unavailable or faulty device |
 
-Moving more than 10 px cancels a hold. A hold never also taps. Escape, Back, the close button and a tap outside close
-the popup without leaving the page. One popup is open at a time, and a confirmation sits above it.
+- After a question the plan is worked out again. If the chosen action is no longer offered, nothing is sent and a message says so.
+- A press that was sent shows **Working…** until the device's state changes, for at most 12 seconds. Further presses send nothing.
+  The state shown is always the confirmed one.
+- Lights are sent on or off, never "toggle", so a late state can not turn a press around.
+- Whether a room is damp is the controller's own judgement (`moisture`), also when its sensor cannot see the steam.
 
-## Where each setting lives
+## Popups
 
-The popup stores nothing. It reads and writes the entity that owns the setting.
+A settings button beside each tile (at least 48 px, never overlapping it) or a hold of 0.5 s opens the popup. Moving more than
+10 px cancels a hold. Escape, Back, the close button and a tap outside close it. A form or question sits above it, and
+Back closes that first.
+
+The popup stores nothing and runs no rules. It reads and changes what the controller owns:
 
 | Device | Source |
 |---|---|
-| Lamps, outside lights, toilet light | `household_*` helpers and timers of the household automation package |
-| Fans, towel rails | The Tapo Smart Controller's own entities; thresholds are linked to, not copied |
-| Door left open alert | `household_door_alert*` helpers |
+| Lamps, outside lights, toilet light, door alerts | The `sensor.tapo_smart_controller_*_automation` sensors named under `household_automation` in `home_mapping.yaml`, and the controller's `household_*` actions |
+| Fans, towel rails | The controller's own switches, numbers, button and `run_fan` / `stop_fan` |
 | Brightness, colour temperature, colour | The light entity, only if it reports support |
 
-Which lights follow which rule is listed under `household_automation` in `home_mapping.yaml`. Nothing is inferred
-from names. Without the package, the popup keeps the power controls and says that automatic settings need it.
+- Opening a popup sends nothing. No popup can open, close or lock a door.
+- Unavailable is shown as unavailable, never as off.
+- The controller checks every change and refuses a wrong one in plain words, which are shown.
 
-## Rules
+## Versions
 
-- Opening a popup sends no service call.
-- Unavailable is shown as unavailable, never as off, and its control is disabled.
-- No popup can open, close or lock a door.
-- A confirmed action is re-checked after the answer: if the control is no longer offered, nothing is sent.
-- Countdowns come from Home Assistant timers and controller attributes. They are display only.
-- "Manual" on a lamp means its state differs from what its schedule says it should be.
-- "By hand" on an outside or toilet light means someone switched it off and it is waiting for the next door opening,
-  movement or visitor (household package 2).
-- The door popup shows one delay for each door and 24-hour monitoring when household package 2 is installed, and the
-  single delay with the earlier package. It says what became of the last alert and warns about a phone that does not exist.
-
-## With older versions
-
-The card works with Tapo Smart Controller 0.4.4 and household package 1: anything they do not publish is left out.
-Controller 0.5.0 adds the last fan run and the device names on the System page. Low batteries and offline motion
-sensors come from `system_health.tapo_sensors` in `home_mapping.yaml`.
+It needs Tapo Smart Controller 0.6.0. With an earlier one, or while the earlier household package is still installed, the popups
+keep power and brightness and say what is missing. The attributes both sides rely on are listed in
+`homeowner/tapo_entity_contract.json` and checked in both repositories.

@@ -268,12 +268,19 @@ earlier days keep the recorded price, and the card says so. If the controller st
 times** also needs the dashboard regenerated (`energy_monitoring/entity_map.yaml`); until then the card warns that
 they differ.
 
-**Variable energy and estimated total** are kept apart. *Net energy* = export credit − import cost. *Est. total* = net
-energy − supply charge, counted once per local calendar day including today. Payments, rebates, concessions and
-account credit are not part of either.
+**The bill.** *Est. bill* = import − export credit + supply. The supply charge counts in full from the start of each local day,
+once a day, also on the 23 and 25 hour days when the clocks change. Import, export credit and supply are always shown apart.
+Payments, rebates, concessions and account credit are not included.
+
+* Where recording began inside a period ("from 10 Dec"), energy **and** supply are counted from that day.
+* Hours without a record are named and left out. Nothing is filled in.
+* In the first minutes after midnight there is no energy reading yet: today is the supply charge alone, and says so. If there is
+  still nothing after the first hour, the total is withheld.
+* *Solar saving* is generation minus export, at the import price of that hour. It is not in the bill and not subtracted from it.
 
 **Checking against a bill:** the dashboard prices what Home Assistant recorded from the inverter or meter, so it
-differs from a retailer's bill wherever recording has gaps or that meter differs from the retailer's.
+differs from a retailer's bill wherever recording has gaps or that meter differs from the retailer's. Choose **Custom range** on
+the Energy page and enter the bill's first and last day.
 
 ## Periods, coverage and the subset balance (December 2026)
 
@@ -293,10 +300,9 @@ only ever summed over whole hours.
 * **Inconsistency is flagged, not clamped.** Export above generation withholds the balance; measured devices above
   household use beyond the measurement error withholds the unmeasured figure with the reason.
 * **The hour in progress is provisional** and kept out of the diagram; it is shown on its own line.
-* **Costs** are variable energy only. Import cost uses the peak/off-peak rates (≈ marks an assumed start date).
-  Export credit appears **only** when a feed-in price exists (`device_energy.export_rates` in the mapping, same shape as
-  `rates`, or the controller's verified feed-in setting); otherwise it says so. Net = export credit minus import cost
-  (negative = money spent), only when both exist. None of it is a bill.
+* **Costs** use the peak/off-peak rates (≈ marks an assumed start date). Export credit appears **only** when a feed-in price
+  exists (`device_energy.export_rates` in the mapping, same shape as `rates`, or the controller's verified feed-in setting);
+  without it the total is withheld. A device's cost never includes a share of the supply charge.
 
 Custom date ranges use the hourly history configured by `device_energy.history_months`. The device detail still
 shows Recorder lifetime energy when available. A disagreement where the Recorder lifetime result falls below known

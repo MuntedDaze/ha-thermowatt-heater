@@ -81,17 +81,18 @@ The Home card measures the space it has and sizes itself to it: two columns from
 * **Energy now:** the animated flow (solar, house, grid in kW) and four figures for **today since local midnight**:
   Solar today, **Used directly** (a dash until the Home energy package has a complete day, never a guess), Imported
   today and Exported today (a figure that does not cover the whole day is shown as a lower bound, `≥`).
-* **Grid money:** today's import cost, export credit and net, and yesterday's net. Net is **export credit minus import
-  cost**: red negative is money spent, green positive is money earned. These four are variable energy costs from
-  recorder statistics; **Today with supply** adds the daily supply charge. Neither is a bill. `≈` marks a price not
-  confirmed for that date, and missing hours are stated.
-* **Energy page:** the same money for six periods with supply charge and estimated total, and the **Tariff** block
-  where prices are shown and changes recorded. See [Tariffs](DEVICE_ENERGY.md#tariffs).
+* **Electricity bill:** today's estimated total first, then import, export credit and the daily supply charge, and
+  yesterday's total. A minus sign is a credit. `≈` marks a price not confirmed for that date, and missing hours are stated.
+  An estimate, not the retailer's bill. See [Costs](DEVICE_ENERGY.md#tariffs).
+* **Status line:** **System** with a green tick, or the worst problem by name and how many more there are; the tank's last
+  temperature, control mode, requested temperature and whether the element heats now; the tariff until its next change. Each
+  part opens its own page. On a narrow screen "element off" is left out; "heating" never is.
 * **Weather:** current conditions and seven days.
-* **Lights:** one tile per light in `lights.household`; tap to toggle.
-* **Bathrooms:** fan and towel-rail tiles. A fan tap starts or cancels the Tapo controller's **own timed manual run**;
-  a towel tap asks for confirmation, then requests the controller's **own drying cycle** (off-peak only). Automatic
-  behaviour is never bypassed. Remaining time is shown where the controller reports it.
+* **Lights:** one tile per light in `lights.household`. A tap switches it the other way. A hand marks a change made by a person
+  and shows when it ends.
+* **Bathrooms:** a tap starts a fan or, at off-peak, a towel rail at once. Where there is something to lose or to know it asks
+  first: a room that is still damp, drying time that would be cleared, a peak price that only queues the drying. A rail
+  never heats at the peak price. See [the popups and questions](../HOME_DEVICE_SETTINGS.md).
 * **Doors:** monitoring only. A tap opens Lights & Doors; there is no lock or garage command.
 
 Hot water, humidity and temperature readings, graphs, heating plans and polling details are on their own pages.
@@ -217,7 +218,7 @@ Existing configuration entries, entity IDs, learned baselines, towel schedules a
 2. **Cards (one file):** replace `/config/www/thermowatt/thermowatt-power-flow-card.js` with
    `homeowner/www/thermowatt-power-flow-card.js`. It now contains the power-flow, panel, lights and Device energy
    cards. To bypass browser caches, edit the dashboard resource URL (Settings -> Dashboards -> ⋮ -> Resources)
-   to `/local/thermowatt/thermowatt-power-flow-card.js?v=14` (increment the `?v=N` suffix on every card update),
+   to `/local/thermowatt/thermowatt-power-flow-card.js?v=15` (increment the `?v=N` suffix on every card update),
    then hard-refresh desktop browsers. No Home Assistant restart is required.
    - **Android Companion app cache requirement (important):** The Home Assistant Android Companion app WebView
      can retain a stale custom-card bundle even after bumping `?v=N`, which may appear as an old layout or visual
