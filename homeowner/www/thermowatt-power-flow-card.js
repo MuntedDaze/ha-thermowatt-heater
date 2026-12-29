@@ -401,6 +401,9 @@ export function scheduleText(tariff) {
   return `${head}${clock}. All other times${weekdays ? " and weekends" : ""} are off-peak.`;
 }
 
+/** A time or date field has several stops of its own, and is always followed by a button of the same form. */
+const inParts = (el) => el?.type === "time" || el?.type === "date";
+
 /** Ask for one tariff change. Resolves to a validated record, or null. */
 /**
  * What every form on top of the page shares: Tab stays inside it, Escape and the Back button close only the form, and focus
@@ -432,6 +435,7 @@ function guardForm(holder, root, onClose) {
       event.stopPropagation();
       close();
     } else if (event.key === "Tab") {
+      if (inParts(root.activeElement)) return;
       // one stop per group of choices, as the browser does it
       const all = [...root.querySelectorAll("button,select,input")].filter((el) => !el.disabled && el.getClientRects().length &&
         (el.type !== "radio" || el.checked || (!root.querySelector(`input[name="${el.name}"]:checked`) && el === root.querySelector(`input[name="${el.name}"]`))));
@@ -514,7 +518,7 @@ export async function loadHouseCost(hass, config, now = Date.now()) {
   const rates = resolveRates(hass.states || {}, tariff.config, now, timeZone);
   const house = await loadHouseBuckets(hass, config, yesterday, now);
   const period = (from, to) =>
-    billFor({ importBuckets: house.import, exportBuckets: house.export, from, to, now, tariff: config.tariff, rates: rates.rates, exportRates: rates.exportRates, supplySchedule: tariff.config.daily_supply_charge, timeZone });
+    billFor({ importBuckets: house.import, exportBuckets: house.export, from, to, now, tariff: config.tariff, rates: rates.rates, exportRates: rates.exportRates, supplySchedule: tariff.config.daily_supply_charge, wholeHistory: false, timeZone });
   const today = period(dayStart, shiftDay(now, 1, timeZone));
   return { today, yesterday: period(yesterday, dayStart), rates, supply: today.supply, tariffError: tariff.error, generatedAt: now, dayStart };
 }
@@ -1131,7 +1135,18 @@ class ThermowattLightsCard extends BaseUi {
     const found = discoverLights(this._hass, this._config);
     const lights = found.lights;
     const how = (l) => (isPending(l.entityId, JSON.stringify([l.state.state])) ? "Working…" : lightMode(this._hass, this._config.household, l.entityId)?.text || "");
-    const key = JSON.stringify([lights.map(how), this._config.all_off, found.unavailable, this._config.diagnostics ? [found.excluded, found.candidates] : 0, lights.map((l) => [l.entityId, l.name, l.state.state, l.state.attributes?.brightness, isDimmable(l.state)])]);
+    if (this._dragging) return;
+    const readoutOf = (l) => {
+      const isOn = l.state.state === "on";
+      const pct = l.domain === "light" && isDimmable(l.state) ? brightnessPct(l.state) : null;
+      return [how(l) === "Auto" ? "" : how(l), isOn ? (pct === null ? "On" : `${pct}%`) : l.state.state === "off" ? "Off" : "Unavailable"].filter(Boolean).join(" · ");
+    };
+    // the words count down on their own: a new second must not replace a slider or button in use
+    for (const l of lights) {
+      const line = [...(this._root?.querySelectorAll?.("button[data-toggle]") || [])].find((b) => b.dataset.toggle === l.entityId)?.closest(".light")?.querySelector(".lt-s");
+      if (line && line.textContent !== readoutOf(l)) line.textContent = readoutOf(l);
+    }
+    const key = JSON.stringify([this._config.all_off, found.unavailable, this._config.diagnostics ? [found.excluded, found.candidates] : 0, lights.map((l) => [l.entityId, l.name, l.state.state, l.state.attributes?.brightness, isDimmable(l.state)])]);
     if (key === this._key) return;
     this._key = key;
     if (!this._root) {
@@ -1155,6 +1170,11 @@ class ThermowattLightsCard extends BaseUi {
         const name = tile.closest(".light")?.querySelector(".lt-n")?.textContent || id;
         if (validState(this._hass, id)) runPlan(this, (hass) => lightPlan(hass, this._config.household, id, name));
       });
+      for (const [type, on] of [["pointerdown", true], ["pointerup", false], ["pointercancel", false]]) {
+        this._root.addEventListener(type, (event) => {
+          this._dragging = on && Boolean(event.target.closest?.("input[data-brightness]"));
+        });
+      }
       this._root.addEventListener("input", (event) => {
         const slider = event.target.closest("input[data-brightness]");
         if (!slider || slider.disabled) return;
@@ -1164,6 +1184,7 @@ class ThermowattLightsCard extends BaseUi {
         if (readout) readout.textContent = `${pct}%`;
       });
       this._root.addEventListener("change", (event) => {
+        this._dragging = false;
         const slider = event.target.closest("input[data-brightness]");
         if (slider && !slider.disabled && stateOf(this._hass, slider.dataset.brightness)?.state === "on") sendDashboardService(this, this._hass, "light", "turn_on", { entity_id: slider.dataset.brightness, brightness_pct: Number(slider.value) });
       });
@@ -1180,7 +1201,7 @@ class ThermowattLightsCard extends BaseUi {
       const canDim = l.domain === "light" && isDimmable(l.state);
       const pct = canDim ? brightnessPct(l.state) : null;
       const sliderVal = isOn ? (pct === null ? 100 : pct) : 0;
-      const readout = [how(l) === "Auto" ? "" : how(l), isOn ? (pct === null ? "On" : `${pct}%`) : s === "off" ? "Off" : "Unavailable"].filter(Boolean).join(" · ");
+      const readout = readoutOf(l);
       const ariaState = isOn ? (pct === null ? "On" : `On, ${pct}%`) : s === "off" ? "Off" : "Unavailable";
       const sliderSlot = canDim
         ? `<div class="sl"><input type="range" min="${isOn ? 1 : 0}" max="100" value="${sliderVal}" style="--pct:${sliderVal}%" data-brightness="${escapeHtml(l.entityId)}" aria-label="${escapeHtml(l.name)} brightness"${isOn ? "" : " disabled"}></div>`
@@ -1389,9 +1410,9 @@ export function fanPlan(hass, b) {
   const after = f.automatic ? " Once stopped, the fan stays off until the next shower." : "";
   if (f.timed) {
     const left = f.left === null ? null : Math.max(1, Math.ceil(f.left / 60));
-    const longer = [10, 30].map((more) => ({ id: `more${more}`, label: `${more} min longer`, action: command("run_fan", { minutes: Math.min(120, Math.max(5, (left ?? 0) + more)) }) }));
+    const longer = [10, 30].filter((more) => (left ?? 0) + more <= 120).map((more) => ({ id: `more${more}`, label: `${more} min longer`, action: command("run_fan", { minutes: Math.max(5, (left ?? 0) + more) }) }));
     const text = f.automatic
-      ? `The timed run${left === null ? "" : ` has ${left} min left and`} runs beside the automatic drying. ${moistureText(f)} Ending only the timed run lets the automatic drying carry on.`
+      ? `The timed run${left === null ? "" : ` has ${left} min left and`} runs beside the automatic drying. ${moistureText(f)} Ending only the timed run lets the automatic drying carry on.${after}`
       : `${left === null ? "A timed run is on" : `${left} min left`}. ${moistureText(f)}`;
     return {
       ...base,
@@ -1493,8 +1514,11 @@ export function isPending(key, signature, now = Date.now()) {
 }
 export const clearPending = () => inFlight.clear();
 
-/** Show a short message the way Home Assistant does. */
-const toast = (card, message) => card?.dispatchEvent?.(new CustomEvent("hass-notification", { detail: { message }, bubbles: true, composed: true }));
+/** Show a short message the way Home Assistant does, and inside an open popup, which may lie on top of it. */
+const toast = (card, message) => {
+  openedSheet?.say?.(message);
+  card?.dispatchEvent?.(new CustomEvent("hass-notification", { detail: { message }, bubbles: true, composed: true }));
+};
 
 /** Carry out what a tap means now: at once, after a question, or only an explanation. */
 export async function runPlan(card, planOf) {
@@ -1510,8 +1534,10 @@ export async function runPlan(card, planOf) {
       navigateTo(chosen.path);
       return false;
     }
-    // the same choice must still be offered, with what it means now
-    action = planOf(card._hass)?.ask?.options.find((option) => option.id === chosen.id)?.action;
+    // the same choice must still be offered, with what it means now; if it now says something else, ask again
+    const still = planOf(card._hass)?.ask?.options.find((option) => option.id === chosen.id);
+    if (still && still.label !== chosen.label) return runPlan(card, planOf);
+    action = still?.action;
     if (!action) {
       toast(card, "Nothing was changed: the device's state changed while the question was open.");
       return false;
@@ -1624,7 +1650,8 @@ const LIGHT_AUTOMATIONS = ["lamps", "outside", "toilet"];
 /** One household automation as the controller publishes it, or null. */
 export function householdView(hass, household, key) {
   const state = household?.[key] ? stateOf(hass, household[key]) : null;
-  return isGood(state) && attrsOf(state).automation ? { ...state.attributes, key, text: String(state.state) } : null;
+  // the state is the schedule's name, which may be any word; only a sensor that is there has these attributes
+  return attrsOf(state).automation ? { ...state.attributes, key, text: String(state.state) } : null;
 }
 
 /** The household automation a light belongs to, and what it says about that light. */
@@ -1679,7 +1706,7 @@ export function daysText(days = []) {
 export const scheduleLine = (s) => `${MODE_TEXT[s.mode] || s.mode} · ${boundaryText(s.start)} to ${boundaryText(s.end)} · ${daysText(s.days)}`;
 
 /** When a change by hand ends, if that is a known moment. */
-const overrideEnd = (view, item) => item.until || (item.hold === "next_change" ? view.active_until || view.next_change?.at || null : null);
+const overrideEnd = (view, item) => item.until || (item.hold === "next_change" ? view.next_change?.at || null : null);
 
 /** Whether a household light follows its automation, was changed by hand, or is counting down. */
 export function lightMode(hass, household, entityId, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
@@ -1740,30 +1767,41 @@ export function nextClock(time, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
 }
 
 /** Schedules, pausing them, and what comes next: the same for every household automation. */
-function scheduleSection(view, now, timeZone) {
+function scheduleSection(household, view, now, timeZone) {
   const by = (id) => view.schedules.find((s) => s.id === id);
   const active = by(view.active_schedule);
   const next = view.next_change && by(view.next_change.schedule);
   const at = whenAt(view.next_change?.at, now, timeZone);
   const paused = view.suspended ? (view.suspended_until ? "timed" : "forever") : "";
-  const save = (schedule) => house("save_schedule", { automation: view.key, schedule });
   const edit = (schedule, index) => async (card) => {
-    const answer = await askSchedule({ schedule, modes: view.modes, first: index === 0, last: index === view.schedules.length - 1 });
+    // the form stays open until the controller has taken the schedule, so a refusal costs no typing
+    const save = async (changed) => {
+      const now = householdView(card._hass, household, view.key)?.schedules.find((s) => s.id === schedule.id);
+      if (schedule.id && JSON.stringify(now) !== JSON.stringify(schedule)) return "This schedule was changed or deleted elsewhere meanwhile. Close this form and open it again.";
+      const command = house("save_schedule", { automation: view.key, schedule: changed });
+      try {
+        await card._hass.callService(command.domain, command.service, command.data);
+        return null;
+      } catch (err) {
+        return failureText(err);
+      }
+    };
+    const answer = await askSchedule({ schedule, modes: view.modes, first: index === 0, last: index === view.schedules.length - 1, save });
     if (!answer) return null;
     if (answer.move) return house("move_schedule", { automation: view.key, schedule_id: schedule.id, direction: answer.move });
     if (answer.remove) {
       const sure = await askConfirm(`Delete the schedule “${schedule.name}”? This cannot be undone.`, { confirmLabel: "Delete schedule", cancelLabel: "Keep it", title: "Delete schedule" });
       return sure && card.isConnected ? house("delete_schedule", { automation: view.key, schedule_id: schedule.id }) : null;
     }
-    return save(answer.schedule);
+    return null; // saved by the form
   };
   const rows = [
-    info("active", "Now", view.suspended ? "Schedules are paused" : active ? `${active.name}${view.active_until ? `, until ${whenAt(view.active_until, now, timeZone)}` : ""}` : "No schedule applies", view.suspended ? "warn" : ""),
+    info("active", "Now", view.suspended ? "Schedules are paused" : active ? `${active.name}${at ? `, until ${at}` : ""}` : "No schedule applies", view.suspended ? "warn" : ""),
     at && !view.suspended ? info("next", "Next change", `${at} · ${next ? next.name : "no schedule"}`) : null,
     view.waiting_for_sun?.length ? info("sun", "Check this", "Sunrise and sunset are not known, so a schedule that uses them waits", "warn") : null,
     ...view.schedules.map((s, i) => ({ type: "item", id: `schedule-${s.id}`, label: s.name, hint: scheduleLine(s), mark: !s.enabled ? "Off" : s.id === view.active_schedule ? "Now" : "", run: edit(s, i) })),
     { type: "button", id: "add", label: "Add a schedule", run: edit({ name: "", mode: view.modes[0], start: { kind: "time", at: "18:00" }, end: { kind: "time", at: "22:00" }, days: [0, 1, 2, 3, 4, 5, 6], enabled: true }, null) },
-    { type: "select", id: "pause", label: "Pause schedules", value: paused, set: (v) => house("suspend", { automation: view.key, ...(v === "" ? { resume: true } : v === "forever" ? {} : { minutes: Number(v) }) }),
+    { type: "select", id: "pause", label: "Pause schedules", value: paused, set: (v) => v === "timed" ? null : house("suspend", { automation: view.key, ...(v === "" ? { resume: true } : v === "forever" ? {} : { minutes: Number(v) }) }),
       options: [["", "Not paused"], ...(paused === "timed" ? [["timed", `Until ${whenAt(view.suspended_until, now, timeZone)}`]] : []), ["60", "For 1 hour"], ["240", "For 4 hours"], ["1440", "For 1 day"], ["10080", "For 1 week"], ["forever", "Until I resume them"]] },
   ];
   return section("Schedules", rows, view.schedules.length > 1 ? "Where schedules overlap, the higher one in this list applies." : "");
@@ -1813,13 +1851,13 @@ function lightSheet(hass, request, now, timeZone) {
       held ? info("held", `Switched ${held.on ? "on" : "off"} by hand`, waits, "warn") : info("why", "Automatic", view.enabled ? light.reason : "Switched off"),
       off === null ? null : info("off-in", "Switching off in", countdownText(off)),
       held ? { type: "button", id: "resume", label: "Resume automatic now", call: house("resume", { entity_id: [id] }) } : null,
-      usable && view.enabled ? { type: "select", id: "hold", label: on ? "Keep it on" : "Keep it off", value: "", options: [["", held ? "Change how long" : "Choose how long"], ...holdOptions(view)], set: (v) => command(on, holdData(v)) } : null,
-      usable && view.enabled ? { type: "time", id: "until", label: on ? "Keep it on until" : "Keep it off until", value: held?.hold === "until" ? clockAt(Date.parse(held.until), timeZone) : "", set: (v) => {
+      usable && view.enabled ? { type: "select", id: "hold", placeholder: true, guard: on, label: on ? "Keep it on" : "Keep it off", value: "", options: [["", held ? "Change how long" : "Choose how long"], ...holdOptions(view)], set: (v) => command(on, holdData(v)) } : null,
+      usable && view.enabled ? { type: "time", id: "until", guard: on, label: on ? "Keep it on until" : "Keep it off until", value: held?.hold === "until" ? clockAt(Date.parse(held.until), timeZone) : "", set: (v) => {
         const at = nextClock(v, Date.now(), timeZone);
         return at ? command(on, { hold: "until", until: new Date(at).toISOString() }) : null;
       } } : null,
     ]));
-    sections.push(scheduleSection(view, now, timeZone));
+    sections.push(scheduleSection(request.household, view, now, timeZone));
     const change = (data) => house("settings", { automation: view.key, ...data });
     const together = view.lights.map((l) => request.names?.[l.entity_id] || attrsOf(stateOf(hass, l.entity_id)).friendly_name || l.entity_id).join(", ");
     const follows = view.holds.includes("next_event");
@@ -1910,7 +1948,7 @@ function doorSheet(hass, request, now, timeZone) {
       { type: "select", id: "phone", label: "Send to", value: current, options: [...(current ? [] : [["", "Not set"]]), ...targets.map((t) => [t, nameOf(t)])], set: (v) => change({ phone: v }) },
       missing ? info("target", "Check this", "Home Assistant has no such phone. Choose another", "warn") : !current ? info("target", "Check this", "No phone is chosen, so alerts appear only inside Home Assistant", "warn") : null,
     ], "The hub rings once for each alert, in schedules that include the alarm."));
-    sections.push(scheduleSection(view, now, timeZone));
+    sections.push(scheduleSection(request.household, view, now, timeZone));
   }
   sections.push(section("", [
     ...(one ? [{ type: "link", id: "history", label: "Door history", path: request.doors.path || "lights-doors" }] : []),
@@ -1923,8 +1961,8 @@ function doorSheet(hass, request, now, timeZone) {
   };
 }
 
-/** The form for one schedule. Resolves to { schedule }, { move: "up" | "down" }, { remove: true } or null. */
-export function askSchedule({ schedule, modes, first = true, last = true }) {
+/** The form for one schedule. `save` stores it and answers with a reason when it was refused. Resolves to { schedule }, { move: "up" | "down" }, { remove: true } or null. */
+export function askSchedule({ schedule, modes, first = true, last = true, save = async () => null }) {
   if (confirmationOpen || typeof document === "undefined" || !document.body?.appendChild) return Promise.resolve(null);
   return new Promise((resolve) => {
     const host = document.createElement("div");
@@ -1933,7 +1971,7 @@ export function askSchedule({ schedule, modes, first = true, last = true }) {
     const pick = (name, options, value) => `<select name="${name}">${options.map(([v, text]) => `<option value="${escapeHtml(v)}"${v === value ? " selected" : ""}>${escapeHtml(text)}</option>`).join("")}</select>`;
     const side = (key, label) => {
       const b = schedule[key];
-      return `<fieldset data-side="${key}"><legend>${label}</legend>${pick(`${key}_kind`, [["time", "At a set time"], ["sunset", "Sunset"], ["sunrise", "Sunrise"]], b.kind)}
+      return `<fieldset data-side="${key}"><legend>${label}</legend>${pick(`${key}_kind`, [["time", "Set time"], ["sunset", "Sunset"], ["sunrise", "Sunrise"]], b.kind)}
         <label data-for="time">Time<input name="${key}_at" type="time" value="${b.kind === "time" ? b.at : key === "start" ? "18:00" : "22:00"}"></label>
         <label data-for="sun">Minutes before (−) or after<input name="${key}_offset" type="number" min="-360" max="360" step="5" value="${b.offset || 0}"></label></fieldset>`;
     };
@@ -1962,7 +2000,7 @@ export function askSchedule({ schedule, modes, first = true, last = true }) {
       <label>Name<input name="name" type="text" maxlength="40" autocomplete="off" value="${escapeHtml(schedule.name)}"></label>
       <label>What should happen${pick("mode", modes.map((m) => [m, MODE_TEXT[m] || m]), schedule.mode)}</label>
       ${side("start", "From")}${side("end", "Until")}
-      <div><legend>Starts on</legend><div class="days">${DAY_NAMES.map((d, i) => `<label>${d}<input type="checkbox" name="day" value="${i}"${schedule.days.includes(i) ? " checked" : ""}></label>`).join("")}</div></div>
+      <div role="group" aria-label="Starts on"><legend>Starts on</legend><div class="days">${DAY_NAMES.map((d, i) => `<label>${d}<input type="checkbox" name="day" value="${i}"${schedule.days.includes(i) ? " checked" : ""}></label>`).join("")}</div></div>
       <label class="use">Use this schedule<input type="checkbox" name="enabled"${schedule.enabled ? " checked" : ""}><b></b></label>
       <p data-note></p><p role="alert" hidden></p>
       ${schedule.id ? `<div class="btns more">${first ? "" : '<button type="button" data-answer="up">Higher priority</button>'}${last ? "" : '<button type="button" data-answer="down">Lower priority</button>'}<button type="button" class="bad" data-answer="remove">Delete</button></div>` : ""}
@@ -1996,12 +2034,19 @@ export function askSchedule({ schedule, modes, first = true, last = true }) {
       const answer = event.target.closest?.("button[data-answer]")?.dataset.answer;
       if (answer) finish(answer === "no" ? null : answer === "remove" ? { remove: true } : { move: answer });
     });
-    root.addEventListener("submit", (event) => {
+    root.addEventListener("submit", async (event) => {
       event.preventDefault();
+      const button = root.querySelector("button[type=submit]");
+      if (button.disabled) return;
       const s = read();
-      const wrong = !s.name ? "Give the schedule a name." : !s.days.length ? "Choose at least one day." : [s.start, s.end].some((b) => b.kind === "time" ? !b.at : Math.abs(b.offset) > 360) ? "Enter both times. An offset can be at most 360 minutes." : "";
+      let wrong = !s.name ? "Give the schedule a name." : !s.days.length ? "Choose at least one day." : [s.start, s.end].some((b) => b.kind === "time" ? !b.at : Math.abs(b.offset) > 360) ? "Enter both times. An offset can be at most 360 minutes." : "";
+      if (!wrong) {
+        button.disabled = true;
+        wrong = await save(s);
+        button.disabled = false;
+      }
       const alert = root.querySelector("[role=alert]");
-      alert.textContent = wrong;
+      alert.textContent = wrong || "";
       alert.hidden = !wrong;
       if (!wrong) finish({ schedule: s });
     });
@@ -2034,6 +2079,7 @@ export function sheetModel(hass, request, { now = Date.now(), timeZone = DEFAULT
 function sheetRow(row, pending) {
   const off = row.disabled ? " disabled" : "";
   const k = escapeHtml(row.id);
+  const guard = row.guard === undefined ? "" : ` data-guard="${escapeHtml(String(row.guard))}"`;
   const lab = (extra = "") => `<span class="lab">${escapeHtml(row.label)}${extra}</span>`;
   if (row.type === "switch") return `<div class="row">${lab(row.hint ? `<small>${escapeHtml(row.hint)}</small>` : "")}<button class="sw" role="switch" aria-checked="${row.on}" aria-label="${escapeHtml(row.label)}" data-k="${k}" data-do="switch"${off}><i></i><em>${row.disabled ? "Unavailable" : row.on ? "On" : "Off"}</em></button></div>`;
   if (row.type === "stepper") {
@@ -2043,8 +2089,8 @@ function sheetRow(row, pending) {
   }
   if (row.type === "slider") return `<div class="row col">${lab(`<b>${row.value}${row.unit}</b>`)}<input type="range" min="${row.min}" max="${row.max}" step="${row.step}" value="${row.value}" data-k="${k}" data-do="slider" data-unit="${row.unit}" aria-label="${escapeHtml(row.label)}"${off}></div>`;
   if (row.type === "swatches") return `<div class="row col">${lab()}<span class="sws">${row.options.map((o, i) => `<button class="dot" style="--h:${o.hue}" data-k="${k}" data-do="swatch" data-i="${i}" aria-label="${escapeHtml(o.label)}" title="${escapeHtml(o.label)}"></button>`).join("")}</span></div>`;
-  if (row.type === "select") return `<label class="row">${lab()}<select data-k="${k}" data-do="select"${off}>${row.options.map(([v, t]) => `<option value="${escapeHtml(v)}"${v === row.value ? " selected" : ""}>${escapeHtml(t)}</option>`).join("")}</select></label>`;
-  if (row.type === "time") return `<label class="row">${lab()}<input type="time" value="${escapeHtml(row.value)}" data-k="${k}" data-do="time"${off}></label>`;
+  if (row.type === "select") return `<label class="row">${lab()}<select data-k="${k}" data-do="select"${guard}${off}>${row.options.map(([v, t]) => `<option value="${escapeHtml(v)}"${v === row.value ? " selected" : ""}>${escapeHtml(t)}</option>`).join("")}</select></label>`;
+  if (row.type === "time") return `<div class="row timerow">${lab()}<span class="set"><input type="time" aria-label="${escapeHtml(row.label)}" value="${escapeHtml(row.value)}" data-k="${k}" data-do="time"${guard}${off}><button data-k="${k}" data-do="settime"${off}>Set</button></span></div>`;
   if (row.type === "info") return `<div class="row info${row.tone ? ` i-${row.tone}` : ""}">${lab()}<b>${escapeHtml(row.value)}</b></div>`;
   if (row.type === "button") return `<button class="row wide" data-k="${k}" data-do="button"${off}>${escapeHtml(row.label)}</button>`;
   if (row.type === "item") return `<button class="row wide item" data-k="${k}" data-do="button">${lab(`<small>${escapeHtml(row.hint)}</small>`)}<b>${escapeHtml(row.mark || "")} ›</b></button>`;
@@ -2094,6 +2140,7 @@ const SHEET_CSS = `
   .box{width:100%;max-width:460px;max-height:calc((100vh - 32px) / var(--z,1));zoom:var(--z,1);display:flex;flex-direction:column;background:var(--card-background-color,#1c1c1c);color:var(--primary-text-color,#e1e1e1);border:1px solid var(--divider-color,#444);border-radius:18px;box-shadow:0 12px 40px rgba(0,0,0,.55);overflow:hidden}
   header{display:flex;align-items:center;gap:12px;padding:12px 12px 10px 18px;border-bottom:1px solid var(--divider-color,#333)}
   header div{flex:1;min-width:0}h2{margin:0;font-size:19px;font-weight:600}
+  .say{margin:0;padding:10px 18px;background:color-mix(in srgb,var(--warning-color,#fb8c00) 22%,transparent);color:var(--primary-text-color,#e1e1e1);font-size:14.5px}.say[hidden]{display:none}
   .state{display:inline-block;margin-top:4px;padding:2px 10px;border-radius:999px;font-size:13.5px;font-weight:600;border:1px solid var(--divider-color,#555)}
   .s-on{background:#ffc107;border-color:#ffc107;color:#1d1500}.s-ok{border-color:#2e7d32;color:#6fcf73}.s-na{border-style:dashed;color:var(--secondary-text-color,#9e9e9e)}.s-bad{background:#b3261e;border-color:#ff8a80;color:#fff}
   .body{overflow:auto;padding:4px 18px calc(18px + env(safe-area-inset-bottom));overscroll-behavior:contain;background:linear-gradient(transparent,var(--card-background-color,#1c1c1c) 70%) bottom/100% 36px no-repeat local,radial-gradient(farthest-side at 50% 100%,color-mix(in srgb,var(--primary-text-color,#e1e1e1) 30%,transparent),transparent) bottom/100% 16px no-repeat scroll}
@@ -2103,7 +2150,7 @@ const SHEET_CSS = `
   .row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:52px;padding:2px 0}
   .row.col{flex-direction:column;align-items:stretch;gap:2px;padding:6px 0}.row.col .lab{display:flex;justify-content:space-between;gap:8px}
   .lab{font-size:15.5px;min-width:0}.lab small{display:block;font-size:13px;color:var(--secondary-text-color,#9e9e9e)}
-  .info b{font-weight:600;text-align:right;font-variant-numeric:tabular-nums}.i-warn b{color:var(--warning-color,#fb8c00)}.i-na b{color:var(--secondary-text-color,#9e9e9e)}
+  .info .lab{flex:none;max-width:50%}.info b{min-width:0;overflow-wrap:anywhere;font-weight:600;text-align:right;font-variant-numeric:tabular-nums}.i-warn b{color:var(--warning-color,#fb8c00)}.i-na b{color:var(--secondary-text-color,#9e9e9e)}
   button,select,input[type=time]{font:inherit;color:inherit}
   button{cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
   button:disabled,input:disabled,select:disabled{opacity:.45;cursor:default}
@@ -2114,6 +2161,7 @@ const SHEET_CSS = `
   .sw[aria-checked=true] i{background:#ffc107}.sw[aria-checked=true] i::after{transform:translateX(22px)}
   .sw em{font-style:normal;font-size:13.5px;color:var(--secondary-text-color,#9e9e9e)}
   .step{display:inline-flex;gap:8px}.step button{width:52px;height:48px;border-radius:12px;border:1px solid var(--divider-color,#555);background:transparent;font-size:24px}
+  .set{display:inline-flex;gap:8px;min-width:0}.set input[type=time]{min-width:0;max-width:none}.set button{min-height:48px;padding:0 14px;border-radius:12px;border:1px solid var(--divider-color,#555);background:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 8%,transparent);font-weight:600}
   select,input[type=time]{min-height:48px;min-width:150px;max-width:60%;padding:0 10px;border-radius:12px;border:1px solid var(--divider-color,#555);background:var(--card-background-color,#1c1c1c);color-scheme:dark light}
   input[type=range]{width:100%;height:48px;accent-color:#ffc107}
   .sws{display:flex;flex-wrap:wrap;gap:4px}.dot{width:48px;height:48px;border-radius:50%;border:6px solid var(--card-background-color,#1c1c1c);background:hsl(var(--h) 85% 55%)}
@@ -2125,6 +2173,7 @@ const SHEET_CSS = `
 `;
 
 let openedSheet = null;
+let sheetCount = 0;
 
 /** Open the settings popup over the dashboard. Escape, Android back, the backdrop and the close button leave it. */
 export function openSheet(card, request) {
@@ -2133,8 +2182,9 @@ export function openSheet(card, request) {
   while (previous?.shadowRoot?.activeElement) previous = previous.shadowRoot.activeElement;
   const host = document.createElement("div");
   host.setAttribute("data-tw-sheet", "");
+  const mark = `${Date.now()}-${(sheetCount += 1)}`; // a reload or a link can leave an earlier mark in the history
   const root = host.attachShadow({ mode: "open" });
-  root.innerHTML = `<style>${SHEET_CSS}</style><div class="back"><div class="box" role="dialog" aria-modal="true" aria-labelledby="t"><header><div><h2 id="t"></h2><span class="state" role="status"></span></div><button class="x" data-do="close" aria-label="Close">✕</button></header><div class="body"></div></div></div>`;
+  root.innerHTML = `<style>${SHEET_CSS}</style><div class="back"><div class="box" role="dialog" aria-modal="true" aria-labelledby="t"><header><div><h2 id="t"></h2><span class="state" role="status"></span></div><button class="x" data-do="close" aria-label="Close">✕</button></header><p class="say" role="alert" hidden></p><div class="body"></div></div></div>`;
   const box = root.querySelector(".box");
   if (card._zoom > 1) box.style.setProperty("--z", String(Math.min(2, card._zoom)));
   const body = root.querySelector(".body");
@@ -2157,10 +2207,28 @@ export function openSheet(card, request) {
     const sent = await sendDashboardService(card, card._hass, command.domain, command.service, command.data);
     if (!sent && !done) {
       pending.delete(rowId);
-      const stale = [...body.querySelectorAll("[data-key]")].find((el) => el.dataset.key === rowId);
-      if (stale) stale.twHtml = ""; // repaint even if in use; render() gives the focus back
+      repaint(rowId);
     }
     render();
+  };
+  const repaint = (id) => {
+    const stale = [...body.querySelectorAll("[data-key]")].find((el) => el.dataset.key === id);
+    if (stale) stale.twHtml = ""; // even if in use; render() gives the focus back
+  };
+  /** A list or time says what it was drawn for ("keep it on"). If that has changed meanwhile, nothing is sent. */
+  const choose = async (row, el, value) => {
+    if (row.guard !== undefined && el.dataset.guard !== String(row.guard)) {
+      toast(card, "Nothing was sent: the light changed while you were choosing. Please choose again.");
+      repaint(row.id);
+      return render();
+    }
+    await send(row.set(value), row.id);
+    // the list then shows what the controller holds, not what was asked for
+    setTimeout(() => {
+      if (done || (el.isConnected && el.value === String(rowOf(row.id)?.value ?? ""))) return;
+      repaint(row.id);
+      render();
+    }, row.placeholder ? 0 : 2000);
   };
   /** A button with its own question or form: it answers with the command to send, if any. */
   const run = async (row) => {
@@ -2175,14 +2243,14 @@ export function openSheet(card, request) {
     model = sheetModel(card._hass, request, { timeZone: card._config?.timezone || DEFAULT_TIMEZONE });
     for (const [id, p] of pending) if (rowOf(id)?.value === p.value || Date.now() - p.at > 4000) pending.delete(id);
     const focused = root.activeElement;
-    const mark = focused?.dataset?.k ? [focused.dataset.k, focused.dataset.do, focused.dataset.i] : null;
+    const place = focused?.dataset?.k ? [focused.dataset.k, focused.dataset.do, focused.dataset.i] : null;
     const title = root.querySelector("#t");
     if (title.textContent !== model.title) title.textContent = model.title;
     const state = root.querySelector(".state");
     if (state.textContent !== model.status.text) state.textContent = model.status.text;
     state.className = `state s-${model.status.tone}`;
-    patchList(body, shownSections(model).map((section) => ({
-      key: `${section.title}#${section.rows[0]?.id || ""}`,
+    patchList(body, shownSections(model).map((section, i, all) => ({
+      key: `${section.title}#${all.slice(0, i).filter((s) => s.title === section.title).length}`,
       make: () => document.createElement("section"),
       paint: (box) => patchList(box, sectionParts(section, pending).map(({ key, html }) => ({
         key,
@@ -2191,7 +2259,7 @@ export function openSheet(card, request) {
           if (el.twHtml === undefined) return void (el.twHtml = html);
           // a list or time picker in use is left alone until it loses focus
           const held = root.activeElement;
-          if (el.twHtml === html || (el.twHtml !== "" && held && el.contains(held) && (held.tagName === "SELECT" || held.type === "time"))) return;
+          if (el.twHtml === html || (el.twHtml !== "" && held && el.contains(held) && (held.tagName === "SELECT" || held.closest(".timerow")))) return;
           const next = elementFrom(html);
           next.dataset.key = key;
           next.twHtml = html;
@@ -2199,8 +2267,8 @@ export function openSheet(card, request) {
         },
       }))),
     })));
-    if (mark && !root.activeElement) {
-      const same = [...body.querySelectorAll("[data-k]")].find((el) => el.dataset.k === mark[0] && el.dataset.do === mark[1] && el.dataset.i === mark[2] && !el.disabled);
+    if (place && !root.activeElement) {
+      const same = [...body.querySelectorAll("[data-k]")].find((el) => el.dataset.k === place[0] && el.dataset.do === place[1] && el.dataset.i === place[2] && !el.disabled);
       (same || root.querySelector(".x"))?.focus({ preventScroll: true });
     }
   };
@@ -2219,11 +2287,11 @@ export function openSheet(card, request) {
   };
   // Back from a form on top of this popup returns to the popup; the next Back closes it.
   const onPop = () => {
-    if (!window.history.state?.twSheet) finish();
+    if (window.history.state?.twSheet !== mark) finish();
   };
   /** Close, give back the history entry, then (if asked) go somewhere. */
   const close = (then) => {
-    const marked = Boolean(window.history.state?.twSheet);
+    const marked = window.history.state?.twSheet === mark;
     finish();
     if (!marked) return void then?.();
     if (then) window.addEventListener("popstate", () => setTimeout(then, 0), { once: true });
@@ -2236,6 +2304,7 @@ export function openSheet(card, request) {
       event.stopPropagation();
       close();
     } else if (event.key === "Tab") {
+      if (inParts(root.activeElement)) return;
       const all = [...root.querySelectorAll("button,select,input")].filter((el) => !el.disabled);
       const at = all.indexOf(root.activeElement);
       event.preventDefault();
@@ -2264,7 +2333,11 @@ export function openSheet(card, request) {
       send(row.set(value), row.id);
     } else if (action === "swatch") send(row.set(Number(el.dataset.i)), row.id);
     else if (action === "button") row.run ? run(row) : send(row.call, row.id);
-    else if (action === "link") close(() => navigateTo(row.path));
+    else if (action === "settime") {
+      const input = el.parentElement.querySelector("input");
+      if (input.value) choose(row, input, input.value);
+      else input.focus();
+    } else if (action === "link") close(() => navigateTo(row.path));
   });
   root.addEventListener("input", (event) => {
     if (event.target.dataset.do !== "slider") return;
@@ -2277,15 +2350,24 @@ export function openSheet(card, request) {
     if (!row || el.disabled) return;
     dragging = false;
     if (el.dataset.do === "slider") send(row.set(Number(el.value)), row.id);
-    else if (el.value) send(row.set(el.value), row.id);
+    // a time is sent with its own button: a keyboard fills it in digit by digit
+    else if (el.dataset.do === "select" && (el.value !== "" || !row.placeholder)) choose(row, el, el.value);
   });
   document.addEventListener("keydown", onKey, true);
   document.body.appendChild(host);
-  window.history.pushState({ ...(window.history.state || {}), twSheet: true }, "");
+  window.history.pushState({ ...(window.history.state || {}), twSheet: mark }, "");
   window.addEventListener("popstate", onPop);
   window.addEventListener("location-changed", finish);
   const timer = setInterval(render, 500);
-  openedSheet = { close, root, render };
+  let quiet;
+  const say = (message) => {
+    const line = root.querySelector(".say");
+    line.textContent = message;
+    line.hidden = false;
+    clearTimeout(quiet);
+    quiet = setTimeout(() => (line.hidden = true), 8000);
+  };
+  openedSheet = { close, root, render, say };
   render();
   root.querySelector(".x")?.focus({ preventScroll: true });
   return openedSheet;
@@ -2347,7 +2429,8 @@ function planHint(view, now, timeZone) {
   if (view.blocked) return "needs attention";
   if (!view.enabled) return "off";
   if (view.suspended) return "paused";
-  if (view.active_schedule) return view.active_until ? `until ${whenAt(view.active_until, now, timeZone)}` : "all day";
+  // a higher schedule can take over before this one ends
+  if (view.active_schedule) return view.next_change ? `until ${whenAt(view.next_change.at, now, timeZone)}` : "all day";
   return view.next_change?.schedule ? `from ${whenAt(view.next_change.at, now, timeZone)}` : "";
 }
 
@@ -2369,7 +2452,7 @@ export function doorsHint(hass, household, now = Date.now(), timeZone = DEFAULT_
   const view = householdView(hass, household, "doors");
   if (!view) return "monitoring only";
   const watching = whenAt(secondsUntil(view.watch_until, now) === null ? null : view.watch_until, now, timeZone);
-  if (view.enabled && !view.blocked && watching) return `Alert until ${watching}`;
+  if (!view.blocked && watching) return `Alert until ${watching}`;
   const text = planHint(view, now, timeZone);
   return text ? `Alert ${text}` : "monitoring only";
 }
@@ -2387,13 +2470,14 @@ export function statusFacts(hass, status, now = Date.now(), timeZone = DEFAULT_T
   if (status.tank && stateOf(hass, status.tank)) {
     const tank = number(status.tank);
     const age = number(status.age);
-    const old = age !== null && age > 45; // the Hot water page warns from the same age
+    const unknownAge = Boolean(status.age) && age === null;
+    const old = unknownAge || (age !== null && age > 45); // the Hot water page warns from the same age
     const mode = { automatic: "Auto", guest: "Override", holiday: "Holiday", disabled: "Auto off" }[text(status.mode)];
     const target = number(status.target);
     const off = String(text(status.heater_mode) || "").toLowerCase() === "off";
     const element = { on: "heating", off: "element off" }[String(text(status.element) || "").toLowerCase()];
     const parts = [
-      tank === null ? "No tank reading" : `${Math.round(tank)}°${old ? ` ${age < 90 ? `${Math.round(age)} min` : `${Math.round(age / 60)} h`} ago` : ""}`,
+      tank === null ? "No tank reading" : `${Math.round(tank)}°${unknownAge ? " (age unknown)" : old ? ` ${age < 90 ? `${Math.round(age)} min` : `${Math.round(age / 60)} h`} ago` : ""}`,
       mode,
       off ? "heater off" : target === null ? "" : `set ${Math.round(target)}°`,
       element,
@@ -4386,50 +4470,58 @@ export function supplyCharge(schedule, from, to, now = Date.now(), timeZone = DE
  *  - A supply charge is counted in full from the start of each day, once per calendar day.
  *  - Where recording began inside the period, supply is counted from that day too (`recordedFrom`), so a fixed charge is
  *    never set against days without energy figures. A gap after that is `missingHours`: its energy is left out and said.
+ *    A caller that loaded only a few days cannot tell the two apart and passes `wholeHistory: false`: then it is a gap.
  *  - In the first minutes of a day there is no energy record yet: the bill is the supply charge alone (`supplyOnly`).
  *  - `avoided` is what solar used directly would have cost from the grid. It is a saving, never part of the bill.
  */
-export function billFor({ importBuckets, exportBuckets, solarBuckets = null, from, to, now = Date.now(), tariff, rates, exportRates, supplySchedule, timeZone = DEFAULT_TIMEZONE }) {
-  const cost = periodCost({ importBuckets, exportBuckets, from, to, now, tariff, rates, exportRates, timeZone });
+export function billFor({ importBuckets, exportBuckets, solarBuckets = null, from, to, now = Date.now(), tariff, rates, exportRates, supplySchedule, wholeHistory = true, timeZone = DEFAULT_TIMEZONE }) {
   const began = (buckets) => (buckets && buckets.length ? buckets.reduce((first, b) => (b.unallocated ? first : Math.min(first, b.start)), Infinity) : Infinity);
   const first = Math.max(began(importBuckets), began(exportBuckets));
   const late = Number.isFinite(first) && first > from && first < Math.min(to, now);
-  const recordedFrom = late && coverage(importBuckets, from, first, now).expected > 0 ? first : null;
-  let missingHours = cost.missingHours;
-  if (recordedFrom !== null) {
-    missingHours = Math.max(...[importBuckets, exportBuckets].map((buckets) => {
-      const c = coverage(buckets, recordedFrom, to, now - COMPILE_LAG_MS);
-      return c.expected - c.present;
-    }));
-  }
-  const supply = supplyCharge(supplySchedule, recordedFrom === null ? from : startOfLocalDay(recordedFrom, timeZone), to, now, timeZone);
+  const recordedFrom = wholeHistory && late && coverage(importBuckets, from, first, now).expected > 0 ? first : null;
+  // both meters and the supply charge cover the same days
+  const cost = periodCost({ importBuckets, exportBuckets, from: recordedFrom ?? from, to, now, tariff, rates, exportRates, timeZone });
+  const supply = supplyCharge(supplySchedule, recordedFrom === null ? from : Math.max(from, startOfLocalDay(recordedFrom, timeZone)), to, now, timeZone);
   const waiting = Boolean(importBuckets && exportBuckets && rates && exportRates) && cost.importKwh === null && cost.exportKwh === null &&
     now >= from && coverage(importBuckets, from, to, now - COMPILE_LAG_MS).expected === 0;
   const energy = cost.net === null ? null : -cost.net;
   const total = supply === null ? null : energy !== null ? energy + supply.total : waiting ? supply.total : null;
   return {
     ...cost,
-    missingHours,
     energy,
     supply,
     total,
     totalAssumed: cost.assumed || Boolean(supply && supply.assumed),
     supplyOnly: waiting && total !== null,
     recordedFrom,
-    avoided: solarBuckets && exportBuckets ? avoidedCost({ solarBuckets, exportBuckets, from, to: Math.min(to, now), tariff, rates, timeZone }) : null,
+    avoided: solarBuckets && exportBuckets ? avoidedCost({ solarBuckets, exportBuckets, from: recordedFrom ?? from, to, now, tariff, rates, timeZone }) : null,
   };
 }
 
-/** Solar used directly (generation − export in the same interval), valued at the import price of that time. */
-export function avoidedCost({ solarBuckets, exportBuckets, from, to, tariff, rates, timeZone = DEFAULT_TIMEZONE }) {
+/**
+ * Solar used directly (generation − export), hour by hour, valued at the import price of that hour. An hour counts when both were
+ * recorded in full, whether as one row or as twelve; the hour in progress counts as far as both have it. `missing` is the
+ * number of completed hours left out.
+ */
+export function avoidedCost({ solarBuckets, exportBuckets, from, to, now = to, tariff, rates, timeZone = DEFAULT_TIMEZONE }) {
   if (!rates || !rates.length) return null;
+  const [solar, exported] = [solarBuckets, exportBuckets].map((buckets) => recordedHours(buckets).present);
+  const end = Math.min(to, now);
+  // the counters step in 0.1 kWh, so a single hour may be slightly negative and is not cut off
+  const direct = [];
+  for (const [start, kwh] of solar) {
+    if (start >= from && start + HOUR_MS <= end && exported.has(start)) direct.push({ start, end: start + HOUR_MS, kwh: kwh - exported.get(start) });
+  }
+  const whole = new Set(direct.map((b) => b.start));
+  const running = Math.floor(end / HOUR_MS) * HOUR_MS;
   const out = new Map(exportBuckets.filter((b) => !b.unallocated).map((b) => [`${b.start}|${b.end}`, b.kwh]));
-  // whole intervals only; the counters step in 0.1 kWh, so single intervals may be slightly negative and are not cut off
-  const direct = solarBuckets
-    .filter((b) => !b.unallocated && b.start >= from && b.end <= to && out.has(`${b.start}|${b.end}`))
-    .map((b) => ({ start: b.start, end: b.end, kwh: b.kwh - out.get(`${b.start}|${b.end}`) }));
-  const total = accumulate(direct, { from, to, tariff, rates, timeZone });
-  return total && total.cost !== null ? { kwh: Math.max(0, total.kwh), value: Math.max(0, total.cost), assumed: total.assumed } : null;
+  for (const b of solarBuckets) {
+    if (!b.unallocated && b.start >= Math.max(from, running) && b.end <= end && !whole.has(running) && out.has(`${b.start}|${b.end}`)) direct.push({ start: b.start, end: b.end, kwh: b.kwh - out.get(`${b.start}|${b.end}`) });
+  }
+  const total = accumulate(direct, { from, to: end, tariff, rates, timeZone });
+  if (!total || total.cost === null) return null;
+  const done = hoursBetween(from, Math.min(to, Math.floor((now - COMPILE_LAG_MS) / HOUR_MS) * HOUR_MS));
+  return { kwh: Math.max(0, total.kwh), value: Math.max(0, total.cost), assumed: total.assumed, missing: done.filter((h) => !whole.has(h)).length };
 }
 
 /** A bill amount: "$3.42" to pay, "−$0.45" in credit, "—" unknown. */
@@ -4507,7 +4599,7 @@ function periodChips(s, keys, selected, custom, label) {
     .join("");
   const range =
     selected === "custom"
-      ? `<div class="range">${["from", "to"].map((side) => `<label>${side === "from" ? "From" : "To"} <input type="date" data-range="${side}" min="${localDateKey(s.historyStart, s.tz)}" max="${localDateKey(s.generatedAt, s.tz)}" value="${escapeHtml(custom?.[side] || "")}" /></label>`).join("")}</div>`
+      ? `<div class="range">${["from", "to"].map((side) => `<label>${side === "from" ? "From" : "To"} <input type="date" data-range="${side}" min="${localDateKey(s.historyStart, s.tz)}" max="${localDateKey(s.generatedAt, s.tz)}" value="${escapeHtml(custom?.[side] || "")}" /></label>`).join("")}<button type="button" class="tbtn" data-range-show>Show</button></div>`
       : "";
   return `<div class="periods" role="group" aria-label="${escapeHtml(label)}">${chips}</div>${range}`;
 }
@@ -4652,7 +4744,7 @@ function energyCostPart(s, selected, admin = false, custom = null) {
         money("Import", c.importCost, c.importAssumed, usage(c.importKwh)) +
         money("Export credit", c.exportCredit === null ? null : -c.exportCredit, c.exportAssumed, usage(c.exportKwh)) +
         (bill ? money("Supply", c.supply ? c.supply.total : null, Boolean(c.supply && c.supply.assumed), c.supply ? `${+c.supply.days.toFixed(1)} day${c.supply.days === 1 ? "" : "s"}` : undefined) : "") +
-        `<td data-label="Solar saving" class="saved"><span class="money">${c.avoided ? fmtBill(c.avoided.value, c.avoided.assumed) : "—"}</span>${c.avoided ? `<small>${usage(c.avoided.kwh)}</small>` : ""}</td>` +
+        `<td data-label="Solar saving" class="saved"><span class="money">${c.avoided ? fmtBill(c.avoided.value, c.avoided.assumed) : "—"}</span>${c.avoided ? `<small>${usage(c.avoided.kwh)}${c.avoided.missing ? ` · ${c.avoided.missing} h missing` : ""}</small>` : ""}</td>` +
         "</tr>"
       );
     })
@@ -5110,17 +5202,22 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
         },
         true
       );
-      this._root.addEventListener("change", (event) => {
-        const input = event.target && event.target.closest ? event.target.closest("input[data-range]") : null;
-        if (!input) return;
-        const shared = sharedFor(this._config);
-        shared.custom = { ...(shared.custom || {}), [input.dataset.range]: input.value };
-        this._select(shared, "custom");
+      // a keyboard fills a date in digit by digit, so it is taken with the button; what was typed survives a refresh
+      this._root.addEventListener("input", (event) => {
+        const input = event.target?.closest?.("input[data-range]");
+        if (input) this._draft = { ...(this._draft || sharedFor(this._config).custom || {}), [input.dataset.range]: input.value };
       });
       this._root.addEventListener("click", (event) => {
         const tariff = event.target.closest("[data-tariff]");
         if (tariff) {
           this._tariffAction(tariff.dataset);
+          return;
+        }
+        if (event.target.closest("button[data-range-show]")) {
+          const shared = sharedFor(this._config);
+          shared.custom = { ...(shared.custom || {}), ...(this._draft || {}) };
+          this._draft = null;
+          this._select(shared, "custom");
           return;
         }
         const chip = event.target.closest("button[data-period]");
@@ -5266,7 +5363,7 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
       const sel = this._selected(shared, view, keys);
       const p = s.period ? s.period(sel, shared.custom) : null;
       const wide = Math.max(0, (this.clientWidth || 360));
-      if (part === "periods") sections.push(periodChips(s, keys, sel, shared.custom, view === "energy" ? "Energy period" : "Device energy period") + (p ? "" : `<p class="note">${sel === "custom" ? "Pick a start and an end date (at most one year, not in the future)." : "This period is not available."}</p>`));
+      if (part === "periods") sections.push(periodChips(s, keys, sel, { ...(shared.custom || {}), ...(this._draft || {}) }, view === "energy" ? "Energy period" : "Device energy period") + (p ? "" : `<p class="note">${sel === "custom" ? "Pick a start and an end date (at most one year, not in the future)." : "This period is not available."}</p>`));
       else if (part === "energycost") sections.push(energyCostPart(s, sel, Boolean(this._hass?.user?.is_admin), shared.custom));
       else if (!p) sections.push(`<p class="note">${sel === "custom" ? "Choose a valid custom range above." : "No data for this period."}</p>`);
       else if (part === "energybalance") sections.push(energyBalancePart(s, p, wide));
@@ -5514,14 +5611,15 @@ export function askChoice({ title, text, options = [], cancelLabel = options.len
 }
 
 /** Run one authorised action from a card: confirm first when the original tile asked, then call the service once. */
+const failureText = (err) => (["service_validation_error", "home_assistant_error"].includes(err?.code) && refusalText(err, "")) || "Home Assistant could not complete this action.";
+
 async function sendDashboardService(card, hass, domain, service, data) {
   try {
     await hass.callService(domain, service, data);
     return true;
   } catch (err) {
     // a refusal with a reason (a wrong time, a relay fault) is said as the controller words it
-    const reason = ["service_validation_error", "home_assistant_error"].includes(err?.code) ? refusalText(err, "") : "";
-    toast(card, reason || "Home Assistant could not complete this action.");
+    toast(card, failureText(err));
     return false;
   }
 }

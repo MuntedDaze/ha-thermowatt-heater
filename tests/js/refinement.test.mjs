@@ -551,6 +551,18 @@ test("a question offers its actions, and only the one chosen is sent, with what 
     assert.equal(await late, false);
     assert.equal(calls.length, 1);
     assert.match(said.at(-1), /state changed while the question was open/);
+    // the room became damp while the question was open: the same button now says "Stop anyway", so it is asked again
+    states["switch.fan"] = st("on");
+    let label = "Stop the fan";
+    const damp = (hass) => { const p = plan(hass); p.ask.options[0].label = label; return p; };
+    const asked = mod.runPlan(card, damp);
+    label = "Stop anyway";
+    hosts.at(-1).__tw.finish(true);
+    await new Promise((done) => setTimeout(done, 5));
+    assert.equal(calls.length, 1);
+    assert.match(hosts.at(-1).__tw.root.innerHTML, /Stop anyway/);
+    hosts.at(-1).__tw.finish(false);
+    assert.equal(await asked, false);
     const why = mod.runPlan(card, () => ({ key: "fan", signature: "x", explain: { title: "Fan", text: "Offline.", options: [] } }));
     assert.doesNotMatch(hosts.at(-1).__tw.root.innerHTML, /class="ok"/); // nothing to press but Close
     hosts.at(-1).__tw.finish(false);

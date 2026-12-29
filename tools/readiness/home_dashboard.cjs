@@ -294,6 +294,33 @@ async function main() {
         await sheet.locator('select[data-k="hold"]').selectOption({ label: "For 2 hours" });
         await expect.poll(calls).toHaveLength(1);
         expect((await calls())[0].data).toMatchObject({ on: false, hold: "duration", minutes: 120 });
+        // a time is typed digit by digit and sent once, with its button
+        await clear();
+        await sheet.locator('input[data-k="until"]').pressSequentially("0930PM", { delay: 120 });
+        expect(await calls()).toEqual([]);
+        await sheet.getByRole("button", { name: "Set", exact: true }).click();
+        await expect.poll(calls).toHaveLength(1);
+        const held = (await calls())[0].data;
+        expect(held).toMatchObject({ on: false, hold: "until" });
+        expect(await page.evaluate((iso) => new Date(iso).toLocaleTimeString("en-AU", { timeZone: "Australia/Hobart", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }), held.until)).toBe("21:30");
+        // the light changes while "Keep it off" is in use: the opposite is never sent
+        await clear();
+        await sheet.locator('select[data-k="hold"]').focus();
+        await setState("light.living_room_light", "on", { supported_color_modes: ["brightness"], brightness: 255 });
+        await expect(sheet.locator('[data-k="power"]')).toHaveAttribute("aria-checked", "true");
+        await sheet.locator('select[data-k="hold"]').selectOption({ label: "For 1 hour" });
+        await expect(sheet.locator(".say, [role=alert]").first()).toContainText("the light changed while you were choosing");
+        expect(await calls()).toEqual([]);
+        await setState("light.living_room_light", "off", { supported_color_modes: ["brightness"] });
+        // a pause can be ended
+        const lampsId = "sensor.tapo_smart_controller_lamps_automation";
+        const lamps = await page.evaluate((id) => document.querySelector("home-assistant").hass.states[id], lampsId);
+        await setState(lampsId, "Suspended", { ...lamps.attributes, suspended: true });
+        await expect(sheet.locator('select[data-k="pause"]')).toHaveValue("forever");
+        await sheet.locator('select[data-k="pause"]').selectOption({ label: "Not paused" });
+        await expect.poll(calls).toHaveLength(1);
+        expect((await calls())[0].data).toEqual({ automation: "lamps", resume: true });
+        await setState(lampsId, lamps.state, lamps.attributes);
         await clear();
         await sheet.getByRole("button", { name: /Weekend morning/ }).click();
         const form = page.locator("[data-tw-schedule] [role=dialog]");
@@ -433,6 +460,11 @@ async function main() {
         await assertCall("light.turn_off", ...on);
 
         await go("energy");
+        const year = new Date().getFullYear();
+        await action("Custom range").click();
+        for (const [side, day] of [["from", "01"], ["to", "05"]]) await page.locator(`input[data-range="${side}"]`).pressSequentially(`12${day}${year}`, { delay: 80 });
+        await action("Show").click();
+        await expect(page.locator('tr[data-cost="custom"]')).toContainText("5 days");
         await action("Yesterday").click();
         await expect(page.locator("svg.sankey")).toBeVisible();
         await expect(page.getByText("Same period for every figure:", { exact: true })).toBeVisible();

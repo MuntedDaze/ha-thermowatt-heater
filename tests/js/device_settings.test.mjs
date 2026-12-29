@@ -46,6 +46,7 @@ function home(extra = {}, change = {}) {
       }),
       "sensor.outside": automation("outside", "After dark", {
         schedules: [schedule("o1", "After dark", "activity", sun("sunset"), sun("sunrise"))], active_schedule: "o1", active_until: "2026-12-02T18:30:00Z",
+        next_change: { at: "2026-12-02T18:30:00Z", schedule: null },
         lights: [lamp("switch.porch", { off_at: at(95), reason: "On because of movement." }), lamp("switch.drive")], ...change.outside,
       }),
       "sensor.toilet": automation("toilet", "No schedule now", {
@@ -350,4 +351,38 @@ test("these fixtures have exactly the attributes the controller publishes", asyn
   const have = Object.keys(states["sensor.doors"].attributes);
   for (const name of [...names.every, ...names.doors]) assert.ok(have.includes(name), `doors: ${name}`);
   for (const d of states["sensor.doors"].attributes.doors) assert.deepEqual(Object.keys(d).sort(), [...names.door].sort());
+});
+
+test("where a higher schedule takes over, a change by hand ends there", () => {
+  const overlap = { active_until: "2026-12-02T12:00:00Z", next_change: { at: "2026-12-02T09:00:00Z", schedule: "s2" } }; // until 23:00, but dinner starts at 20:00
+  const hass = home({}, { lamps: { ...overlap, lights: [lamp("light.lamp_b", { override: { on: false, hold: "next_change", until: null, source: "switch", waiting_for_room: false } })] } });
+  assert.equal(mod.lightMode(hass, household, "light.lamp_b", NOW).text, "Manual to 20:00");
+  assert.equal(rowById(light(hass, "light.lamp_b"), "held").value, "Until 20:00");
+  assert.equal(rowById(light(hass, "light.lamp_b"), "active").value, "Evening, until 20:00");
+  assert.match(mod.lightsHint(hass, household, [], NOW), /Lamps until 20:00/);
+});
+
+test("any schedule name works, and watching doors counts even with the schedules off", () => {
+  for (const name of ["None", "Unknown", "unavailable"]) {
+    const hass = home();
+    hass.states["sensor.lamps"].state = name;
+    assert.equal(mod.lightMode(hass, household, "light.lamp_a", NOW).text, "Auto", name);
+  }
+  assert.equal(mod.doorsHint(home({}, { doors: { enabled: false, watch_until: at(3600) } }), household, NOW), "Alert until 20:15");
+});
+
+test("lists and times carry the direction they were drawn for, and the pause list can end a pause", () => {
+  const on = light(home(), "switch.porch");
+  assert.deepEqual([rowById(on, "hold").guard, rowById(on, "until").guard, rowById(on, "hold").placeholder], [true, true, true]);
+  assert.match(mod.sheetHtml(on), /data-do="select" data-guard="true"/);
+  assert.match(mod.sheetHtml(on), /data-do="settime"/);
+  const paused = light(home({}, { lamps: { suspended: true, suspended_until: "2026-12-03T09:00:00Z", lights: [lamp("light.lamp_a")] } }), "light.lamp_a");
+  assert.equal(rowById(paused, "pause").placeholder, undefined);
+  assert.equal(rowById(paused, "pause").set("timed"), null); // already so
+});
+
+test("a tank reading without a known age is not shown as current", () => {
+  const states = { "sensor.k": st("56.4"), "sensor.a": st("unavailable") };
+  const [fact] = mod.statusFacts({ states }, { tank: "sensor.k", age: "sensor.a" }, NOW);
+  assert.deepEqual([fact.text, fact.tone], ["56° (age unknown)", "warn"]);
 });

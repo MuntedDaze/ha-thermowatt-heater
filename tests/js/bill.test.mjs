@@ -197,3 +197,43 @@ test("the Energy page's year reaches back past the loaded history, and agrees wi
   const older = () => log.filter((m) => m.type === "recorder/statistics_during_period" && m.statistic_ids.length === 3 && Date.parse(m.start_time) < at("2026-02-01 00:00")).length;
   assert.equal(older(), 1);
 });
+
+test("Home loads only two days: an outage across midnight is a gap, never a complete bill", () => {
+  const now = at("2026-12-20 12:00");
+  const b = mod.periodBounds("yesterday", now, TZ);
+  const loaded = hours(b.from + 9 * HOUR, now, 1); // nothing from before midnight until 09:00
+  const args = { from: b.from, to: b.to, now, importBuckets: loaded, exportBuckets: loaded };
+  const home = bill({ ...args, wholeHistory: false });
+  assert.deepEqual([home.missingHours, home.recordedFrom], [9, null]);
+  assert.equal(mod.homeMoney({ today: home, yesterday: home }).yesterday.missing, 9);
+  assert.equal(bill(args).missingHours, 0); // with the whole history loaded, recording really began there
+});
+
+test("when the two meters began on different days, import, export and supply all count from the later one", () => {
+  const now = at("2026-12-20 12:00");
+  const b = mod.periodBounds("lastmonth", now, TZ);
+  const out = bill({ from: b.from, to: b.to, now, importBuckets: hours(b.from - 48 * HOUR, now, 1), exportBuckets: hours(at("2026-11-16 00:00"), now, 0.5) });
+  assert.deepEqual([out.importKwh, out.exportKwh, out.supply.days], [360, 180, 15]);
+});
+
+test("a rolling day is never charged more than one day's supply", () => {
+  const now = at("2026-12-20 13:00");
+  const out = bill({ from: now - 24 * HOUR, to: now, now, importBuckets: hours(at("2026-12-19 20:00"), now, 1), exportBuckets: hours(at("2026-12-19 20:00"), now, 0) });
+  assert.ok(out.supply.days <= 1 + 1e-9, String(out.supply.days));
+});
+
+test("solar saving compares whole hours however they were recorded, and says which are missing", () => {
+  const now = at("2026-12-06 09:00");
+  const b = mod.periodBounds("yesterday", now, TZ);
+  const exported = hours(b.from - HOUR, now, 0.5);
+  const args = { from: b.from, to: b.to, now, importBuckets: exported, exportBuckets: exported };
+  const solar = hours(b.from - HOUR, now, 2);
+  near(bill({ ...args, solarBuckets: solar }).avoided.kwh, 36);
+  const fine = [...solar.filter((x) => x.start !== b.from + 5 * HOUR), ...hours(b.from + 5 * HOUR, b.from + 6 * HOUR, 2 / 12, FIVE)].sort((x, y) => x.start - y.start);
+  const mixed = bill({ ...args, solarBuckets: fine }).avoided;
+  near(mixed.kwh, 36, 1e-6);
+  assert.equal(mixed.missing, 0);
+  const gap = bill({ ...args, solarBuckets: solar.filter((x) => x.start < b.from + 8 * HOUR || x.start >= b.from + 14 * HOUR) }).avoided;
+  assert.equal(gap.missing, 6);
+  near(gap.kwh, 27);
+});

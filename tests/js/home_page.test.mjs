@@ -296,7 +296,8 @@ test("a timed run can be stopped or made longer, and automatic drying can carry 
   assert.deepEqual(both.ask.options.map((o) => o.id), ["end", "stop", "more10", "more30"]);
   assert.equal(both.ask.options[0].action.service, "turn_off");
   const long = fan({ "binary_sensor.f": st("on"), "sensor.fs": st("idle", DRY), "switch.fm": st("on", { remaining_seconds: 115 * 60 }) });
-  assert.deepEqual(long.ask.options.slice(1).map((o) => o.action.data.minutes), [120, 120]); // the controller's limit
+  assert.deepEqual(long.ask.options.map((o) => o.id), ["stop"]); // the controller's limit is 120: nothing longer to offer
+  assert.match(both.ask.text, /stays off until the next shower/);
 });
 
 test("a rail asks only where there is something to lose or to know", () => {
