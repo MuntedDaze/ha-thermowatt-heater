@@ -447,7 +447,7 @@ async function main() {
         await expect.poll(calls).toHaveLength(1);
         expect((await calls())[0].data).toEqual({ automation: "doors", delays: { garage_door: 11 } });
         await clear();
-        await page.getByRole("switch", { name: "24-hour monitoring" }).click();
+        await page.getByRole("switch", { name: "24-hour monitoring", exact: true }).click();
         await assertCall("tapo_smart_controller.household_watch_doors");
         expect((await calls())[0].data).toEqual({ on: true });
         await page.screenshot({ path: `${output}/door-popup-${name}.png` });
