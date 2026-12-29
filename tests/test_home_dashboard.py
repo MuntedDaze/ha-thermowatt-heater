@@ -333,9 +333,7 @@ def test_home_page_tiles_use_only_the_authorised_actions(home, native):
 def test_home_page_tile_entities_exist_in_the_controller_contract(home):
     data, ent = home
     tiles = view(data, "home")["cards"][0]["tiles"]
-    ids = [
-        v for b in tiles["bathrooms"] for k, v in b.items() if k not in ("name", "tariff_next")
-    ]
+    ids = [v for b in tiles["bathrooms"] for k, v in b.items() if k not in ("name", "tariff_next")]
     ids += tiles["household"].values()
     ids += [v for k, v in tiles["doors"].items() if k != "path"]
     for eid in ids:
