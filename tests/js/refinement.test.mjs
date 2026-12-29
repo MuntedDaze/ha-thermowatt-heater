@@ -179,6 +179,12 @@ test("the towel button shows the configured hours, cancels a request, and is ine
   assert.equal(mod.towelButton(st("off"), st("off"), 2.5).label, "Dry towels · 2.5 h");
   assert.equal(mod.towelButton(st("off"), st("off"), null).label, "Dry towels");
   assert.equal(mod.towelButton(st("off"), st("on"), 4).kind, "cancel");
+  // with the controller's cancel button, any cycle that is running or waiting can be stopped
+  const left = (seconds) => ({ state: "x", attributes: { remaining_seconds: seconds } });
+  assert.deepEqual(mod.towelButton(st("on"), st("off"), 4, st("unknown"), left(5400)), { kind: "cancel", label: "Stop drying", press: true });
+  assert.equal(mod.towelButton(st("off"), st("off"), 4, st("unknown"), left(5400)).label, "Stop drying"); // waiting for off-peak
+  assert.equal(mod.towelButton(st("off"), st("off"), 4, st("unknown"), left(0)).kind, "run");
+  assert.equal(mod.towelButton(st("on"), st("off"), 4, st("unavailable"), left(5400)).kind, "run");
   assert.equal(mod.towelButton(st("unknown"), st("off"), 4).kind, "inert");
   assert.equal(mod.towelButton(st("off"), st("unavailable"), 4).kind, "inert");
   assert.equal(mod.TOWEL_CONFIRM, "Request one towel-rail drying cycle? It only heats during off-peak.");
@@ -873,4 +879,18 @@ test("the controller's settings are fingerprinted, and the form reads the price 
   assert.equal(mod.livePrice({ states }, "number.peak", 1), 0.36);
   assert.equal(mod.livePrice({ states: { "number.peak": { state: "unavailable" } } }, "number.peak", 1), 1);
   assert.equal(mod.livePrice({ states }, undefined, 1), 1);
+});
+
+test("a bathroom shows the shower, then the drying, and the last fan run when the controller publishes it", () => {
+  const status = (attributes) => ({ state: "x", attributes });
+  assert.equal(mod.showerStage(true, status({ bathroom_status: "shower" })).text, "Shower");
+  assert.equal(mod.showerStage(true, status({ bathroom_status: "drying" })).text, "Drying");
+  assert.equal(mod.showerStage(false, status({ bathroom_status: "drying" })).text, "No shower");
+  assert.equal(mod.showerStage(null, undefined).text, "Shower unknown");
+  const now = Date.parse("2026-12-28T02:00:00Z"); // 13:00 in Hobart
+  const run = { started_at: "2026-12-27T20:00:00+00:00", minutes: 30.2, reason: "Room dry" };
+  assert.equal(mod.lastFanRun(status({ last_run: run }), now), "07:00 · 30 min · Room dry");
+  assert.equal(mod.lastFanRun(status({ last_run: { ...run, started_at: "2026-12-26T20:00:00+00:00", minutes: 0.4 } }), now), "Sun 07:00 · under 1 min · Room dry");
+  assert.equal(mod.lastFanRun(status({}), now), null); // Controller 0.4.4
+  assert.equal(mod.lastFanRun(undefined, now), null);
 });

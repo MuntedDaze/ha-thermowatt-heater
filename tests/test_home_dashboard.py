@@ -1961,7 +1961,7 @@ def test_panel_templates_are_valid_for_every_view(home, generic):
                     assert "{{" not in json.dumps(model) and "{%" not in json.dumps(model)
 
 
-def test_lights_and_doors_page_has_lights_schedules_and_doors_only(home):
+def test_lights_and_doors_page_has_lights_and_doors_only(home):
     """No explanatory panel, no 'not installed' note, no setup links on the everyday page."""
     data, _ = home
     p = page(data, "lights-doors")
@@ -1973,7 +1973,8 @@ def test_lights_and_doors_page_has_lights_schedules_and_doors_only(home):
         "Edit automations",
     ):
         assert removed not in text
-    assert set(p["cards"]) == {"lights", "doors", "schedule"}
+    # the old evening-lights schedule card is gone: the household package has replaced it
+    assert set(p["cards"]) == {"lights", "doors"} and "evening_lights" not in text
     lights = p["cards"]["lights"]
     assert (
         lights["type"] == "custom:thermowatt-lights-card"
@@ -1981,14 +1982,6 @@ def test_lights_and_doors_page_has_lights_schedules_and_doors_only(home):
         and lights["all_off"]
     )
     assert "grid_options" not in lights
-    # schedule controls appear only when the owner's opt-in automations exist, each with its confirmation
-    schedule = p["cards"]["schedule"]
-    assert all(c["optional"] for c in schedule["controls"])
-    assert {t["entity_id"] for t in rule_actions(schedule)} == {
-        "automation.evening_lights_on",
-        "automation.evening_lights_off",
-    }
-    assert all(t["confirm"] for t in rule_actions(schedule))
     # discovery troubleshooting stays available, collapsed, inside the lights card
     js = (ROOT / "homeowner/www/thermowatt-power-flow-card.js").read_text(encoding="utf-8")
     assert '<details class="diag" open>' not in js
@@ -2359,13 +2352,7 @@ def test_custom_controls_are_rule_for_rule_the_native_tiles(home, native):
     replaced = {t for t in native_hw if t[1] in {START, CANCEL, NO_HOLIDAY}}
     assert {t[1] for t in replaced} == {START, CANCEL, NO_HOLIDAY}
     assert native_hw - replaced <= custom and native_system <= custom
-    # the only extra custom actions are the optional evening-light schedules (with their confirmation)
-    extra = custom - native_hw - native_system
-    assert {t[1] for t in extra} == {
-        "automation.evening_lights_on",
-        "automation.evening_lights_off",
-    }
-    assert all(t[2] for t in extra)
+    assert not custom - native_hw - native_system  # and nothing more
     # a heating-related press is always confirmed, and nothing outside the whitelist is reachable
     for service, target, confirm in custom:
         if service == "button.press":
@@ -2404,3 +2391,50 @@ def test_custom_hot_water_page_uses_the_override_card_and_home_does_not(generic)
     assert card["entities"]["override"] == "sensor.thermann_shadow_hot_water_override"
     home = [c.get("type") for c in walk(view(data, "home"))]
     assert "custom:thermowatt-override-card" not in home
+
+
+def _issue(message, severity="warning", device="Front door contact"):
+    return {"message": message, "severity": severity, "device": device, "code": "x"}
+
+
+def test_system_page_names_the_tapo_device_and_the_reason(home):
+    problem = "binary_sensor.tapo_smart_controller_controller_health_problem"
+    warnings = "sensor.tapo_smart_controller_active_health_warnings"
+
+    def items(issues, **extra):
+        state = {"state": str(len(issues or [1])), "attributes": {"issues": issues}}
+        model = system_model(home, **{problem: "on", warnings: state, **extra})
+        return [(i["text"], i["tone"]) for i in model["attention"]]
+
+    assert items([_issue("Front door contact is offline.")]) == [
+        ("Front door contact is offline", "warn")
+    ]
+    assert items(
+        [
+            _issue("Ensuite fan is not following commands.", "critical", "Ensuite fan"),
+            _issue("The Tapo hub is offline.", device="Tapo hub"),
+        ]
+    ) == [("Ensuite fan is not following commands", "bad"), ("The Tapo hub is offline", "warn")]
+    # a controller that does not name devices (0.4.4), or a mixture, still says something is wrong
+    old = {"message": "Sensor offline", "severity": "warning", "code": "x"}
+    assert items([old]) == [("Tapo controller problem", "bad")]
+    assert items(None) == [("Tapo controller problem", "bad")]
+
+
+def test_low_batteries_and_offline_sensors_are_named_only_when_relevant(home):
+    contacts = {"binary_sensor.front_door_door": "off", "binary_sensor.garage_door": "off"}
+    battery, motion = (
+        "binary_sensor.motion_sensor_battery_2",
+        "binary_sensor.motion_sensor_motion_2",
+    )
+
+    def texts(**states):
+        return [i["text"] for i in system_model(home, **{**contacts, **states})["attention"]]
+
+    assert texts() == []  # batteries that do not exist or are disabled are ignored
+    assert texts(**{battery: "off", motion: "on"}) == []
+    assert texts(**{battery: "on"}) == ["Toilet motion sensor: battery low"]
+    assert texts(**{motion: "unavailable"}) == ["Toilet motion sensor is offline"]
+    assert texts(**{battery: "unavailable", motion: "unknown"}) == []
+    # the hub is offline: one problem, which the controller reports, not one per sensor
+    assert texts(**{motion: "unavailable", **dict.fromkeys(contacts, "unavailable")}) == []

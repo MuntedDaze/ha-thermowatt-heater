@@ -10,7 +10,7 @@ const pages = [
   ["energy", "Energy", "[data-period=last24]", "Household energy distribution"],
   ["device-energy", "Device energy", "[data-period=custom]", "Devices"],
   ["hot-water", "Hot water", "thermowatt-daily-meter-card", "Everyday controls"],
-  ["bathrooms", "Bathrooms", "thermowatt-bathroom-card", "Shower detected"],
+  ["bathrooms", "Bathrooms", "thermowatt-bathroom-card", "Drying"],
   ["lights-doors", "Lights & Doors", "thermowatt-doors-card", "Monitoring only"],
   ["system", "System", "thermowatt-panel-card", "GoodWe inverter"],
 ];
@@ -261,16 +261,32 @@ async function main() {
         await assertCall("switch.turn_on", fan);
         await setState(towel, "off");
         await setState(towelHeating, "off");
+        await setState(`sensor.${BATH}_towel_rail_remaining_time`, "0m", { waiting_for_off_peak: false, remaining_seconds: 0 });
         await accept(mainBath.locator("[data-towel]"), "switch.turn_on", towel, "Request drying");
         await setState(towel, "on");
         await setState(`sensor.${BATH}_towel_rail_remaining_time`, "3h 10m", { waiting_for_off_peak: true, remaining_seconds: 11400 });
         await expect(mainBath.getByText(/waiting for off-peak/i).first()).toBeVisible();
-        await clear();
-        await mainBath.locator("[data-towel]").click();
-        await assertCall("switch.turn_off", towel);
+        // running or waiting, however it was started: one button stops the cycle, after asking
+        await expect(mainBath.locator("[data-towel]")).toContainText("Stop drying");
+        await accept(mainBath.locator("[data-towel]"), "button.press", `button.${BATH}_towel_rail_cancel_drying_schedule`, "Stop drying");
         await setState(towel, "off");
+        const ensuite = page.locator("thermowatt-bathroom-card").nth(1);
+        await expect(ensuite.locator("[data-towel]")).toContainText("Stop drying"); // an automatic cycle
+        await expect(ensuite.getByText(/30 min · Room dry/)).toBeVisible();
 
         await go("lights-doors");
+        await expect(page.getByText("Lighting schedules")).toHaveCount(0);
+        await page.locator("thermowatt-doors-card [data-alerts]").click();
+        await expect(page.getByText("Front door: alert after")).toBeVisible();
+        await expect(page.getByText("Garage door: alert after")).toBeVisible();
+        await clear();
+        await page.getByRole("button", { name: "More: Garage door: alert after" }).click();
+        await assertCall("input_number.set_value", "input_number.household_garage_door_alert_delay");
+        await clear();
+        await page.getByRole("switch", { name: "24-hour monitoring" }).click();
+        await assertCall("timer.start", "timer.household_door_alert_all_day");
+        await page.screenshot({ path: `${output}/door-popup-${name}.png` });
+        await page.keyboard.press("Escape");
         await clear();
         const lights = page.locator("thermowatt-lights-card");
         const on = await lights.locator(".light.on [data-toggle]").evaluateAll((els) => els.map((el) => el.dataset.toggle));

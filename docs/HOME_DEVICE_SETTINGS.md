@@ -41,3 +41,13 @@ from names. Without the package, the popup keeps the power controls and says tha
 - A confirmed action is re-checked after the answer: if the control is no longer offered, nothing is sent.
 - Countdowns come from Home Assistant timers and controller attributes. They are display only.
 - "Manual" on a lamp means its state differs from what its schedule says it should be.
+- "By hand" on an outside or toilet light means someone switched it off and it is waiting for the next door opening,
+  movement or visitor (household package 2).
+- The door popup shows one delay for each door and 24-hour monitoring when household package 2 is installed, and the
+  single delay with the earlier package. It says what became of the last alert and warns about a phone that does not exist.
+
+## With older versions
+
+The card works with Tapo Smart Controller 0.4.4 and household package 1: anything they do not publish is left out.
+Controller 0.5.0 adds the last fan run and the device names on the System page. Low batteries and offline motion
+sensors come from `system_health.tapo_sensors` in `home_mapping.yaml`.
