@@ -41,6 +41,159 @@ async def record_service(self, domain, service, service_data=None, *args, **kwar
     return None
 
 
+def household(now):
+    """The household automation sensors as Tapo Smart Controller 0.6.0 publishes them (made-up settings)."""
+    every_day = list(range(7))
+
+    def schedule(key, name, mode, start, end, **extra):
+        return {
+            "id": key,
+            "name": name,
+            "mode": mode,
+            "start": start,
+            "end": end,
+            "days": every_day,
+            "enabled": True,
+            "delay_minutes": None,
+            **extra,
+        }
+
+    def light(entity_id, reason="Scheduled on.", override=None):
+        return {
+            "entity_id": entity_id,
+            "reason": reason,
+            "off_at": None,
+            "problem": None,
+            "pending": None,
+            "override": override,
+        }
+
+    later = (now + timedelta(hours=9)).isoformat()
+    sunset, sunrise = {"kind": "sunset", "offset": -45}, {"kind": "sunrise", "offset": 0}
+    common = {
+        "enabled": True,
+        "active_until": None,
+        "active_schedule": None,
+        "next_change": None,
+        "suspended": False,
+        "suspended_until": None,
+        "waiting_for_sun": [],
+        "blocked": None,
+    }
+    lights = {
+        **common,
+        "modes": ["on", "off", "motion", "door", "activity"],
+        "base": "leave",
+        "base_modes": ["leave", "motion", "door", "activity", "off"],
+        "delay_minutes": 2,
+        "rule_on": {"hold": "duration", "minutes": 30},
+        "rule_off": {"hold": "next_event", "minutes": 30},
+        "holds": ["next_event", "next_change", "duration", "until", "manual"],
+    }
+    by_hand = {
+        "on": False,
+        "hold": "next_change",
+        "until": None,
+        "source": "switch",
+        "waiting_for_room": False,
+    }
+    prefix = "sensor.tapo_smart_controller"
+    return {
+        f"{prefix}_lamps_automation": (
+            "Evening",
+            {
+                **lights,
+                "automation": "lamps",
+                "modes": ["on", "off"],
+                "base_modes": ["leave", "off"],
+                "holds": ["next_change", "duration", "until", "manual"],
+                "rule_on": {"hold": "next_change", "minutes": 30},
+                "rule_off": {"hold": "next_change", "minutes": 30},
+                "schedules": [
+                    schedule("s1", "Evening", "on", sunset, sunrise),
+                    schedule(
+                        "s2",
+                        "Weekend morning",
+                        "on",
+                        {"kind": "time", "at": "06:30"},
+                        {"kind": "time", "at": "08:00"},
+                        days=[5, 6],
+                    ),
+                ],
+                "active_schedule": "s1",
+                "active_until": later,
+                "next_change": {"at": later, "schedule": None},
+                "lights": [
+                    light("light.dining_room_light"),
+                    light("light.living_room_light", override=by_hand),
+                    light("light.bubble_lamp", override=by_hand),
+                ],
+            },
+        ),
+        f"{prefix}_outside_lights_automation": (
+            "No schedule now",
+            {
+                **lights,
+                "automation": "outside",
+                "schedules": [
+                    schedule(
+                        "o1", "After dark", "activity", {"kind": "sunset", "offset": 0}, sunrise
+                    )
+                ],
+                "next_change": {"at": later, "schedule": "o1"},
+                "lights": [],
+            },
+        ),
+        f"{prefix}_toilet_light_automation": (
+            "No schedule now",
+            {
+                **lights,
+                "automation": "toilet",
+                "base": "motion",
+                "schedules": [],
+                "lights": [light("switch.toilet_light", "Waiting for movement.")],
+            },
+        ),
+        f"{prefix}_door_alerts_automation": (
+            "Night",
+            {
+                **common,
+                "automation": "doors",
+                "modes": ["alert", "phone"],
+                "schedules": [
+                    schedule(
+                        "d1",
+                        "Night",
+                        "alert",
+                        {"kind": "time", "at": "21:00"},
+                        {"kind": "time", "at": "08:00"},
+                    )
+                ],
+                "active_schedule": "d1",
+                "active_until": later,
+                "next_change": {"at": later, "schedule": None},
+                "doors": [
+                    {
+                        "key": key,
+                        "name": name,
+                        "contact": f"binary_sensor.{key}",
+                        "delay_minutes": delay,
+                        "open_since": None,
+                        "alert": None,
+                    }
+                    for key, name, delay in (
+                        ("front_door", "Front door", 5),
+                        ("garage_door", "Garage door", 10),
+                    )
+                ],
+                "phone": "notify.persistent_notification",
+                "phone_can_confirm": False,
+                "watch_until": None,
+            },
+        ),
+    }
+
+
 def seed(hass):
     """Realistic synthetic states for every entity the dashboard uses (nothing here is a device)."""
     sys.path.insert(0, str(ROOT / "tools"))
@@ -137,7 +290,7 @@ def seed(hass):
         ),
         "sensor.tapo_smart_controller_main_bathroom_fan_status": (
             "idle",
-            {"reason": "Humidity is normal; the fan is not needed."},
+            {"reason": "Humidity is normal; the fan is not needed.", "moisture": "normal"},
         ),
         "sensor.tapo_smart_controller_main_bathroom_towel_rail_remaining_time": (
             "0m",
@@ -154,6 +307,9 @@ def seed(hass):
             {
                 "reason": "Drying the bathroom.",
                 "bathroom_status": "drying",
+                "moisture": "elevated",
+                "current_rh": 71.0,
+                "excess_rh": 21.0,
                 "last_run": {
                     "started_at": "2026-12-27T20:00:00+00:00",
                     "ended_at": "2026-12-27T20:30:00+00:00",
@@ -184,16 +340,7 @@ def seed(hass):
             {},
         ),
         "button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule": ("unknown", {}),
-        # household automation package, version 2
-        "input_boolean.household_door_alert": ("on", {}),
-        "input_boolean.household_door_alert_ring": ("on", {}),
-        "input_number.household_front_door_alert_delay": ("5", {"min": 0, "max": 120, "step": 1}),
-        "input_number.household_garage_door_alert_delay": ("10", {"min": 0, "max": 120, "step": 1}),
-        "input_datetime.household_door_alert_start": ("21:00:00", {}),
-        "input_datetime.household_door_alert_end": ("08:00:00", {}),
-        "input_text.household_door_alert_phone": ("notify.persistent_notification", {}),
-        "timer.household_door_alert_all_day": ("idle", {"duration": "24:00:00"}),
-        "binary_sensor.motion_sensor_battery_2": ("on", {"device_class": "battery"}),
+        **household(now),
         "switch.tapo_smart_controller_main_bathroom_fan_manual_override": (
             "off",
             {"configured_minutes": 20, "remaining_seconds": None},
@@ -234,8 +381,16 @@ def seed(hass):
         "Configured feed in rate": "0.09276",
         "Export compensation": "0.09276",
     }
+    published = {
+        "Current import price": "0.1702",
+        "Next tariff change": (now + timedelta(hours=5)).isoformat(),
+        "Hot water measured element state": "off",
+    }
     for custom in (True, False):
         _, ent = build.build_dashboard(custom=custom)
+        for entity_id, name in ent.thermowatt_names.items():
+            if name in published:
+                values[entity_id] = (published[name], {})
         for entity_id, name in ent.thermowatt_names.items():
             if name in tariff:
                 values[entity_id] = (tariff[name], {})

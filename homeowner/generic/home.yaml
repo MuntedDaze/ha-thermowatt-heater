@@ -35,6 +35,8 @@ views:
         fan_duration: number.tapo_smart_controller_main_bathroom_manual_fan_duration
         towel_duration: number.tapo_smart_controller_main_bathroom_towel_drying_duration
         towel_cancel: button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule
+        tariff: sensor.tapo_smart_controller_electricity_tariff_status
+        tariff_next: sensor.thermann_shadow_next_tariff_change
       - name: Ensuite
         fan_running: binary_sensor.tapo_smart_controller_ensuite_fan_running
         fan_switch: switch.tapo_smart_controller_ensuite_fan_manual_override
@@ -46,6 +48,8 @@ views:
         fan_duration: number.tapo_smart_controller_ensuite_manual_fan_duration
         towel_duration: number.tapo_smart_controller_ensuite_towel_drying_duration
         towel_cancel: button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule
+        tariff: sensor.tapo_smart_controller_electricity_tariff_status
+        tariff_next: sensor.thermann_shadow_next_tariff_change
       doors:
         garage_position: sensor.tapo_smart_controller_garage_door_position
         garage_status: sensor.tapo_smart_controller_garage_door_status
@@ -120,6 +124,13 @@ views:
       price: sensor.thermann_shadow_current_import_price
       next_change: sensor.thermann_shadow_next_tariff_change
       tank: sensor.thermann_shadow_bottom_temperature
+      age: sensor.thermann_shadow_status_age
+      mode: sensor.thermann_shadow_hot_water_operating_mode
+      heater_mode: sensor.thermann_shadow_thermann_mode
+      target: sensor.thermann_shadow_thermann_target
+      element: sensor.thermann_shadow_hot_water_measured_element_state
+      tank_path: hot-water
+      tariff_path: energy
 - title: Energy
   path: energy
   type: panel
@@ -757,6 +768,8 @@ views:
         fan_status: sensor.tapo_smart_controller_main_bathroom_fan_status
         towel_status: sensor.tapo_smart_controller_main_bathroom_towel_rail_status
         towel_cancel: button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule
+        tariff: sensor.tapo_smart_controller_electricity_tariff_status
+        tariff_next: sensor.thermann_shadow_next_tariff_change
         history:
           hours: 24
           lanes:
@@ -812,6 +825,8 @@ views:
         fan_status: sensor.tapo_smart_controller_ensuite_fan_status
         towel_status: sensor.tapo_smart_controller_ensuite_towel_rail_status
         towel_cancel: button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule
+        tariff: sensor.tapo_smart_controller_electricity_tariff_status
+        tariff_next: sensor.thermann_shadow_next_tariff_change
         history:
           hours: 24
           lanes:

@@ -16,6 +16,7 @@ const pages = [
 ];
 const sizes = [
   { name: "desktop", width: 1920, height: 1080 },
+  { name: "desktop-no-sidebar", width: 1920, height: 1080, bar: "auto" },
   { name: "tablet-landscape", width: 1204, height: 633 },
   { name: "tablet-portrait", width: 753, height: 1100, hasTouch: true },
   { name: "phone", width: 390, height: 844, hasTouch: true },
@@ -36,6 +37,7 @@ const fan = `switch.${BATH}_fan_manual_override`;
 const fanRunning = `binary_sensor.${BATH}_fan_running`;
 const towel = `switch.${BATH}_towel_rail_manual_override`;
 const towelHeating = `binary_sensor.${BATH}_towel_rail_heating`;
+const tariffState = "sensor.tapo_smart_controller_electricity_tariff_status";
 
 async function main() {
   const browser = await chromium.launch({ args: ["--no-sandbox"] });
@@ -47,7 +49,10 @@ async function main() {
     const http = page.locator("dialog-http-pending-config").getByRole("button", { name: "Confirm", exact: true });
     if (!httpDialogHandled) await http.waitFor({ state: "visible", timeout: 12000 }).catch(() => {});
     httpDialogHandled = true;
-    if (await http.isVisible()) await http.click();
+    if (await http.isVisible()) {
+      await http.click();
+      await http.waitFor({ state: "hidden" });
+    }
     await expect(page).toHaveURL(`${base}/${canonical}`);
     await page.locator("thermowatt-home-page, thermowatt-page").waitFor();
     await expect(page.locator("hui-error-card")).toHaveCount(0);
@@ -80,6 +85,16 @@ async function main() {
     await expect(confirm()).toHaveCount(0);
     await assertCall(service, entity);
   };
+  /** A question with several possible actions: open it, read it, choose one. */
+  const choose = async (target, label, words) => {
+    await clear();
+    await target.click();
+    await expect(confirm()).toBeVisible();
+    if (words) await expect(confirm()).toContainText(words);
+    expect(await calls()).toEqual([]);
+    await confirm().getByRole("button", { name: label, exact: true }).click();
+    await expect(confirm()).toHaveCount(0);
+  };
   const layout = () => page.locator("thermowatt-home-page, thermowatt-page").evaluate((card) => {
     const box = card.getBoundingClientRect();
     const overflow = [];
@@ -93,16 +108,17 @@ async function main() {
   });
 
   try {
-    for (const { name, width, height, hasTouch } of sizes) {
+    for (const { name, width, height, hasTouch, bar } of sizes) {
       const context = await browser.newContext({ viewport: { width, height }, locale: "en-AU", hasTouch });
       await context.route("**/*", (route) => {
         const url = new URL(route.request().url());
         return url.hostname === "127.0.0.1" ? route.continue() : route.abort();
       });
-      await context.addInitScript((fakeAuth) => {
+      await context.addInitScript(([fakeAuth, sidebar]) => {
+        if (sidebar) localStorage.setItem("dockedSidebar", JSON.stringify(sidebar));
         localStorage.setItem("hassTokens", JSON.stringify(fakeAuth));
         localStorage.setItem("selectedLanguage", JSON.stringify("en"));
-      }, auth);
+      }, [auth, bar]);
       page = await context.newPage();
       const errors = [];
       const consoleErrors = [];
@@ -128,6 +144,11 @@ async function main() {
       const split = await page.locator("thermowatt-home-page").evaluate((card) => {
         const pairs = [...card.shadowRoot.querySelectorAll(".tg .tw")].filter((w) => w.querySelector("[data-cog]"));
         const bad = [];
+        for (const line of card.shadowRoot.querySelectorAll("button[data-tile] .s span")) {
+          const text = line.getBoundingClientRect();
+          const box = line.closest("button").getBoundingClientRect();
+          if (text.right > box.right + 1 || text.bottom > box.bottom + 1) bad.push(["cut off", line.textContent]);
+        }
         for (const pair of pairs) {
           const tile = pair.querySelector("button[data-tile]").getBoundingClientRect();
           const cog = pair.querySelector("[data-cog]").getBoundingClientRect();
@@ -166,14 +187,35 @@ async function main() {
         await expect(tile("switch.garage")).toHaveCount(0);
         await clear();
         await tile("switch.toilet_light").click();
-        await assertCall("homeassistant.toggle", "switch.toilet_light");
-        await expect(page.locator('[data-money="import"] .v')).toContainText("$");
-        await expect(page.locator('[data-money="yesterday"] .v')).toContainText("$");
+        await assertCall("tapo_smart_controller.household_light", "switch.toilet_light");
+        // sent, not seen yet: the tile says so, and more taps send nothing
+        await expect(tile("switch.toilet_light")).toHaveAttribute("aria-busy", "true");
+        await expect(tile("switch.toilet_light")).toContainText("Working");
+        await tile("switch.toilet_light").click();
+        await tile("switch.toilet_light").click();
+        expect(await calls()).toHaveLength(1);
+        await setState("switch.toilet_light", "on", { friendly_name: "Toilet light" });
+        await expect(tile("switch.toilet_light")).toHaveClass(/\bon\b/);
+        await expect(tile("switch.toilet_light")).toHaveAttribute("aria-busy", "false");
+        await setState("switch.toilet_light", "off", { friendly_name: "Toilet light" });
+        await expect(page.locator('[data-money="total"] .v')).toContainText("$");
+        await expect(page.locator('[data-money="supply"] .v')).toHaveText("$1.72");
+        await expect(page.locator('[data-money="yesterday"]')).toContainText("$");
+        // the status line: a tick and "System", nothing else, and every part opens its own page
+        const strip = page.locator("thermowatt-attention-strip");
+        await expect(strip.locator(".zone.sys")).toHaveText("System");
+        await expect(strip).not.toContainText(/normal|Details/);
+        for (const [zone, to] of [[".zone.sys", "system"], ['[data-fact="tank"]', "hot-water"], ['[data-fact="tariff"]', "energy"], [null, "energy"]]) {
+          await (zone ? strip.locator(zone) : page.locator("ha-card.money")).click();
+          await expect(page).toHaveURL(`${base}/${to}`);
+          await go("home");
+        }
         await expect(page.getByText(/infrared|illuminator/i)).toHaveCount(0);
-        // a light tile toggles that light only
+        // a light tile switches that light only, the other way
         await clear();
         await tile("light.living_room_light").click();
-        await assertCall("light.toggle", "light.living_room_light");
+        await assertCall("tapo_smart_controller.household_light", "light.living_room_light");
+        expect((await calls())[0].data.on).toBe(true);
         // doors are monitoring only: a tap opens their page and commands nothing
         await clear();
         await tile("door:garage").click();
@@ -186,28 +228,108 @@ async function main() {
         await clear();
         await tile("Main Bathroom:fan").click();
         await assertCall("switch.turn_on", fan);
-        // the towel tile asks first, and a queued rail is never shown as heating
+        await setState(fan, "on", { remaining_seconds: 1100, configured_minutes: 20 });
+        await setState(fanRunning, "on");
+        await choose(tile("Main Bathroom:fan"), "10 min longer", "19 min left");
+        await assertCall("tapo_smart_controller.run_fan", fan);
+        expect((await calls())[0].data.minutes).toBe(29);
+        await setState(fan, "off", { configured_minutes: 20 });
+        await setState(fanRunning, "off");
+        // at off-peak the towel tile starts at once; at the peak price it says that drying is only queued
         await setState(towel, "off");
         await setState(towelHeating, "off");
-        await accept(tile("Main Bathroom:towel"), "switch.turn_on", towel, "Request drying");
+        await setState(tariffState, "off_peak");
+        await setState(`sensor.${BATH}_towel_rail_remaining_time`, "0m", { waiting_for_off_peak: false, remaining_seconds: 0 });
+        await clear();
+        await tile("Main Bathroom:towel").click();
+        await assertCall("switch.turn_on", towel);
+        await setState(tariffState, "peak");
+        await setState(towel, "off", { again: 1 });
+        await setState(`sensor.${BATH}_towel_rail_status`, "idle2"); // answers the first press
+        await accept(tile("Main Bathroom:towel"), "switch.turn_on", towel, "Queue drying");
+        await setState(`sensor.${BATH}_towel_rail_status`, "idle");
         await setState(towel, "on");
         await setState(`sensor.${BATH}_towel_rail_remaining_time`, "3h 10m", { waiting_for_off_peak: true, remaining_seconds: 11400 });
         await expect(tile("Main Bathroom:towel")).toHaveClass(/\bwait\b/);
         await expect(tile("Main Bathroom:towel")).toContainText("Queued");
+        await choose(tile("Main Bathroom:towel"), "Keep it queued", "only heats at the off-peak price");
+        expect(await calls()).toEqual([]);
         await setState(towel, "off");
-        // an unavailable control cannot be tapped into a command
+        await setState(`sensor.${BATH}_towel_rail_remaining_time`, "0m", { waiting_for_off_peak: false, remaining_seconds: 0 });
+        // an unavailable control explains itself and cannot be tapped into a command
         await setState(fanRunning, "unavailable");
         await expect(tile("Main Bathroom:fan")).toHaveClass(/\bna\b/);
+        await choose(tile("Main Bathroom:fan"), "Close", "cannot reach the fan");
+        expect(await calls()).toEqual([]);
         await setState(fanRunning, "off");
-        // adding a run to a fan that is already running asks first
-        await accept(tile("Ensuite:fan"), "switch.turn_on", "switch.tapo_smart_controller_ensuite_fan_manual_override", "Start timed run");
+        // stopping a fan in a damp room says what that leaves behind
+        await clear();
+        await tile("Ensuite:fan").click();
+        await expect(confirm()).toContainText("still damp (71 %, usually about 50 %)");
+        await page.screenshot({ path: `${output}/fan-question-${name}.png` });
+        await page.keyboard.press("Escape");
+        await expect(confirm()).toHaveCount(0);
+        expect(await calls()).toEqual([]);
+        await choose(tile("Ensuite:fan"), "Stop anyway");
+        await assertCall("tapo_smart_controller.stop_fan", "switch.tapo_smart_controller_ensuite_fan_manual_override");
         // a fault is shown, never commanded
         await setState(`sensor.${BATH}_fan_status`, "fault_relay");
         await clear();
-        await tile("Main Bathroom:fan").click();
+        await choose(tile("Main Bathroom:fan"), "Open the Bathrooms page", "relay fault");
         await expect(page).toHaveURL(`${base}/bathrooms`);
         expect(await calls()).toEqual([]);
-        await setState(`sensor.${BATH}_fan_status`, "idle");
+        await setState(`sensor.${BATH}_fan_status`, "idle", { moisture: "normal" });
+
+        // schedules: open a lamp's settings, read them, change one, add one, and leave with Back
+        await go("home");
+        await clear();
+        await page.locator('thermowatt-home-page [data-cog="light.living_room_light"]').click();
+        const sheet = page.locator("[data-tw-sheet] [role=dialog]");
+        await expect(sheet).toContainText("Switched off by hand");
+        await expect(sheet).toContainText("On · 45 min before sunset to sunrise · every day");
+        await page.screenshot({ path: `${output}/light-popup-${name}.png` });
+        await sheet.getByRole("button", { name: "Resume automatic now" }).click();
+        await assertCall("tapo_smart_controller.household_resume", "light.living_room_light");
+        await clear();
+        await sheet.locator('select[data-k="hold"]').selectOption({ label: "For 2 hours" });
+        await expect.poll(calls).toHaveLength(1);
+        expect((await calls())[0].data).toMatchObject({ on: false, hold: "duration", minutes: 120 });
+        await clear();
+        await sheet.getByRole("button", { name: /Weekend morning/ }).click();
+        const form = page.locator("[data-tw-schedule] [role=dialog]");
+        await expect(form).toBeVisible();
+        await expect(form.getByLabel("Sat")).toBeChecked();
+        await page.screenshot({ path: `${output}/schedule-form-${name}.png` });
+        await page.goBack(); // Android's Back closes the form only
+        await expect(form).toHaveCount(0);
+        await expect(sheet).toBeVisible();
+        expect(await calls()).toEqual([]);
+        await sheet.getByRole("button", { name: "Add a schedule" }).click();
+        await form.getByRole("button", { name: "Save" }).click();
+        await expect(form.getByRole("alert")).toHaveText("Give the schedule a name.");
+        await form.getByLabel("Name").fill("Dinner");
+        await form.locator('[name="start_kind"]').selectOption("sunset");
+        await form.locator('[name="start_offset"]').fill("-30");
+        await form.locator('[name="end_at"]').fill("20:15");
+        await form.getByLabel("Sun", { exact: true }).uncheck({ force: true });
+        await form.getByRole("button", { name: "Save" }).click();
+        await expect(form).toHaveCount(0);
+        await expect.poll(calls).toHaveLength(1);
+        expect((await calls())[0]).toMatchObject({
+          service: "tapo_smart_controller.household_save_schedule",
+          data: { automation: "lamps", schedule: { name: "Dinner", mode: "on", start: { kind: "sunset", offset: -30 }, end: { kind: "time", at: "20:15" }, days: [0, 1, 2, 3, 4, 5], enabled: true } },
+        });
+        await clear();
+        await sheet.getByRole("button", { name: /Weekend morning/ }).click();
+        await form.getByRole("button", { name: "Delete" }).click();
+        await expect(confirm()).toContainText("Weekend morning");
+        expect(await calls()).toEqual([]);
+        await confirm().getByRole("button", { name: "Delete schedule" }).click();
+        await expect.poll(calls).toHaveLength(1);
+        expect((await calls())[0].data).toEqual({ automation: "lamps", schedule_id: "s2" });
+        await page.goBack();
+        await expect(sheet).toHaveCount(0);
+        await expect(page).toHaveURL(`${base}/home`);
 
         await go("hot-water");
         await setState(automatic, "on");
@@ -248,12 +370,26 @@ async function main() {
         await setState(fault, "test_fault");
         await expect(action("Automatic heating: not available")).toBeDisabled();
         await accept(action("Acknowledge controller fault"), "button.press", acknowledge);
+        // two problems at once on Home: the worst by name, the rest counted, and a tap opens the System page
+        const problems = [{ message: "Front door contact is offline.", severity: "warning", device: "Front door contact", code: "sensor_unavailable" }];
+        await setState("binary_sensor.tapo_smart_controller_controller_health_problem", "on");
+        await setState("sensor.tapo_smart_controller_active_health_warnings", "1", { issues: problems });
+        await go("home");
+        const system = page.locator("thermowatt-attention-strip .zone.sys");
+        await expect(system).toContainText(/Heating control problem\s*\+\d more/);
+        await expect(system).toHaveAttribute("aria-label", /Front door contact is offline/);
+        await page.screenshot({ path: `${output}/home-problems-${name}.png` });
+        await system.click();
+        await expect(page).toHaveURL(`${base}/system`);
+        await setState("binary_sensor.tapo_smart_controller_controller_health_problem", "off");
+        await setState("sensor.tapo_smart_controller_active_health_warnings", "0", { issues: [] });
         await setState(fault, "none");
+        await setState(supervision, "observing");
 
         await go("bathrooms");
         const mainBath = page.locator("thermowatt-bathroom-card").first();
         await setState(fanRunning, "unavailable");
-        await expect(mainBath.locator("[data-fan]")).toBeDisabled();
+        await choose(mainBath.locator("[data-fan]"), "Close", "cannot reach the fan");
         await setState(fanRunning, "off");
         await setState(fan, "off");
         await clear();
@@ -262,13 +398,13 @@ async function main() {
         await setState(towel, "off");
         await setState(towelHeating, "off");
         await setState(`sensor.${BATH}_towel_rail_remaining_time`, "0m", { waiting_for_off_peak: false, remaining_seconds: 0 });
-        await accept(mainBath.locator("[data-towel]"), "switch.turn_on", towel, "Request drying");
+        await accept(mainBath.locator("[data-towel]"), "switch.turn_on", towel, "Queue drying");
         await setState(towel, "on");
         await setState(`sensor.${BATH}_towel_rail_remaining_time`, "3h 10m", { waiting_for_off_peak: true, remaining_seconds: 11400 });
         await expect(mainBath.getByText(/waiting for off-peak/i).first()).toBeVisible();
         // running or waiting, however it was started: one button stops the cycle, after asking
-        await expect(mainBath.locator("[data-towel]")).toContainText("Stop drying");
-        await accept(mainBath.locator("[data-towel]"), "button.press", `button.${BATH}_towel_rail_cancel_drying_schedule`, "Stop drying");
+        await expect(mainBath.locator("[data-towel]")).toContainText("Cancel queued drying");
+        await accept(mainBath.locator("[data-towel]"), "button.press", `button.${BATH}_towel_rail_cancel_drying_schedule`, "Cancel drying");
         await setState(towel, "off");
         const ensuite = page.locator("thermowatt-bathroom-card").nth(1);
         await expect(ensuite.locator("[data-towel]")).toContainText("Stop drying"); // an automatic cycle
@@ -281,10 +417,12 @@ async function main() {
         await expect(page.getByText("Garage door: alert after")).toBeVisible();
         await clear();
         await page.getByRole("button", { name: "More: Garage door: alert after" }).click();
-        await assertCall("input_number.set_value", "input_number.household_garage_door_alert_delay");
+        await expect.poll(calls).toHaveLength(1);
+        expect((await calls())[0].data).toEqual({ automation: "doors", delays: { garage_door: 11 } });
         await clear();
         await page.getByRole("switch", { name: "24-hour monitoring" }).click();
-        await assertCall("timer.start", "timer.household_door_alert_all_day");
+        await assertCall("tapo_smart_controller.household_watch_doors");
+        expect((await calls())[0].data).toEqual({ on: true });
         await page.screenshot({ path: `${output}/door-popup-${name}.png` });
         await page.keyboard.press("Escape");
         await clear();

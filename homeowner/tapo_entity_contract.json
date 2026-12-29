@@ -1,6 +1,6 @@
 {
   "integration": "tapo_smart_controller",
-  "version": "0.4.0",
+  "version": "0.6.0",
   "note": "Entity IDs published for dashboards for the default two-bathroom setup (Main Bathroom, Ensuite). A different bathroom name changes only the name part. Verified against a real Home Assistant Core instance by tests/ha_compat/test_entity_contract.py.",
   "entities": {
     "sensor.tapo_smart_controller_main_bathroom_humidity": {
@@ -162,6 +162,25 @@
     "button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule": {
       "name": "Ensuite Towel Rail Cancel Drying Schedule",
       "purpose": "cancel the towel rail's scheduled drying"
+    }
+  },
+  "household_note": "Present when the household automations are set up. Verified in a real Home Assistant by household/tests/run_household_tests.py.",
+  "household_entities": {
+    "sensor.tapo_smart_controller_lamps_automation": {
+      "name": "Lamps Automation",
+      "purpose": "lamp schedules and changes by hand"
+    },
+    "sensor.tapo_smart_controller_outside_lights_automation": {
+      "name": "Outside Lights Automation",
+      "purpose": "outside light schedules and changes by hand"
+    },
+    "sensor.tapo_smart_controller_toilet_light_automation": {
+      "name": "Toilet Light Automation",
+      "purpose": "toilet light schedules and changes by hand"
+    },
+    "sensor.tapo_smart_controller_door_alerts_automation": {
+      "name": "Door Alerts Automation",
+      "purpose": "door-left-open alerts"
     }
   }
 }

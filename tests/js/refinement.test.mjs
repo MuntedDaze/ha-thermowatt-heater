@@ -174,22 +174,6 @@ test("the towel line shows the remaining time once, from the structured value, n
   assert.equal(mod.fanLine(st("unknown")).on, null);
 });
 
-test("the towel button shows the configured hours, cancels a request, and is inert on unknown state; the question is the native one", () => {
-  assert.deepEqual(mod.towelButton(st("off"), st("off"), 4), { kind: "run", label: "Dry towels · 4 h" });
-  assert.equal(mod.towelButton(st("off"), st("off"), 2.5).label, "Dry towels · 2.5 h");
-  assert.equal(mod.towelButton(st("off"), st("off"), null).label, "Dry towels");
-  assert.equal(mod.towelButton(st("off"), st("on"), 4).kind, "cancel");
-  // with the controller's cancel button, any cycle that is running or waiting can be stopped
-  const left = (seconds) => ({ state: "x", attributes: { remaining_seconds: seconds } });
-  assert.deepEqual(mod.towelButton(st("on"), st("off"), 4, st("unknown"), left(5400)), { kind: "cancel", label: "Stop drying", press: true });
-  assert.equal(mod.towelButton(st("off"), st("off"), 4, st("unknown"), left(5400)).label, "Stop drying"); // waiting for off-peak
-  assert.equal(mod.towelButton(st("off"), st("off"), 4, st("unknown"), left(0)).kind, "run");
-  assert.equal(mod.towelButton(st("on"), st("off"), 4, st("unavailable"), left(5400)).kind, "run");
-  assert.equal(mod.towelButton(st("unknown"), st("off"), 4).kind, "inert");
-  assert.equal(mod.towelButton(st("off"), st("unavailable"), 4).kind, "inert");
-  assert.equal(mod.TOWEL_CONFIRM, "Request one towel-rail drying cycle? It only heats during off-peak.");
-});
-
 // ------------------------------------------------------------------ doors: named events, trustworthy transitions only
 test("door events are named, newest first, and a gap in the data is not a transition", () => {
   const rows = new Map([
@@ -525,17 +509,57 @@ test("the refinement layer uses targeted recorder and history requests and never
   assert.ok(!doors.includes("callService") && !doors.includes("runAction"));
 });
 
-test("the Home page changes nothing by itself: every action goes through runAction", async () => {
+test("the Home page changes nothing by itself: every action goes through runPlan", async () => {
   const fs = await import("node:fs");
   const js = fs.readFileSync(new URL("../../homeowner/www/thermowatt-power-flow-card.js", import.meta.url), "utf8");
   const page = js.slice(js.indexOf("class ThermowattHomePage"), js.indexOf('if (typeof customElements !== "undefined") {\n  if (!customElements.get("thermowatt-panel-card"))'.replace("\n", js.includes("\r\n") ? "\r\n" : "\n")));
   assert.ok(page.length > 1000);
   assert.ok(!page.includes("callService(") && !page.includes("sendDashboardService("), "no direct service call");
-  assert.equal(page.split("runAction(").length - 1, 1);
+  assert.deepEqual([page.split("runPlan(").length - 1, page.split("runAction(").length - 1], [1, 0]);
   for (const forbidden of ["callWS(", "fetch(", "towel_rail_manual_override"]) assert.ok(!page.includes(forbidden), forbidden);
   // the one timer only redraws the tiles (countdowns); it can never act
   assert.deepEqual(page.match(/setInterval\(\(\) => \{[^}]*\}/g)?.map((t) => t.replace(/\s+/g, " ")), ["setInterval(() => { if (this._built && this._hass) this._updateTiles(); }"]);
   assert.equal(page.split("setInterval").length - 1, 1);
+});
+
+test("a question offers its actions, and only the one chosen is sent, with what it means by then", async () => {
+  const saved = globalThis.document;
+  const hosts = fakeDialogDocument();
+  mod.clearPending();
+  const calls = [];
+  const said = [];
+  const states = { "switch.fan": st("on") };
+  const card = { isConnected: true, dispatchEvent: (e) => said.push(e.detail.message), _hass: { states, callService: async (...args) => void calls.push(args) } };
+  let minutes = 24;
+  const option = (id) => ({ id, label: id, action: { domain: "tapo_smart_controller", service: id === "stop" ? "stop_fan" : "run_fan", entity_id: "switch.fan", data: { entity_id: "switch.fan", ...(id === "stop" ? {} : { minutes }) } } });
+  const plan = (hass) => (hass.states["switch.fan"].state === "on"
+    ? { key: "fan", signature: "on", ask: { title: "Fan", text: "Damp.", options: [option("stop"), option("more")] } }
+    : { key: "fan", signature: "off", action: { domain: "switch", service: "turn_on", entity_id: "switch.fan" } });
+  try {
+    const cancelled = mod.runPlan(card, plan);
+    hosts.at(-1).__tw.finish(false);
+    assert.equal(await cancelled, false);
+    const adjusted = mod.runPlan(card, plan);
+    minutes = 23; // a minute passed while the question was open
+    hosts.at(-1).__tw.finish(1);
+    assert.equal(await adjusted, true);
+    assert.deepEqual(calls, [["tapo_smart_controller", "run_fan", { entity_id: "switch.fan", minutes: 23 }]]);
+    mod.clearPending();
+    const late = mod.runPlan(card, plan);
+    states["switch.fan"] = st("off"); // it stopped by itself: the answer no longer fits
+    hosts.at(-1).__tw.finish(true);
+    assert.equal(await late, false);
+    assert.equal(calls.length, 1);
+    assert.match(said.at(-1), /state changed while the question was open/);
+    const why = mod.runPlan(card, () => ({ key: "fan", signature: "x", explain: { title: "Fan", text: "Offline.", options: [] } }));
+    assert.doesNotMatch(hosts.at(-1).__tw.root.innerHTML, /class="ok"/); // nothing to press but Close
+    hosts.at(-1).__tw.finish(false);
+    assert.equal(await why, false);
+    assert.equal(calls.length, 1);
+  } finally {
+    globalThis.document = saved;
+    mod.clearPending();
+  }
 });
 
 test("a confirmation cannot submit twice or after the control changes or disconnects", async () => {

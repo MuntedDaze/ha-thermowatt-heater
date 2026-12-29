@@ -36,15 +36,10 @@ views:
         - switch.ensuite_fan
         - switch.ensuite_towel_rail
         household:
-          lamps:
-          - light.dining_room_light
-          - light.living_room_light
-          - light.bubble_lamp
-          outside:
-          - switch.front_door_light
-          - switch.garage_outside_lights
-          toilet: switch.toilet_main_light
-          doors: true
+          lamps: sensor.tapo_smart_controller_lamps_automation
+          outside: sensor.tapo_smart_controller_outside_lights_automation
+          toilet: sensor.tapo_smart_controller_toilet_light_automation
+          doors: sensor.tapo_smart_controller_door_alerts_automation
       bathrooms:
       - name: Main Bathroom
         fan_running: binary_sensor.tapo_smart_controller_main_bathroom_fan_running
@@ -57,6 +52,8 @@ views:
         fan_duration: number.tapo_smart_controller_main_bathroom_manual_fan_duration
         towel_duration: number.tapo_smart_controller_main_bathroom_towel_drying_duration
         towel_cancel: button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule
+        tariff: sensor.tapo_smart_controller_electricity_tariff_status
+        tariff_next: sensor.thermann_shadow_next_tariff_change
       - name: Ensuite
         fan_running: binary_sensor.tapo_smart_controller_ensuite_fan_running
         fan_switch: switch.tapo_smart_controller_ensuite_fan_manual_override
@@ -68,21 +65,18 @@ views:
         fan_duration: number.tapo_smart_controller_ensuite_manual_fan_duration
         towel_duration: number.tapo_smart_controller_ensuite_towel_drying_duration
         towel_cancel: button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule
+        tariff: sensor.tapo_smart_controller_electricity_tariff_status
+        tariff_next: sensor.thermann_shadow_next_tariff_change
       doors:
         garage_position: sensor.tapo_smart_controller_garage_door_position
         garage_status: sensor.tapo_smart_controller_garage_door_status
         front_open: binary_sensor.tapo_smart_controller_front_door_open
         path: lights-doors
       household:
-        lamps:
-        - light.dining_room_light
-        - light.living_room_light
-        - light.bubble_lamp
-        outside:
-        - switch.front_door_light
-        - switch.garage_outside_lights
-        toilet: switch.toilet_main_light
-        doors: true
+        lamps: sensor.tapo_smart_controller_lamps_automation
+        outside: sensor.tapo_smart_controller_outside_lights_automation
+        toilet: sensor.tapo_smart_controller_toilet_light_automation
+        doors: sensor.tapo_smart_controller_door_alerts_automation
     health:
       template: "{% set bad = ['unknown', 'unavailable', 'none', ''] %}\n{% macro nice(v) -%}{{ v\
         \ | replace('_', ' ') | capitalize }}{%- endmacro %}\n{% macro hhmm(v) -%}{% set d = as_datetime(v,\
@@ -102,36 +96,14 @@ views:
         \ | trim('.'), 'tone': 'bad' if i.severity == 'critical' else 'warn'}] %}{% endfor %}\n{%\
         \ if named | count < issues | count or not issues %}{% set attention.list = attention.list\
         \ + [{'text': 'Tapo controller problem', 'tone': 'bad'}] %}{% endif %}{% endif %}\n{% if\
-        \ is_state('binary_sensor.main_temp_battery', 'on') %}{% set attention.list = attention.list\
-        \ + [{'text': 'Main bathroom sensor: battery low', 'tone': 'warn'}] %}{% endif %}\n{% if\
-        \ is_state('binary_sensor.ensuite_temp_battery', 'on') %}{% set attention.list = attention.list\
-        \ + [{'text': 'Ensuite sensor: battery low', 'tone': 'warn'}] %}{% endif %}\n{% if is_state('binary_sensor.front_door_battery',\
-        \ 'on') %}{% set attention.list = attention.list + [{'text': 'Front door contact: battery\
-        \ low', 'tone': 'warn'}] %}{% endif %}\n{% if is_state('binary_sensor.garage_battery', 'on')\
-        \ %}{% set attention.list = attention.list + [{'text': 'Garage door contact: battery low',\
-        \ 'tone': 'warn'}] %}{% endif %}\n{% if is_state('binary_sensor.motion_sensor_battery', 'on')\
-        \ %}{% set attention.list = attention.list + [{'text': 'Front motion sensor: battery low',\
-        \ 'tone': 'warn'}] %}{% endif %}\n{% if is_state('binary_sensor.motion_sensor_motion', 'unavailable')\
-        \ and not (is_state('binary_sensor.front_door_door', 'unavailable') and is_state('binary_sensor.garage_door',\
-        \ 'unavailable')) %}{% set attention.list = attention.list + [{'text': 'Front motion sensor\
-        \ is offline', 'tone': 'warn'}] %}{% endif %}\n{% if is_state('binary_sensor.motion_sensor_battery_2',\
-        \ 'on') %}{% set attention.list = attention.list + [{'text': 'Toilet motion sensor: battery\
-        \ low', 'tone': 'warn'}] %}{% endif %}\n{% if is_state('binary_sensor.motion_sensor_motion_2',\
-        \ 'unavailable') and not (is_state('binary_sensor.front_door_door', 'unavailable') and is_state('binary_sensor.garage_door',\
-        \ 'unavailable')) %}{% set attention.list = attention.list + [{'text': 'Toilet motion sensor\
-        \ is offline', 'tone': 'warn'}] %}{% endif %}\n{% if is_state('binary_sensor.garage_button_battery',\
-        \ 'on') %}{% set attention.list = attention.list + [{'text': 'Garage button: battery low',\
-        \ 'tone': 'warn'}] %}{% endif %}\n{% if is_state('binary_sensor.garage_button_battery', 'unavailable')\
-        \ and not (is_state('binary_sensor.front_door_door', 'unavailable') and is_state('binary_sensor.garage_door',\
-        \ 'unavailable')) %}{% set attention.list = attention.list + [{'text': 'Garage button is\
-        \ offline', 'tone': 'warn'}] %}{% endif %}\n{% if states('binary_sensor.tapo_smart_controller_controller_health_problem')\
-        \ in bad %}{% set attention.list = attention.list + [{'text': 'Tapo controller status unknown',\
-        \ 'tone': 'warn'}] %}{% endif %}\n{% if c in ['auth_locked', 'unavailable'] %}{% set attention.list\
-        \ = attention.list + [{'text': 'Hot water cloud connection', 'tone': 'bad'}] %}{% endif %}\n\
-        {% if c in ['unknown', 'none', ''] %}{% set attention.list = attention.list + [{'text': 'Hot\
-        \ water cloud status unknown', 'tone': 'warn'}] %}{% endif %}\n{% if s in bad %}{% set attention.list\
-        \ = attention.list + [{'text': 'Heating supervision status unknown', 'tone': 'warn'}] %}{%\
-        \ endif %}\n{% set src = states('sensor.home_energy_source') %}\n{% set src_reason = state_attr('sensor.home_energy_source',\
+        \ states('binary_sensor.tapo_smart_controller_controller_health_problem') in bad %}{% set\
+        \ attention.list = attention.list + [{'text': 'Tapo controller status unknown', 'tone': 'warn'}]\
+        \ %}{% endif %}\n{% if c in ['auth_locked', 'unavailable'] %}{% set attention.list = attention.list\
+        \ + [{'text': 'Hot water cloud connection', 'tone': 'bad'}] %}{% endif %}\n{% if c in ['unknown',\
+        \ 'none', ''] %}{% set attention.list = attention.list + [{'text': 'Hot water cloud status\
+        \ unknown', 'tone': 'warn'}] %}{% endif %}\n{% if s in bad %}{% set attention.list = attention.list\
+        \ + [{'text': 'Heating supervision status unknown', 'tone': 'warn'}] %}{% endif %}\n{% set\
+        \ src = states('sensor.home_energy_source') %}\n{% set src_reason = state_attr('sensor.home_energy_source',\
         \ 'reason') %}\n{% set inv_ok = state_attr('sensor.home_energy_source', 'inverter_valid')\
         \ %}\n{% set hk_ok = state_attr('sensor.home_energy_source', 'hk1000_valid') %}\n{% set hold_s\
         \ = state_attr('sensor.home_energy_source', 'recovery_hold_remaining_s') | float(0) %}\n\
@@ -196,6 +168,13 @@ views:
       price: sensor.thermann_shadow_current_import_price
       next_change: sensor.thermann_shadow_next_tariff_change
       tank: sensor.thermann_shadow_bottom_temperature
+      age: sensor.thermann_shadow_status_age
+      mode: sensor.thermann_shadow_hot_water_operating_mode
+      heater_mode: sensor.thermann_shadow_thermann_mode
+      target: sensor.thermann_shadow_thermann_target
+      element: sensor.thermann_shadow_hot_water_measured_element_state
+      tank_path: hot-water
+      tariff_path: energy
     cost:
       import: sensor.goodwe_inverter_meter_total_energy_import
       export: sensor.goodwe_inverter_meter_total_energy_export
@@ -1737,6 +1716,8 @@ views:
         fan_status: sensor.tapo_smart_controller_main_bathroom_fan_status
         towel_status: sensor.tapo_smart_controller_main_bathroom_towel_rail_status
         towel_cancel: button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule
+        tariff: sensor.tapo_smart_controller_electricity_tariff_status
+        tariff_next: sensor.thermann_shadow_next_tariff_change
         timezone: Australia/Hobart
         history:
           hours: 24
@@ -1793,6 +1774,8 @@ views:
         fan_status: sensor.tapo_smart_controller_ensuite_fan_status
         towel_status: sensor.tapo_smart_controller_ensuite_towel_rail_status
         towel_cancel: button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule
+        tariff: sensor.tapo_smart_controller_electricity_tariff_status
+        tariff_next: sensor.thermann_shadow_next_tariff_change
         timezone: Australia/Hobart
         history:
           hours: 24
@@ -1882,15 +1865,10 @@ views:
         - switch.ensuite_fan
         - switch.ensuite_towel_rail
         household:
-          lamps:
-          - light.dining_room_light
-          - light.living_room_light
-          - light.bubble_lamp
-          outside:
-          - switch.front_door_light
-          - switch.garage_outside_lights
-          toilet: switch.toilet_main_light
-          doors: true
+          lamps: sensor.tapo_smart_controller_lamps_automation
+          outside: sensor.tapo_smart_controller_outside_lights_automation
+          toilet: sensor.tapo_smart_controller_toilet_light_automation
+          doors: sensor.tapo_smart_controller_door_alerts_automation
         diagnostics: true
         title: Lights
         all_off: true
@@ -1901,15 +1879,10 @@ views:
         timezone: Australia/Hobart
         garage_status: sensor.tapo_smart_controller_garage_door_status
         household:
-          lamps:
-          - light.dining_room_light
-          - light.living_room_light
-          - light.bubble_lamp
-          outside:
-          - switch.front_door_light
-          - switch.garage_outside_lights
-          toilet: switch.toilet_main_light
-          doors: true
+          lamps: sensor.tapo_smart_controller_lamps_automation
+          outside: sensor.tapo_smart_controller_outside_lights_automation
+          toilet: sensor.tapo_smart_controller_toilet_light_automation
+          doors: sensor.tapo_smart_controller_door_alerts_automation
         garage_contact: binary_sensor.garage_door
         front_contact: binary_sensor.front_door_door
     layouts:
@@ -1984,31 +1957,9 @@ views:
           \ | trim('.'), 'tone': 'bad' if i.severity == 'critical' else 'warn'}] %}{% endfor %}\n\
           {% if named | count < issues | count or not issues %}{% set attention.list = attention.list\
           \ + [{'text': 'Tapo controller problem', 'tone': 'bad'}] %}{% endif %}{% endif %}\n{% if\
-          \ is_state('binary_sensor.main_temp_battery', 'on') %}{% set attention.list = attention.list\
-          \ + [{'text': 'Main bathroom sensor: battery low', 'tone': 'warn'}] %}{% endif %}\n{% if\
-          \ is_state('binary_sensor.ensuite_temp_battery', 'on') %}{% set attention.list = attention.list\
-          \ + [{'text': 'Ensuite sensor: battery low', 'tone': 'warn'}] %}{% endif %}\n{% if is_state('binary_sensor.front_door_battery',\
-          \ 'on') %}{% set attention.list = attention.list + [{'text': 'Front door contact: battery\
-          \ low', 'tone': 'warn'}] %}{% endif %}\n{% if is_state('binary_sensor.garage_battery',\
-          \ 'on') %}{% set attention.list = attention.list + [{'text': 'Garage door contact: battery\
-          \ low', 'tone': 'warn'}] %}{% endif %}\n{% if is_state('binary_sensor.motion_sensor_battery',\
-          \ 'on') %}{% set attention.list = attention.list + [{'text': 'Front motion sensor: battery\
-          \ low', 'tone': 'warn'}] %}{% endif %}\n{% if is_state('binary_sensor.motion_sensor_motion',\
-          \ 'unavailable') and not (is_state('binary_sensor.front_door_door', 'unavailable') and\
-          \ is_state('binary_sensor.garage_door', 'unavailable')) %}{% set attention.list = attention.list\
-          \ + [{'text': 'Front motion sensor is offline', 'tone': 'warn'}] %}{% endif %}\n{% if is_state('binary_sensor.motion_sensor_battery_2',\
-          \ 'on') %}{% set attention.list = attention.list + [{'text': 'Toilet motion sensor: battery\
-          \ low', 'tone': 'warn'}] %}{% endif %}\n{% if is_state('binary_sensor.motion_sensor_motion_2',\
-          \ 'unavailable') and not (is_state('binary_sensor.front_door_door', 'unavailable') and\
-          \ is_state('binary_sensor.garage_door', 'unavailable')) %}{% set attention.list = attention.list\
-          \ + [{'text': 'Toilet motion sensor is offline', 'tone': 'warn'}] %}{% endif %}\n{% if\
-          \ is_state('binary_sensor.garage_button_battery', 'on') %}{% set attention.list = attention.list\
-          \ + [{'text': 'Garage button: battery low', 'tone': 'warn'}] %}{% endif %}\n{% if is_state('binary_sensor.garage_button_battery',\
-          \ 'unavailable') and not (is_state('binary_sensor.front_door_door', 'unavailable') and\
-          \ is_state('binary_sensor.garage_door', 'unavailable')) %}{% set attention.list = attention.list\
-          \ + [{'text': 'Garage button is offline', 'tone': 'warn'}] %}{% endif %}\n{% if states('binary_sensor.tapo_smart_controller_controller_health_problem')\
-          \ in bad %}{% set attention.list = attention.list + [{'text': 'Tapo controller status unknown',\
-          \ 'tone': 'warn'}] %}{% endif %}\n{% if c in ['auth_locked', 'unavailable'] %}{% set attention.list\
+          \ states('binary_sensor.tapo_smart_controller_controller_health_problem') in bad %}{% set\
+          \ attention.list = attention.list + [{'text': 'Tapo controller status unknown', 'tone':\
+          \ 'warn'}] %}{% endif %}\n{% if c in ['auth_locked', 'unavailable'] %}{% set attention.list\
           \ = attention.list + [{'text': 'Hot water cloud connection', 'tone': 'bad'}] %}{% endif\
           \ %}\n{% if c in ['unknown', 'none', ''] %}{% set attention.list = attention.list + [{'text':\
           \ 'Hot water cloud status unknown', 'tone': 'warn'}] %}{% endif %}\n{% if s in bad %}{%\
