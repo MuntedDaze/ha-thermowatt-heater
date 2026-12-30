@@ -129,3 +129,17 @@ test("clip partial minutes, reject resets and stale or contradictory measurement
   assert.equal(minute({ ...meter(), grid: [] }).grid, null);
   assert.equal(minute({ ...meter(), energy: [] }), null);
 });
+
+test("a target dropout cannot turn one activation or one command into two", () => {
+  const s = { ...control(), target: [at(70), at("unknown", 0.5), at(70, 1.4)] };
+  const w = boostWindows(s, begin - 5000, begin + 120000);
+  assert.equal(w.length, 2);
+  assert.deepEqual(w.map(({ started, confirmed }) => [started, confirmed]), [[true, true], [false, false]]);
+  for (const win of w) win.meter = meter();
+  const today = boostDays(s, w, begin + hour, cfg)[0];
+  assert.deepEqual([today.history, today.starts, today.confirmed, today.seconds, today.kwh], [false, 1, 1, null, null]);
+  const bounce = { ...control(), status: [at("WAITING"), at("ACTIVE", 0), at("STOPPING", 1), at("ACTIVE", 2)] };
+  const resumed = boostWindows(bounce, begin - 5000, begin + 120000);
+  assert.equal(resumed.filter((win) => win.started).length, 2);
+  assert.equal(resumed.filter((win) => win.confirmed).length, 1);
+});

@@ -6518,17 +6518,24 @@ export function boostWindows(series, from, to) {
   for (const key of ["status", "operating", "wanted", "mode", "target"]) {
     for (const { t } of series[key] || []) if (t > from && t < to) points.add(t);
   }
+  // A short target/mode dropout splits metering coverage but cannot create
+  // another activation. One submission can confirm at most one transition.
+  const starts = new Set();
+  const submissions = new Set();
   let open = null;
   for (const t of [...points].sort((a, b) => a - b)) {
     if (t < to && valid(t)) {
       if (open) continue;
       const status = previousReading(series.status, t);
       const before = state(status.t - 0.001);
-      const started = status.t >= from && t - status.t < 5000 && ["WAITING", "STOPPING", "COOLDOWN"].includes(before);
+      const started = status.t >= from && t - status.t < 5000 && !starts.has(status.t) &&
+        ["WAITING", "STOPPING", "COOLDOWN"].includes(before);
+      if (started) starts.add(status.t);
       const command = previousReading(series.command, t + 3000);
       const sent = Date.parse(at("sent", t + 3000));
       const confirmed = started && command?.s.startsWith("Manual:70@") && Math.abs(command.t - t) <= 3000 &&
-        sent <= t && t - sent < 10 * 60e3 && at("result", t + 3000) === "confirmed";
+        sent <= t && t - sent < 10 * 60e3 && !submissions.has(sent) && at("result", t + 3000) === "confirmed";
+      if (confirmed) submissions.add(sent);
       open = { from: t, started, confirmed: Boolean(confirmed) };
     } else if (open) {
       all.push({ ...open, to: t });
@@ -6630,14 +6637,21 @@ export function boostDays(series, windows, now, cfg) {
     const day = windows.filter((r) => r.to > from && r.from < to);
     const starts = day.filter((r) => r.from >= from && r.started);
     const wanted = (series.wanted || []).filter(during).some((r) => r.s === "storage") || previousReading(series.wanted, from)?.s === "storage";
-    const history = ["status", "wanted", "operating"].every((key) => {
+    const controls = ["status", "wanted", "operating", "mode", "target"];
+    const missingConfirmation = (t) => previousReading(series.status, t)?.s.toUpperCase() === "ACTIVE" &&
+      previousReading(series.wanted, t)?.s === "storage" &&
+      previousReading(series.operating, t)?.s === "automatic" &&
+      (reading(series.target, t) === null || MISSING_TEXT.has((previousReading(series.mode, t)?.s || "").toLowerCase()));
+    const gap = missingConfirmation(from) || controls.some((key) =>
+      series[key]?.some((r) => during(r) && missingConfirmation(r.t)));
+    const history = !gap && ["status", "wanted", "operating"].every((key) => {
       const ok = (r) => r && !MISSING_TEXT.has(r.s.toLowerCase());
       return ok(previousReading(series[key], from)) && !series[key].some((r) => during(r) && !ok(r));
     });
     const temps = (series.temp || []).filter(during).map((r) => reading(series.temp, r.t)).filter((x) => x !== null && x >= 0 && x <= 100);
     const active = day.length > 0;
     const parts = day.map((win) => boostMeter(win.meter || {}, Math.max(win.from, from), Math.min(win.to, to), cfg));
-    const total = (key) => active && parts.every((p) => Number.isFinite(p?.[key])) ? parts.reduce((n, p) => n + p[key], 0) : null;
+    const total = (key) => active && !gap && parts.every((p) => Number.isFinite(p?.[key])) ? parts.reduce((n, p) => n + p[key], 0) : null;
     const observed = Boolean(previousReading(series.status, to - 1));
     return { label, history, observed, active, wanted, starts: starts.length, confirmed: starts.filter((r) => r.confirmed).length,
       high: temps.length ? Math.max(...temps) : null, seconds: total("seconds"), kwh: total("kwh"), solar: total("solar"), grid: total("grid"), unassigned: total("unassigned"), benefit: total("benefit") };
