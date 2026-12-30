@@ -42,14 +42,13 @@ lights:
   never: [switch.garage]            # the garage door pulse relay
   exclude: []
   exclude_label: hide_from_dashboard
-# The household automation package (in the Tapo Smart Controller repository, household/packages). This only says
-# which light follows which of its rules, so the settings popups show the right helpers. Remove it if the package
-# is not installed: the popups then offer power and brightness only.
+# Schedules, changes by hand and door alerts live in Tapo Smart Controller 0.6.0 or later, one sensor each. The popups
+# read and change them there. Remove this if that version is not installed: the popups then offer power and brightness only.
 household_automation:
-  lamps: [light.dining_room_light, light.living_room_light, light.bubble_lamp]
-  outside: [switch.front_door_light, switch.garage_outside_lights]
-  toilet: switch.toilet_main_light
-  doors: true
+  lamps: sensor.tapo_smart_controller_lamps_automation
+  outside: sensor.tapo_smart_controller_outside_lights_automation
+  toilet: sensor.tapo_smart_controller_toilet_light_automation
+  doors: sensor.tapo_smart_controller_door_alerts_automation
 # Bathrooms: `name` is the display name used by the Tapo Smart Controller (its entity IDs derive from it).
 # `original` are the ORIGINAL device entities the controller reads. Their recorded history is used for the
 # charts, so history is not limited to the v0.3.x installation date.
@@ -106,17 +105,7 @@ system_health:
     - {name: Hot water meter, entity: sensor.hot_water_meter_power}
     - {name: Aircon meter, entity: sensor.aircon_meter_power}
     - {name: Oven meter, entity: sensor.oven_meter_power}
-  # Tapo sensors named on the System page when a battery is low or a sensor is offline. The controller itself
-  # reports the door contacts, bathroom sensors and hub. Batteries that are missing or disabled are ignored.
-  tapo_contacts: [binary_sensor.front_door_door, binary_sensor.garage_door]
-  tapo_sensors:
-    - {name: Main bathroom sensor, battery: binary_sensor.main_temp_battery}
-    - {name: Ensuite sensor, battery: binary_sensor.ensuite_temp_battery}
-    - {name: Front door contact, battery: binary_sensor.front_door_battery}
-    - {name: Garage door contact, battery: binary_sensor.garage_battery}
-    - {name: Front motion sensor, battery: binary_sensor.motion_sensor_battery, sensor: binary_sensor.motion_sensor_motion}
-    - {name: Toilet motion sensor, battery: binary_sensor.motion_sensor_battery_2, sensor: binary_sensor.motion_sensor_motion_2}
-    - {name: Garage button, battery: binary_sensor.garage_button_battery, sensor: binary_sensor.garage_button_battery}
+  # Low batteries and offline Tapo sensors come from Tapo Smart Controller itself (0.6.0 or later), like its other faults.
   emhass_generated: input_datetime.emhass_forecast_generated
   pv_forecast: sensor.p_pv_forecast
 

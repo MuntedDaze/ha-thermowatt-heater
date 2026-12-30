@@ -35,6 +35,8 @@ views:
         fan_duration: number.tapo_smart_controller_main_bathroom_manual_fan_duration
         towel_duration: number.tapo_smart_controller_main_bathroom_towel_drying_duration
         towel_cancel: button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule
+        tariff: sensor.tapo_smart_controller_electricity_tariff_status
+        tariff_next: sensor.thermann_shadow_next_tariff_change
       - name: Ensuite
         fan_running: binary_sensor.tapo_smart_controller_ensuite_fan_running
         fan_switch: switch.tapo_smart_controller_ensuite_fan_manual_override
@@ -46,6 +48,8 @@ views:
         fan_duration: number.tapo_smart_controller_ensuite_manual_fan_duration
         towel_duration: number.tapo_smart_controller_ensuite_towel_drying_duration
         towel_cancel: button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule
+        tariff: sensor.tapo_smart_controller_electricity_tariff_status
+        tariff_next: sensor.thermann_shadow_next_tariff_change
       doors:
         garage_position: sensor.tapo_smart_controller_garage_door_position
         garage_status: sensor.tapo_smart_controller_garage_door_status
@@ -72,14 +76,16 @@ views:
 
         {% set health_groups = [] %}
 
-        {% if has_fault %}{% set attention.list = attention.list + [{''text'': ''Heating control
-        problem'', ''tone'': ''bad''}] %}{% endif %}
+        {% if has_fault %}{% set attention.list = attention.list + [{''path'': ''hot-water'', ''text'':
+        ''Heating control problem'', ''tone'': ''bad''}] %}{% endif %}
 
         {% if fault in [''unknown'', ''unavailable''] %}{% set attention.list = attention.list +
-        [{''text'': ''Heating controller status unknown'', ''tone'': ''warn''}] %}{% endif %}
+        [{''path'': ''hot-water'', ''text'': ''Heating controller status unknown'', ''tone'': ''warn''}]
+        %}{% endif %}
 
         {% if s == ''fault_locked'' and not has_fault %}{% set attention.list = attention.list +
-        [{''text'': ''Heating supervision fault locked'', ''tone'': ''bad''}] %}{% endif %}
+        [{''path'': ''hot-water'', ''text'': ''Heating supervision fault locked'', ''tone'': ''bad''}]
+        %}{% endif %}
 
         {% set issues = state_attr(''sensor.tapo_smart_controller_active_health_warnings'', ''issues'')
         or [] %}
@@ -88,8 +94,12 @@ views:
         %}
 
         {% if is_state(''binary_sensor.tapo_smart_controller_controller_health_problem'', ''on'')
-        %}{% for i in named %}{% set attention.list = attention.list + [{''text'': i.message | trim(''.''),
-        ''tone'': ''bad'' if i.severity == ''critical'' else ''warn''}] %}{% endfor %}
+        %}{% for i in named %}{% set attention.list = attention.list + [{''path'': ''bathrooms''
+        if i.module | default('''') in [''bathroom_fan'', ''towel_rail''] else (''lights-doors''
+        if i.module | default('''') in [''front_door_lock'', ''garage_door'', ''garage_unattended_close'']
+        or i.code | default('''') == ''light_not_responding'' else ''system''), ''text'': i.message
+        | trim(''.''), ''tone'': ''bad'' if i.severity == ''critical'' else ''warn''}] %}{% endfor
+        %}
 
         {% if named | count < issues | count or not issues %}{% set attention.list = attention.list
         + [{''text'': ''Tapo controller problem'', ''tone'': ''bad''}] %}{% endif %}{% endif %}
@@ -99,13 +109,15 @@ views:
         ''warn''}] %}{% endif %}
 
         {% if c in [''auth_locked'', ''unavailable''] %}{% set attention.list = attention.list +
-        [{''text'': ''Hot water cloud connection'', ''tone'': ''bad''}] %}{% endif %}
+        [{''path'': ''hot-water'', ''text'': ''Hot water cloud connection'', ''tone'': ''bad''}]
+        %}{% endif %}
 
-        {% if c in [''unknown'', ''none'', ''''] %}{% set attention.list = attention.list + [{''text'':
-        ''Hot water cloud status unknown'', ''tone'': ''warn''}] %}{% endif %}
+        {% if c in [''unknown'', ''none'', ''''] %}{% set attention.list = attention.list + [{''path'':
+        ''hot-water'', ''text'': ''Hot water cloud status unknown'', ''tone'': ''warn''}] %}{% endif
+        %}
 
-        {% if s in bad %}{% set attention.list = attention.list + [{''text'': ''Heating supervision
-        status unknown'', ''tone'': ''warn''}] %}{% endif %}
+        {% if s in bad %}{% set attention.list = attention.list + [{''path'': ''hot-water'', ''text'':
+        ''Heating supervision status unknown'', ''tone'': ''warn''}] %}{% endif %}
 
         {% set attention_groups = [{''title'': ''Needs attention'', ''rows'': [{''label'': ''Right
         now'', ''value'': ''Nothing needs attention'' if not attention.list else (attention.list
@@ -120,6 +132,17 @@ views:
       price: sensor.thermann_shadow_current_import_price
       next_change: sensor.thermann_shadow_next_tariff_change
       tank: sensor.thermann_shadow_bottom_temperature
+      age: sensor.thermann_shadow_status_age
+      mode: sensor.thermann_shadow_hot_water_operating_mode
+      control: sensor.thermann_shadow_automatic_control_state
+      fault: sensor.thermann_shadow_controller_fault
+      override: sensor.thermann_shadow_hot_water_override
+      boost: sensor.thermann_shadow_solar_boost_status
+      heater_mode: sensor.thermann_shadow_thermann_mode
+      target: sensor.thermann_shadow_thermann_target
+      element: sensor.thermann_shadow_hot_water_measured_element_state
+      tank_path: hot-water
+      tariff_path: energy
 - title: Energy
   path: energy
   type: panel
@@ -757,6 +780,8 @@ views:
         fan_status: sensor.tapo_smart_controller_main_bathroom_fan_status
         towel_status: sensor.tapo_smart_controller_main_bathroom_towel_rail_status
         towel_cancel: button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule
+        tariff: sensor.tapo_smart_controller_electricity_tariff_status
+        tariff_next: sensor.thermann_shadow_next_tariff_change
         history:
           hours: 24
           lanes:
@@ -812,6 +837,8 @@ views:
         fan_status: sensor.tapo_smart_controller_ensuite_fan_status
         towel_status: sensor.tapo_smart_controller_ensuite_towel_rail_status
         towel_cancel: button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule
+        tariff: sensor.tapo_smart_controller_electricity_tariff_status
+        tariff_next: sensor.thermann_shadow_next_tariff_change
         history:
           hours: 24
           lanes:
@@ -958,31 +985,35 @@ views:
           \ + [{'title': 'Previous acknowledged fault', 'collapsed': true, 'rows': [{'label': nice(ack_fault),\
           \ 'value': ack_time or none, 'tone': 'idle'}]}] %}\n{% endif %}\n{% set attention = namespace(list=[])\
           \ %}\n{% set health_groups = [] %}\n{% if has_fault %}{% set attention.list = attention.list\
-          \ + [{'text': 'Heating control problem', 'tone': 'bad'}] %}{% endif %}\n{% if fault in\
-          \ ['unknown', 'unavailable'] %}{% set attention.list = attention.list + [{'text': 'Heating\
-          \ controller status unknown', 'tone': 'warn'}] %}{% endif %}\n{% if s == 'fault_locked'\
-          \ and not has_fault %}{% set attention.list = attention.list + [{'text': 'Heating supervision\
-          \ fault locked', 'tone': 'bad'}] %}{% endif %}\n{% set issues = state_attr('sensor.tapo_smart_controller_active_health_warnings',\
+          \ + [{'path': 'hot-water', 'text': 'Heating control problem', 'tone': 'bad'}] %}{% endif\
+          \ %}\n{% if fault in ['unknown', 'unavailable'] %}{% set attention.list = attention.list\
+          \ + [{'path': 'hot-water', 'text': 'Heating controller status unknown', 'tone': 'warn'}]\
+          \ %}{% endif %}\n{% if s == 'fault_locked' and not has_fault %}{% set attention.list =\
+          \ attention.list + [{'path': 'hot-water', 'text': 'Heating supervision fault locked', 'tone':\
+          \ 'bad'}] %}{% endif %}\n{% set issues = state_attr('sensor.tapo_smart_controller_active_health_warnings',\
           \ 'issues') or [] %}\n{% set named = issues | selectattr('device', 'defined') | selectattr('device')\
           \ | list %}\n{% if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
-          \ 'on') %}{% for i in named %}{% set attention.list = attention.list + [{'text': i.message\
-          \ | trim('.'), 'tone': 'bad' if i.severity == 'critical' else 'warn'}] %}{% endfor %}\n\
-          {% if named | count < issues | count or not issues %}{% set attention.list = attention.list\
-          \ + [{'text': 'Tapo controller problem', 'tone': 'bad'}] %}{% endif %}{% endif %}\n{% if\
-          \ states('binary_sensor.tapo_smart_controller_controller_health_problem') in bad %}{% set\
-          \ attention.list = attention.list + [{'text': 'Tapo controller status unknown', 'tone':\
-          \ 'warn'}] %}{% endif %}\n{% if c in ['auth_locked', 'unavailable'] %}{% set attention.list\
-          \ = attention.list + [{'text': 'Hot water cloud connection', 'tone': 'bad'}] %}{% endif\
-          \ %}\n{% if c in ['unknown', 'none', ''] %}{% set attention.list = attention.list + [{'text':\
-          \ 'Hot water cloud status unknown', 'tone': 'warn'}] %}{% endif %}\n{% if s in bad %}{%\
-          \ set attention.list = attention.list + [{'text': 'Heating supervision status unknown',\
-          \ 'tone': 'warn'}] %}{% endif %}\n{% set attention_groups = [{'title': 'Needs attention',\
-          \ 'rows': [{'label': 'Right now', 'value': 'Nothing needs attention' if not attention.list\
-          \ else (attention.list | map(attribute='text') | join('; ')), 'tone': 'ok' if not attention.list\
-          \ else ('bad' if (attention.list | selectattr('tone', 'equalto', 'bad') | list) else 'warn')}]}]\
-          \ %}\n{{ {\n  'title': 'System status',\n  'icon': 'mdi:stethoscope',\n  'attention': attention.list,\n\
-          \  'groups': attention_groups + tw_groups + [\n    {'title': 'Tapo Smart Controller', 'rows':\
-          \ [\n      {'label': 'Health', 'value': ('Problem reported' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
+          \ 'on') %}{% for i in named %}{% set attention.list = attention.list + [{'path': 'bathrooms'\
+          \ if i.module | default('') in ['bathroom_fan', 'towel_rail'] else ('lights-doors' if i.module\
+          \ | default('') in ['front_door_lock', 'garage_door', 'garage_unattended_close'] or i.code\
+          \ | default('') == 'light_not_responding' else 'system'), 'text': i.message | trim('.'),\
+          \ 'tone': 'bad' if i.severity == 'critical' else 'warn'}] %}{% endfor %}\n{% if named |\
+          \ count < issues | count or not issues %}{% set attention.list = attention.list + [{'text':\
+          \ 'Tapo controller problem', 'tone': 'bad'}] %}{% endif %}{% endif %}\n{% if states('binary_sensor.tapo_smart_controller_controller_health_problem')\
+          \ in bad %}{% set attention.list = attention.list + [{'text': 'Tapo controller status unknown',\
+          \ 'tone': 'warn'}] %}{% endif %}\n{% if c in ['auth_locked', 'unavailable'] %}{% set attention.list\
+          \ = attention.list + [{'path': 'hot-water', 'text': 'Hot water cloud connection', 'tone':\
+          \ 'bad'}] %}{% endif %}\n{% if c in ['unknown', 'none', ''] %}{% set attention.list = attention.list\
+          \ + [{'path': 'hot-water', 'text': 'Hot water cloud status unknown', 'tone': 'warn'}] %}{%\
+          \ endif %}\n{% if s in bad %}{% set attention.list = attention.list + [{'path': 'hot-water',\
+          \ 'text': 'Heating supervision status unknown', 'tone': 'warn'}] %}{% endif %}\n{% set\
+          \ attention_groups = [{'title': 'Needs attention', 'rows': [{'label': 'Right now', 'value':\
+          \ 'Nothing needs attention' if not attention.list else (attention.list | map(attribute='text')\
+          \ | join('; ')), 'tone': 'ok' if not attention.list else ('bad' if (attention.list | selectattr('tone',\
+          \ 'equalto', 'bad') | list) else 'warn')}]}] %}\n{{ {\n  'title': 'System status',\n  'icon':\
+          \ 'mdi:stethoscope',\n  'attention': attention.list,\n  'groups': attention_groups + tw_groups\
+          \ + [\n    {'title': 'Tapo Smart Controller', 'rows': [\n      {'label': 'Health', 'value':\
+          \ ('Problem reported' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
           \ 'on') else ('No problems detected' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\
           \ 'off') else 'Unknown')) ~ ((' (' ~ w ~ ' active warnings)') if w not in bad else ''),\n\
           \       'tone': 'bad' if is_state('binary_sensor.tapo_smart_controller_controller_health_problem',\

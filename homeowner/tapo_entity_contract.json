@@ -1,6 +1,6 @@
 {
   "integration": "tapo_smart_controller",
-  "version": "0.4.0",
+  "version": "0.6.0",
   "note": "Entity IDs published for dashboards for the default two-bathroom setup (Main Bathroom, Ensuite). A different bathroom name changes only the name part. Verified against a real Home Assistant Core instance by tests/ha_compat/test_entity_contract.py.",
   "entities": {
     "sensor.tapo_smart_controller_main_bathroom_humidity": {
@@ -21,7 +21,7 @@
     },
     "sensor.tapo_smart_controller_main_bathroom_fan_status": {
       "name": "Main Bathroom Fan Status",
-      "purpose": "fan state; attributes: summary, control_origin, reason"
+      "purpose": "fan state; attributes: summary, control_origin, reason, bathroom_status, last_run (since 0.5.0)"
     },
     "binary_sensor.tapo_smart_controller_main_bathroom_shower_detected": {
       "name": "Main Bathroom Shower Detected",
@@ -69,7 +69,7 @@
     },
     "sensor.tapo_smart_controller_ensuite_fan_status": {
       "name": "Ensuite Fan Status",
-      "purpose": "fan state; attributes: summary, control_origin, reason"
+      "purpose": "fan state; attributes: summary, control_origin, reason, bathroom_status, last_run (since 0.5.0)"
     },
     "binary_sensor.tapo_smart_controller_ensuite_shower_detected": {
       "name": "Ensuite Shower Detected",
@@ -105,7 +105,7 @@
     },
     "sensor.tapo_smart_controller_active_health_warnings": {
       "name": "Active Health Warnings",
-      "purpose": "count of active warnings"
+      "purpose": "count of active warnings; attribute issues: message, severity, device (since 0.5.0)"
     },
     "binary_sensor.tapo_smart_controller_controller_health_problem": {
       "name": "Controller Health Problem",
@@ -157,11 +157,84 @@
     },
     "button.tapo_smart_controller_main_bathroom_towel_rail_cancel_drying_schedule": {
       "name": "Main Bathroom Towel Rail Cancel Drying Schedule",
-      "purpose": "cancel the towel rail's scheduled drying"
+      "purpose": "stop and clear any towel drying, running or waiting"
     },
     "button.tapo_smart_controller_ensuite_towel_rail_cancel_drying_schedule": {
       "name": "Ensuite Towel Rail Cancel Drying Schedule",
-      "purpose": "cancel the towel rail's scheduled drying"
+      "purpose": "stop and clear any towel drying, running or waiting"
     }
+  },
+  "household_note": "Present when the household automations are set up. Verified in a real Home Assistant by household/tests/run_household_tests.py.",
+  "household_entities": {
+    "sensor.tapo_smart_controller_lamps_automation": {
+      "name": "Lamps Automation",
+      "purpose": "lamp schedules and changes by hand"
+    },
+    "sensor.tapo_smart_controller_outside_lights_automation": {
+      "name": "Outside Lights Automation",
+      "purpose": "outside light schedules and changes by hand"
+    },
+    "sensor.tapo_smart_controller_toilet_light_automation": {
+      "name": "Toilet Light Automation",
+      "purpose": "toilet light schedules and changes by hand"
+    },
+    "sensor.tapo_smart_controller_door_alerts_automation": {
+      "name": "Door Alerts Automation",
+      "purpose": "door-left-open alerts"
+    }
+  },
+  "household_attributes": {
+    "every": [
+      "automation",
+      "enabled",
+      "schedules",
+      "modes",
+      "active_schedule",
+      "active_until",
+      "next_change",
+      "suspended",
+      "suspended_until",
+      "waiting_for_sun",
+      "blocked"
+    ],
+    "lights": [
+      "base",
+      "base_modes",
+      "delay_minutes",
+      "rule_on",
+      "rule_off",
+      "holds",
+      "lights"
+    ],
+    "doors": [
+      "doors",
+      "phone",
+      "phone_can_confirm",
+      "watch_rings",
+      "watch_until"
+    ],
+    "light": [
+      "entity_id",
+      "reason",
+      "off_at",
+      "problem",
+      "pending",
+      "override"
+    ],
+    "override": [
+      "on",
+      "hold",
+      "until",
+      "source",
+      "waiting_for_room"
+    ],
+    "door": [
+      "key",
+      "name",
+      "contact",
+      "delay_minutes",
+      "open_since",
+      "alert"
+    ]
   }
 }

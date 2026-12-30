@@ -134,14 +134,18 @@ test("horizontal rows keep power toggle separate from sliders, preserve role=swi
   assert.match(html, /input\[type=range\]:disabled\{[^}]*pointer-events:none/);
 });
 
-test("tapping toggles the light; moving the slider sets its brightness; an unavailable light is inert", () => {
+test("tapping switches the light the other way; moving the slider sets its brightness; an unavailable light is inert", async () => {
   const hass = homeWith({ "light.dim": light("Dimmable", "on", { brightness: 255 }), "light.gone": light("Gone", "unavailable") });
   const card = make(hass, { show_unavailable: true });
   assert.match(card.sr.innerHTML, /data-toggle="light.gone" disabled/);
-  card.sr.listeners.click({ target: { closest: () => ({ dataset: { toggle: "light.dim" }, disabled: false }) } });
-  card.sr.listeners.click({ target: { closest: () => ({ dataset: { toggle: "light.gone" }, disabled: true }) } });
+  mod.clearPending();
+  card.isConnected = true;
+  const press = (id, disabled) => ({ dataset: { toggle: id }, disabled, closest: () => null });
+  card.sr.listeners.click({ target: { closest: () => press("light.dim", false) } });
+  card.sr.listeners.click({ target: { closest: () => press("light.gone", true) } });
   card.sr.listeners.change({ target: { closest: () => ({ dataset: { brightness: "light.dim" }, value: "40" }) } });
-  assert.deepEqual(hass.calls, [["light", "toggle", { entity_id: "light.dim" }], ["light", "turn_on", { entity_id: "light.dim", brightness_pct: 40 }]]);
+  await new Promise((done) => setTimeout(done, 5));
+  assert.deepEqual(hass.calls, [["light", "turn_off", { entity_id: "light.dim" }], ["light", "turn_on", { entity_id: "light.dim", brightness_pct: 40 }]]);
 });
 
 test("pinned lights keep their order and names; names can be overridden", () => {
@@ -211,4 +215,13 @@ test("a plug's own settings are never offered as lamps, but a real lamp plug sti
   );
   const found = mod.discoverLights(hass, { discover: true });
   assert.deepEqual(found.candidates.map((c) => c.entityId), ["switch.garden_lamp_plug"]);
+});
+
+test("a card removed during a drag shows the light's state again when it returns", () => {
+  const hass = homeWith({ "light.dim": light("Dimmable", "on", { brightness: 255 }) });
+  const card = make(hass, {});
+  card._dragging = true;
+  card.disconnectedCallback();
+  card.hass = homeWith({ "light.dim": light("Dimmable", "on", { brightness: 51 }) });
+  assert.match(card.sr.innerHTML, /value="20"/);
 });

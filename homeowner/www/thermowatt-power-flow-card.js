@@ -401,6 +401,9 @@ export function scheduleText(tariff) {
   return `${head}${clock}. All other times${weekdays ? " and weekends" : ""} are off-peak.`;
 }
 
+/** Going forward, a time or date field has several stops of its own, and is always followed by a button of the same form. */
+const inParts = (el) => el?.type === "time" || el?.type === "date";
+
 /** Ask for one tariff change. Resolves to a validated record, or null. */
 /**
  * What every form on top of the page shares: Tab stays inside it, Escape and the Back button close only the form, and focus
@@ -432,6 +435,7 @@ function guardForm(holder, root, onClose) {
       event.stopPropagation();
       close();
     } else if (event.key === "Tab") {
+      if (inParts(root.activeElement) && !event.shiftKey) return;
       // one stop per group of choices, as the browser does it
       const all = [...root.querySelectorAll("button,select,input")].filter((el) => !el.disabled && el.getClientRects().length &&
         (el.type !== "radio" || el.checked || (!root.querySelector(`input[name="${el.name}"]:checked`) && el === root.querySelector(`input[name="${el.name}"]`))));
@@ -505,10 +509,7 @@ export function askTariff(initial) {
   });
 }
 
-/**
- * Today's and yesterday's import cost, export credit and net for the Home page, from the same statistics, buckets,
- * rates and `periodCost` as the Energy page.
- */
+/** Today's and yesterday's bill for the Home page, from the same statistics, prices and `billFor` as the Energy page. */
 export async function loadHouseCost(hass, config, now = Date.now()) {
   const timeZone = config.timezone || DEFAULT_TIMEZONE;
   const dayStart = startOfLocalDay(now, timeZone);
@@ -517,10 +518,9 @@ export async function loadHouseCost(hass, config, now = Date.now()) {
   const rates = resolveRates(hass.states || {}, tariff.config, now, timeZone);
   const house = await loadHouseBuckets(hass, config, yesterday, now);
   const period = (from, to) =>
-    periodCost({ importBuckets: house.import, exportBuckets: house.export, from, to, now, tariff: config.tariff, rates: rates.rates, exportRates: rates.exportRates, timeZone });
-  const tomorrow = shiftDay(now, 1, timeZone);
-  const supply = supplyCharge(tariff.config.daily_supply_charge, dayStart, tomorrow, now, timeZone);
-  return { today: period(dayStart, tomorrow), yesterday: period(yesterday, dayStart), rates, supply, tariffError: tariff.error, generatedAt: now, dayStart };
+    billFor({ importBuckets: house.import, exportBuckets: house.export, from, to, now, tariff: config.tariff, rates: rates.rates, exportRates: rates.exportRates, supplySchedule: tariff.config.daily_supply_charge, wholeHistory: false, timeZone });
+  const today = period(dayStart, shiftDay(now, 1, timeZone));
+  return { today, yesterday: period(yesterday, dayStart), rates, supply: today.supply, tariffError: tariff.error, generatedAt: now, dayStart };
 }
 
 /** Solar used directly today: the package figure, only while the package says its daily meters are complete. */
@@ -1118,6 +1118,10 @@ class ThermowattLightsCard extends BaseUi {
     this._render();
   }
 
+  disconnectedCallback() {
+    this._dragging = false; // a press that ends elsewhere must not leave the card waiting for it
+  }
+
   getCardSize() {
     return 3;
   }
@@ -1134,6 +1138,18 @@ class ThermowattLightsCard extends BaseUi {
     if (!this._config || !this._hass) return;
     const found = discoverLights(this._hass, this._config);
     const lights = found.lights;
+    const how = (l) => (isPending(l.entityId, JSON.stringify([l.state.state])) ? "Working…" : lightMode(this._hass, this._config.household, l.entityId, Date.now(), this._config.timezone)?.text || "");
+    if (this._dragging) return;
+    const readoutOf = (l) => {
+      const isOn = l.state.state === "on";
+      const pct = l.domain === "light" && isDimmable(l.state) ? brightnessPct(l.state) : null;
+      return [how(l) === "Auto" ? "" : how(l), isOn ? (pct === null ? "On" : `${pct}%`) : l.state.state === "off" ? "Off" : "Unavailable"].filter(Boolean).join(" · ");
+    };
+    // the words count down on their own: a new second must not replace a slider or button in use
+    for (const l of lights) {
+      const line = [...(this._root?.querySelectorAll?.("button[data-toggle]") || [])].find((b) => b.dataset.toggle === l.entityId)?.closest(".light")?.querySelector(".lt-s");
+      if (line && line.textContent !== readoutOf(l)) line.textContent = readoutOf(l);
+    }
     const key = JSON.stringify([this._config.all_off, found.unavailable, this._config.diagnostics ? [found.excluded, found.candidates] : 0, lights.map((l) => [l.entityId, l.name, l.state.state, l.state.attributes?.brightness, isDimmable(l.state)])]);
     if (key === this._key) return;
     this._key = key;
@@ -1155,8 +1171,14 @@ class ThermowattLightsCard extends BaseUi {
         const tile = event.target.closest("button[data-toggle]");
         if (!tile || tile.disabled) return;
         const id = tile.dataset.toggle;
-        if (validState(this._hass, id)) sendDashboardService(this, this._hass, id.startsWith("light.") ? "light" : "homeassistant", "toggle", { entity_id: id });
+        const name = tile.closest(".light")?.querySelector(".lt-n")?.textContent || id;
+        if (validState(this._hass, id)) runPlan(this, (hass) => lightPlan(hass, this._config.household, id, name));
       });
+      for (const [type, on] of [["pointerdown", true], ["pointerup", false], ["pointercancel", false]]) {
+        this._root.addEventListener(type, (event) => {
+          this._dragging = on && Boolean(event.target.closest?.("input[data-brightness]"));
+        });
+      }
       this._root.addEventListener("input", (event) => {
         const slider = event.target.closest("input[data-brightness]");
         if (!slider || slider.disabled) return;
@@ -1166,6 +1188,7 @@ class ThermowattLightsCard extends BaseUi {
         if (readout) readout.textContent = `${pct}%`;
       });
       this._root.addEventListener("change", (event) => {
+        this._dragging = false;
         const slider = event.target.closest("input[data-brightness]");
         if (slider && !slider.disabled && stateOf(this._hass, slider.dataset.brightness)?.state === "on") sendDashboardService(this, this._hass, "light", "turn_on", { entity_id: slider.dataset.brightness, brightness_pct: Number(slider.value) });
       });
@@ -1182,7 +1205,7 @@ class ThermowattLightsCard extends BaseUi {
       const canDim = l.domain === "light" && isDimmable(l.state);
       const pct = canDim ? brightnessPct(l.state) : null;
       const sliderVal = isOn ? (pct === null ? 100 : pct) : 0;
-      const readout = isOn ? (pct === null ? "On" : `${pct}%`) : s === "off" ? "Off" : "Unavailable";
+      const readout = readoutOf(l);
       const ariaState = isOn ? (pct === null ? "On" : `On, ${pct}%`) : s === "off" ? "Off" : "Unavailable";
       const sliderSlot = canDim
         ? `<div class="sl"><input type="range" min="${isOn ? 1 : 0}" max="100" value="${sliderVal}" style="--pct:${sliderVal}%" data-brightness="${escapeHtml(l.entityId)}" aria-label="${escapeHtml(l.name)} brightness"${isOn ? "" : " disabled"}></div>`
@@ -1288,20 +1311,6 @@ const niceText = (value) => {
   const text = String(value).replace(/_/g, " ").trim();
   return text ? text.charAt(0).toUpperCase() + text.slice(1).toLowerCase() : "";
 };
-/** The manual-fan button for one bathroom: run, cancel (with the minutes left) or inert. */
-export function fanButton(manualState, remainingSeconds, configuredMinutes, fanState) {
-  const manual = String(manualState || "").toLowerCase();
-  const fan = String(fanState || "").toLowerCase();
-  if (BAD_STATES.includes(manual) || BAD_STATES.includes(fan)) return { kind: "inert", label: "Fan unavailable" };
-  if (manual === "on") {
-    const seconds = Number(remainingSeconds);
-    const minutes = Number.isFinite(seconds) && seconds > 0 ? Math.max(1, Math.ceil(seconds / 60)) : null;
-    return { kind: "cancel", label: minutes === null ? "Cancel fan" : `Cancel fan — ${minutes} min left` };
-  }
-  const length = Number.isFinite(Number(configuredMinutes)) && Number(configuredMinutes) > 0 ? Math.round(Number(configuredMinutes)) : 20;
-  return { kind: "run", label: `Run fan — ${length} min` };
-}
-
 /** One bathroom's card: numbers, shower, the actual fan and towel-rail state, drying time left and the fan button. */
 export function bathroomModel(hass, b) {
   const num = (id, digits) => {
@@ -1314,7 +1323,6 @@ export function bathroomModel(hass, b) {
   const shower = validState(hass, b.shower);
   const fan = stateOf(hass, b.fan_running);
   const towel = stateOf(hass, b.towel_heating);
-  const manual = stateOf(hass, b.fan_switch);
   const drying = stateOf(hass, b.towel_remaining);
   const seconds = good(drying) ? Number(attrs(drying).remaining_seconds) : NaN;
   const dryingLeft =
@@ -1329,7 +1337,6 @@ export function bathroomModel(hass, b) {
     fanText: good(fan) && attrs(fan).summary ? attrs(fan).summary : "Status unknown",
     towelText: good(towel) && attrs(towel).summary ? attrs(towel).summary : "Status unknown",
     dryingLeft,
-    button: fanButton(manual && manual.state, attrs(manual).remaining_seconds, attrs(manual).configured_minutes, fan && fan.state),
   };
 }
 
@@ -1337,15 +1344,253 @@ export function bathroomModel(hass, b) {
  * Household control tiles. A tile shows the CONFIRMED state (the light itself, or the controller's observed relay),
  * never the tap that was just made. Looks: on | off | ok (closed) | wait | na (unavailable or unknown) | bad (fault).
  * ---------------------------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------------------------------
+ * What a tap means right now. One answer for the Home tiles, the Bathrooms page and the popups, worked out from the
+ * controller's confirmed states:
+ *   { label, hint, action }  - do it at once
+ *   { label, hint, ask }     - explain the consequence first; the options are the possible actions
+ *   { label, hint, explain } - nothing can be done here; say why
+ * ---------------------------------------------------------------------------------------------- */
+const CONTROLLER = "tapo_smart_controller";
 const isGood = (s) => Boolean(s) && !BAD_STATES.includes(String(s.state).toLowerCase());
 const attrsOf = (s) => (s && s.attributes) || {};
-const secondsLeft = (value) => (Number.isFinite(Number(value)) && Number(value) > 0 ? `${fmtDurationShort(Math.max(60, Number(value)))} left` : null);
+const positive = (value) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : null);
+const TO_BATHROOMS = { id: "page", label: "Open the Bathrooms page", path: "bathrooms" };
+const shortName = (name) => String(name).replace(/\s*bathroom$/i, "") || String(name);
 
-function lightTile(hass, light, household) {
-  const mode = lightMode(hass, household, light.entityId);
+/** A relay fault: the reason, and a way to try again that clears this one device's fault only. */
+const relayFault = (switchId, title, reason) => ({
+  title,
+  text: `${reason} Press the device's own switch: if it works, the controller can try again.`,
+  cancelLabel: "Close",
+  options: [{ id: "clear", label: "Checked: try again", action: { domain: CONTROLLER, service: "clear_fault", entity_id: switchId } }, TO_BATHROOMS],
+});
+
+/** Everything about a bathroom fan that a decision needs. */
+function fanFacts(hass, b) {
+  const running = stateOf(hass, b.fan_running);
+  const manual = stateOf(hass, b.fan_switch);
+  const statusState = stateOf(hass, b.fan_status);
+  const status = isGood(statusState) ? String(statusState.state) : "";
+  const s = attrsOf(statusState);
+  const seconds = positive(attrsOf(manual).remaining_seconds);
+  return {
+    fault: status === "fault_relay" ? "Relay fault" : status === "fault_sensor" ? "Sensor fault" : null,
+    known: isGood(running) && isGood(manual),
+    on: isGood(running) && running.state === "on",
+    timed: isGood(manual) && manual.state === "on",
+    left: seconds,
+    automatic: ["shower_active", "stabilizing"].includes(status), // in "cooldown" and "idle" it wants the fan off
+    status,
+    origin: attrsOf(running).control_origin,
+    moisture: s.moisture || "unknown",
+    rh: positive(s.current_rh),
+    excess: Number.isFinite(Number(s.excess_rh)) && s.excess_rh !== null ? Number(s.excess_rh) : null,
+    reason: s.reason || "",
+    minutes: Math.round(positive(isGood(stateOf(hass, b.fan_duration)) ? stateOf(hass, b.fan_duration).state : null) ?? positive(attrsOf(manual).configured_minutes) ?? 20),
+    signature: JSON.stringify([running?.state, manual?.state, status, seconds && Math.ceil(seconds / 60)]),
+  };
+}
+
+/** The controller's own view of the room, in words. */
+function moistureText(f) {
+  if (f.moisture === "settling" && f.timed) return "The room is almost dry."; // the timed run goes on
+  if (f.moisture === "elevated") {
+    const usual = f.rh !== null && f.excess !== null && f.excess >= 5 ? ` (${Math.round(f.rh)} %, usually about ${Math.round(f.rh - f.excess)} %)` : "";
+    return `The room is still damp${usual}. Stopping now leaves that moisture in the room, which encourages mould.`;
+  }
+  if (f.moisture === "settling") return "The room is almost dry. The fan will stop by itself in a few minutes.";
+  if (f.moisture === "normal") return "The room is dry.";
+  return "The controller has no current humidity reading, so it cannot tell whether the room is dry.";
+}
+
+export function fanPlan(hass, b) {
+  const f = fanFacts(hass, b);
+  const name = `${shortName(b.name)} fan`;
+  const base = { key: b.fan_switch, signature: f.signature };
+  const command = (service, data = {}) => ({ domain: CONTROLLER, service, entity_id: b.fan_switch, data: { entity_id: b.fan_switch, ...data } });
+  if (f.fault) {
+    const title = `${name}: ${f.fault.toLowerCase()}`;
+    const reason = f.reason || "The controller found a problem and keeps the fan off.";
+    if (f.fault === "Relay fault") return { ...base, label: f.fault, hint: "Tap for the reason", ask: relayFault(b.fan_switch, title, reason) };
+    return { ...base, label: f.fault, hint: "Tap for the reason", explain: { title, text: reason, options: [TO_BATHROOMS] } };
+  }
+  if (!f.known) {
+    return { ...base, label: "Fan unavailable", hint: "Tap for the reason", explain: { title: `${name} is unavailable`, text: "Home Assistant cannot reach the fan's relay, so nothing can be started or stopped here. Check that it has power and Wi-Fi. Its wall switch still works.", options: [] } };
+  }
+  if (!f.on && !f.timed) {
+    return { ...base, label: `Run fan · ${f.minutes} min`, hint: `Tap to run for ${f.minutes} minutes`, action: { domain: "switch", service: "turn_on", entity_id: b.fan_switch } };
+  }
+  const damp = f.moisture === "elevated";
+  const stop = { id: "stop", label: damp ? "Stop anyway" : "Stop the fan", tone: damp ? "bad" : "", action: command("stop_fan") };
+  const after = f.automatic ? " Once stopped, the fan stays off until the next shower." : "";
+  if (f.timed) {
+    const left = f.left === null ? null : Math.max(1, Math.ceil(f.left / 60));
+    const longer = [10, 30].filter((more) => (left ?? 0) + more <= 120).map((more) => ({ id: `more${more}`, label: `${more} min longer`, action: command("run_fan", { minutes: Math.max(5, (left ?? 0) + more) }) }));
+    const text = f.automatic
+      ? `The timed run${left === null ? "" : ` has ${left} min left and`} runs beside the automatic drying. ${moistureText(f)} Ending only the timed run lets the automatic drying carry on.${after}`
+      : `${left === null ? "A timed run is on" : `${left} min left`}. ${moistureText(f)}`;
+    return {
+      ...base,
+      label: left === null ? "Timed run" : `Timed run · ${left} min left`,
+      hint: "Tap to stop it or change the time",
+      ask: { title: name, text, cancelLabel: "Leave it running", options: [...(f.automatic ? [{ id: "end", label: "End timed run", action: { domain: "switch", service: "turn_off", entity_id: b.fan_switch } }] : []), stop, ...longer] },
+    };
+  }
+  const why = f.automatic
+    ? "The fan is removing shower moisture by itself."
+    : f.origin === "wall_switch"
+      ? "The fan was switched on by hand. It stops by itself after an hour."
+      : "The fan is running.";
+  return {
+    ...base,
+    label: "Stop fan",
+    hint: "Tap to stop it or add a timed run",
+    ask: { title: name, text: `${why} ${moistureText(f)}${after}`, cancelLabel: "Leave it running", options: [stop, { id: "timed", label: `Run at least ${f.minutes} min`, action: { domain: "switch", service: "turn_on", entity_id: b.fan_switch } }] },
+  };
+}
+
+/** Everything about a towel rail that a decision needs. */
+function towelFacts(hass, b) {
+  const heating = stateOf(hass, b.towel_heating);
+  const manual = stateOf(hass, b.towel_switch);
+  const remaining = stateOf(hass, b.towel_remaining);
+  const statusState = stateOf(hass, b.towel_status);
+  const status = isGood(statusState) ? String(statusState.state) : "";
+  const seconds = positive(isGood(remaining) ? attrsOf(remaining).remaining_seconds : attrsOf(heating).remaining_seconds);
+  const requested = isGood(manual) && manual.state === "on";
+  const offPeak = status === "waiting_off_peak" || Boolean(attrsOf(heating).waiting_for_off_peak || (isGood(remaining) && attrsOf(remaining).waiting_for_off_peak));
+  const blocked = status === "waiting_device_unavailable" ? "offline" : status === "waiting_tariff_unknown" ? "tariff" : null;
+  const on = isGood(heating) && heating.state === "on";
+  const mismatch = isGood(heating) && Boolean(attrsOf(heating).relay_mismatch);
+  return {
+    fault: status === "fault_relay" ? "Relay fault" : mismatch ? "Check the relay" : null,
+    reason: attrsOf(statusState).reason || attrsOf(heating).summary || "",
+    readable: isGood(heating),
+    known: isGood(heating) && isGood(manual),
+    on,
+    requested,
+    seconds,
+    time: seconds === null ? null : fmtDurationShort(Math.max(60, seconds)),
+    blocked,
+    offPeak: offPeak && !blocked,
+    queued: !on && (Boolean(blocked) || offPeak || requested || status.startsWith("waiting")),
+    signature: JSON.stringify([heating?.state, manual?.state, status, seconds && Math.ceil(seconds / 60)]),
+  };
+}
+
+export function towelPlan(hass, b, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  const f = towelFacts(hass, b);
+  const name = `${shortName(b.name)} towel rail`;
+  const base = { key: b.towel_switch, signature: f.signature };
+  if (f.fault) {
+    return { ...base, label: f.fault, hint: "Tap for the reason", ask: relayFault(b.towel_switch, `${name}: ${f.fault.toLowerCase()}`, f.reason || "The rail does not follow the controller.") };
+  }
+  const cancelButton = b.towel_cancel ? stateOf(hass, b.towel_cancel) : null;
+  // a button reads "unknown" until its first press: only "unavailable" or missing rules it out
+  const cancel = cancelButton && cancelButton.state !== "unavailable"
+    ? { domain: "button", service: "press", entity_id: b.towel_cancel }
+    : { domain: "switch", service: "turn_off", entity_id: b.towel_switch };
+  const next = Date.parse(validState(hass, b.tariff_next)?.state);
+  const tariff = validState(hass, b.tariff)?.state;
+  const starts = tariff === "peak" && Number.isFinite(next) && next > now ? ` at ${clockAt(next, timeZone)}` : "";
+  const amount = f.time ? `${f.time} of drying` : "One drying cycle";
+  if (f.known && f.on) {
+    return { ...base, label: "Stop drying", hint: "Tap to stop drying", ask: { title: `Stop the ${name}?`, text: `${f.time ? `${f.time} of drying is left. ` : ""}Stopping clears it: the rail stays off until the next shower or request.`, cancelLabel: "Keep drying", options: [{ id: "stop", label: "Stop drying", action: cancel }] } };
+  }
+  if (f.queued && (f.known || f.blocked)) {
+    const why = f.blocked === "offline"
+      ? "The rail's relay is offline, so it cannot heat. Drying starts when the relay is back."
+      : f.blocked === "tariff"
+        ? "The electricity tariff is not known, so the controller waits."
+        : `The controller only heats at the off-peak price, so it cannot start now. Drying starts by itself${starts || " when off-peak begins"}.`;
+    return { ...base, label: "Cancel queued drying", hint: f.offPeak ? "Waits for off-peak. Tap to cancel" : "Tap for the reason or to cancel", ask: { title: `${name}: drying is queued`, text: `${amount} is waiting. ${why}`, cancelLabel: "Keep it queued", options: [{ id: "cancel", label: "Cancel drying", action: cancel }] } };
+  }
+  if (!f.known) {
+    return { ...base, label: "Towel rail unavailable", hint: "Tap for the reason", explain: { title: `${name} is unavailable`, text: "Home Assistant cannot reach the rail's relay, so nothing can be started or stopped here. Check that it has power and Wi-Fi.", options: [] } };
+  }
+  const hours = positive(isGood(stateOf(hass, b.towel_duration)) ? stateOf(hass, b.towel_duration).state : null);
+  const label = `Dry towels${hours ? ` · ${hours % 1 ? hours.toFixed(1) : hours} h` : ""}`;
+  const start = { domain: "switch", service: "turn_on", entity_id: b.towel_switch };
+  if (tariff === "off_peak") return { ...base, label, hint: "Tap to start drying", action: start };
+  const why = !b.tariff ? "The rail only heats at the off-peak price. Outside off-peak times the drying is queued." : tariff === "peak" ? `Electricity is at the peak price now. Drying will be queued and starts by itself at off-peak${starts}.` : "The electricity tariff is not known now. Drying will be queued and starts once off-peak is confirmed.";
+  return { ...base, label, hint: "Tap to queue drying", ask: { title: `Queue the ${name}?`, text: why, cancelLabel: "Not now", options: [{ id: "queue", label: "Queue drying", action: start }] } };
+}
+
+/* A command that was sent and not yet seen in the device's state. The tile says so and ignores more taps, so a second
+ * tap can never send a second command or show a state that has not happened. */
+export const PENDING_MS = 12e3;
+const inFlight = new Map();
+export function isPending(key, signature, now = Date.now()) {
+  const item = inFlight.get(key);
+  if (!item) return false;
+  if (item.signature === signature && now < item.until) return true;
+  inFlight.delete(key);
+  return false;
+}
+export const clearPending = () => inFlight.clear();
+
+/** Show a short message the way Home Assistant does, and inside an open popup, which may lie on top of it. */
+const toast = (card, message, action) => {
+  openedSheet?.say?.(message);
+  card?.dispatchEvent?.(new CustomEvent("hass-notification", { detail: { message, ...(action ? { action, duration: 6000 } : {}) }, bubbles: true, composed: true }));
+};
+
+/** Carry out what a tap means now: at once, after a question, or only an explanation. */
+export async function runPlan(card, planOf) {
+  const plan = planOf(card._hass);
+  if (!plan || isPending(plan.key, plan.signature)) return false;
+  const question = plan.ask || plan.explain;
+  let action = plan.action;
+  if (question) {
+    const answer = await askChoice(question);
+    const chosen = answer === null ? null : question.options[answer];
+    if (!chosen || !card.isConnected) return false;
+    if (chosen.path) {
+      navigateTo(chosen.path);
+      return false;
+    }
+    // the same choice must still be offered, with what it means now; if it now says something else, ask again
+    const still = planOf(card._hass)?.ask?.options.find((option) => option.id === chosen.id);
+    if (still && still.label !== chosen.label) return runPlan(card, planOf);
+    action = still?.action;
+    if (!action) {
+      toast(card, "Nothing was changed: the device's state changed while the question was open.");
+      return false;
+    }
+  }
+  if (!action) return false;
+  const now = planOf(card._hass);
+  const sent = await runAction(card._hass, { ...action, key: now.key, signature: now.signature }, { card });
+  if (sent && plan.held) sayHeld(card, plan.held);
+  return sent;
+}
+
+/** After a light was switched by hand: say when automatic control resumes, and offer to change that. Nothing to confirm. */
+const holdWaits = new Map();
+async function sayHeld(card, { household, entityId, name, on }) {
+  const turn = (holdWaits.get(entityId) || 0) + 1;
+  holdWaits.set(entityId, turn); // a newer press on the same light is the one to talk about
+  for (let i = 0; i < 25; i += 1) {
+    await new Promise((done) => setTimeout(done, 300));
+    if (!card.isConnected || holdWaits.get(entityId) !== turn) return;
+    const found = automationFor(card._hass, household, entityId);
+    const held = found?.light.override;
+    if (!held || held.on !== on || held.source !== "dashboard") continue;
+    toast(card, `${name} stays ${on ? "on" : "off"} ${heldUntil(found.view, held, Date.now(), card._config?.timezone || DEFAULT_TIMEZONE)}.`, {
+      text: "Change",
+      action: () => card.isConnected && openSheet(card, { kind: "light", entityId, name, names: {}, household }),
+    });
+    return;
+  }
+}
+
+function lightTile(hass, light, household, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  const mode = lightMode(hass, household, light.entityId, now, timeZone);
   const on = light.state.state === "on";
   const off = light.state.state === "off";
   const pct = on && light.domain === "light" && isDimmable(light.state) ? brightnessPct(light.state) : null;
+  const plan = lightPlan(hass, household, light.entityId, light.name);
   return {
     id: light.entityId,
     name: light.name,
@@ -1354,71 +1599,60 @@ function lightTile(hass, light, household) {
     sub: [on ? (pct === null || (mode && pct === 100) ? "On" : `On · ${pct}%`) : off ? "Off" : "Unavailable", mode?.text].filter(Boolean).join(" · "),
     mode: mode?.kind || null,
     icon: on ? "mdi:lightbulb" : off ? "mdi:lightbulb-outline" : "mdi:lightbulb-question-outline",
-    action: on || off ? { domain: light.domain === "light" ? "light" : "homeassistant", service: "toggle", entity_id: light.entityId } : null,
-    hint: on ? "Tap to turn off" : off ? "Tap to turn on" : "",
+    plan,
+    hint: plan.hint,
   };
 }
 
-const FAN_ADD_CONFIRM = "The fan is already running by itself. Add a timed run as well? This does not switch the automatic fan off.";
-/** A fault is shown, never commanded: a tap only opens the Bathrooms page. */
-const faultTile = (tile, sub, icon) => ({ ...tile, action: null, nav: "bathrooms", hint: "Tap for the Bathrooms page", look: "bad", sub, icon });
-
-/** The bathroom fan: the observed relay, and the controller's own timed manual override as the only action. */
-function fanTile(hass, b, name) {
-  const running = stateOf(hass, b.fan_running);
-  const manual = stateOf(hass, b.fan_switch);
-  const status = isGood(stateOf(hass, b.fan_status)) ? String(stateOf(hass, b.fan_status).state) : "";
-  const tile = { id: `${b.name}:fan`, name: `${name} fan`, action: null, hint: "" };
-  const requested = isGood(manual) && manual.state === "on";
-  if (status === "fault_relay" || status === "fault_sensor") return faultTile(tile, status === "fault_relay" ? "Relay fault" : "Sensor fault", "mdi:fan-alert");
-  if (isGood(running) && isGood(manual)) {
-    tile.action = { domain: "switch", service: requested ? "turn_off" : "turn_on", entity_id: b.fan_switch };
-    tile.hint = requested ? "Tap to cancel the timed run" : "Tap for a timed run";
-    if (!requested && running.state === "on") {
-      tile.action = { ...tile.action, confirm: FAN_ADD_CONFIRM, confirm_label: "Start timed run" };
-      tile.hint = "Already running by itself. Tap to add a timed run";
-    }
-  }
-  if (!isGood(running)) return { ...tile, look: "na", sub: "Unavailable", icon: "mdi:fan-remove" };
-  if (running.state === "on") {
-    const left = requested ? secondsLeft(attrsOf(manual).remaining_seconds) : null;
-    const origin = attrsOf(running).control_origin;
-    const why = status === "shower_active" ? "Auto · shower" : status === "stabilizing" || status === "cooldown" ? "Auto · drying" : origin === "wall_switch" ? "Wall switch" : origin === "automatic" ? "Auto" : "On";
-    return { ...tile, look: "on", sub: requested ? ["Manual", left].filter(Boolean).join(" · ") : why, mode: requested ? "manual" : null, icon: "mdi:fan" };
-  }
-  return { ...tile, look: "off", sub: requested ? "Requested" : status === "max_runtime_stopped" ? "Stopped: max run" : "Off", icon: "mdi:fan-off" };
+/** One light, one direction. A household light goes through its automation, which decides how long the change lasts. */
+export function lightCommand(hass, household, entityId, on, extra = {}) {
+  const found = automationFor(hass, household, entityId);
+  if (found && !found.view.blocked) return { domain: CONTROLLER, service: "household_light", entity_id: entityId, data: { entity_id: [entityId], on, ...extra } };
+  const domain = entityId.startsWith("light.") ? "light" : "homeassistant";
+  return { domain, service: on ? "turn_on" : "turn_off", entity_id: entityId, data: { entity_id: entityId } };
 }
 
-/** The towel rail: observed heating, the controller's waiting reason, and its own drying cycle as the only action. */
-function towelTile(hass, b, name) {
-  const heating = stateOf(hass, b.towel_heating);
-  const manual = stateOf(hass, b.towel_switch);
-  const remaining = stateOf(hass, b.towel_remaining);
-  const status = isGood(stateOf(hass, b.towel_status)) ? String(stateOf(hass, b.towel_status).state) : "";
-  const tile = { id: `${b.name}:towel`, name: `${name} towel rail`, action: null, hint: "" };
-  const requested = isGood(manual) && manual.state === "on";
-  if (status === "fault_relay" || (isGood(heating) && attrsOf(heating).relay_mismatch)) return faultTile(tile, status === "fault_relay" ? "Relay fault" : "Check the relay", "mdi:alert");
-  if (isGood(heating) && isGood(manual)) {
-    tile.action = requested
-      ? { domain: "switch", service: "turn_off", entity_id: b.towel_switch }
-      : { domain: "switch", service: "turn_on", entity_id: b.towel_switch, confirm: TOWEL_CONFIRM, confirm_label: "Request drying" };
-    tile.hint = requested ? "Tap to cancel drying" : "Tap to request drying (off-peak only)";
+export function lightPlan(hass, household, entityId, name) {
+  const state = stateOf(hass, entityId)?.state;
+  const base = { key: entityId, signature: JSON.stringify([state]) };
+  if (state !== "on" && state !== "off") {
+    return { ...base, label: "Unavailable", hint: "Tap for the reason", explain: { title: `${name} is unavailable`, text: "Home Assistant cannot reach this light. Check that it has power and Wi-Fi: a lamp switched off at the wall or at its own switch disappears too.", options: [] } };
   }
-  if (!isGood(heating)) return { ...tile, look: "na", sub: "Unavailable", icon: "mdi:radiator-disabled" };
-  const seconds = Number(isGood(remaining) ? attrsOf(remaining).remaining_seconds : attrsOf(heating).remaining_seconds);
-  if (heating.state === "on") {
-    // "Auto" tells a tap apart: it requests a drying cycle, while a requested rail's tap cancels it
-    const time = Number.isFinite(seconds) && seconds > 0 ? fmtDurationShort(Math.max(60, seconds)) : null;
-    const sub = requested ? (time ? `Manual · ${time} left` : "Manual · heating") : time ? `Auto · ${time}` : "Auto · heating";
-    return { ...tile, look: "on", sub, mode: requested ? "manual" : null, icon: "mdi:radiator" };
+  const found = automationFor(hass, household, entityId);
+  const held = found && found.view.enabled && !found.view.blocked ? { household, entityId, name, on: state !== "on" } : null;
+  return { ...base, held, label: state === "on" ? "Turn off" : "Turn on", hint: state === "on" ? "Tap to turn off" : "Tap to turn on", action: lightCommand(hass, household, entityId, state !== "on") };
+}
+
+/** The bathroom fan: the observed relay, why it runs, and what a tap means now. */
+function fanTile(hass, b, name) {
+  const f = fanFacts(hass, b);
+  const plan = fanPlan(hass, b);
+  const tile = { id: `${b.name}:fan`, name: `${name} fan`, plan, hint: plan.hint };
+  if (f.fault) return { ...tile, look: "bad", sub: f.fault, icon: "mdi:fan-alert" };
+  if (!isGood(stateOf(hass, b.fan_running))) return { ...tile, look: "na", sub: "Unavailable", icon: "mdi:fan-remove" };
+  if (f.on) {
+    const why = f.status === "shower_active" ? "Auto · shower" : f.automatic ? "Auto · drying" : f.origin === "wall_switch" ? "Wall switch" : f.origin === "automatic" ? "Auto" : "On";
+    return { ...tile, look: "on", sub: f.timed ? ["Manual", f.left && `${fmtDurationShort(Math.max(60, f.left))} left`].filter(Boolean).join(" · ") : why, mode: f.timed ? "manual" : null, icon: "mdi:fan" };
   }
-  const waiting = status.startsWith("waiting") || Boolean(attrsOf(heating).waiting_for_off_peak || (isGood(remaining) && attrsOf(remaining).waiting_for_off_peak));
-  if (waiting || requested) {
-    const time = Number.isFinite(seconds) && seconds > 0 ? fmtDurationShort(Math.max(60, seconds)) : null;
-    const blocked = status === "waiting_device_unavailable" ? "rail offline" : status === "waiting_tariff_unknown" ? "tariff unknown" : null;
-    const why = blocked || time || (waiting ? "off-peak" : null);
-    return { ...tile, look: "wait", sub: why ? `Queued · ${why}` : "Requested", icon: "mdi:clock-outline", hint: `${waiting && !blocked ? "Waits for off-peak. " : ""}${tile.hint}` };
+  const sub = f.timed ? "Requested" : f.status === "max_runtime_stopped" ? "Stopped: max run" : f.status === "manual_off" ? "Stopped by hand" : "Off";
+  return { ...tile, look: "off", sub, mode: f.status === "manual_off" ? "manual" : null, icon: "mdi:fan-off" };
+}
+
+/** The towel rail: observed heating, what it waits for, and what a tap means now. */
+function towelTile(hass, b, name, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  const f = towelFacts(hass, b);
+  const plan = towelPlan(hass, b, now, timeZone);
+  const tile = { id: `${b.name}:towel`, name: `${name} towel rail`, plan, hint: plan.hint };
+  if (f.fault) return { ...tile, look: "bad", sub: f.fault, icon: "mdi:alert" };
+  if (f.on) {
+    const sub = f.requested ? (f.time ? `Manual · ${f.time} left` : "Manual · heating") : f.time ? `Auto · ${f.time}` : "Auto · heating";
+    return { ...tile, look: "on", sub, mode: f.requested ? "manual" : null, icon: "mdi:radiator" };
   }
+  if (f.queued && (f.readable || f.blocked)) {
+    const why = f.blocked === "offline" ? "rail offline" : f.blocked === "tariff" ? "tariff unknown" : f.time || (f.offPeak ? "off-peak" : null);
+    return { ...tile, look: "wait", sub: why ? `Queued · ${why}` : "Requested", icon: "mdi:clock-outline" };
+  }
+  if (!f.readable) return { ...tile, look: "na", sub: "Unavailable", icon: "mdi:radiator-disabled" };
   return { ...tile, look: "off", sub: "Off", icon: "mdi:radiator-off" };
 }
 
@@ -1439,85 +1673,34 @@ function doorTiles(hass, doors) {
   const frontTile =
     state === "off" ? { look: "ok", sub: "Closed", icon: "mdi:door-closed" } : state === "on" ? { look: "on", sub: "Open", icon: "mdi:door-open" } : { look: "na", sub: "Unknown", icon: "mdi:door" };
   return [
-    { id: "door:garage", name: "Garage door", action: null, hint: "Monitoring only", ...garageTile },
-    { id: "door:front", name: "Front door", action: null, hint: "Monitoring only", ...frontTile },
+    { id: "door:garage", name: "Garage door", hint: "Monitoring only", ...garageTile },
+    { id: "door:front", name: "Front door", hint: "Monitoring only", ...frontTile },
   ];
 }
 
 /* ------------------------------------------------------------------------------------------------
  * Device settings popup: one component for every device, opened from the Home tiles and the detail pages.
- * It is a view over what Home Assistant already has: the household automation package's helpers and timers,
- * and the Tapo Smart Controller's own switches, numbers and button. It stores nothing and runs no rules; a
- * control exists only when its entity exists, and an unavailable one is shown, disabled, never guessed.
+ * It is a view over what Home Assistant already has: the Tapo Smart Controller's household automation sensors, switches,
+ * numbers and services. It stores nothing and runs no rules; every schedule and manual change is decided there.
  * ---------------------------------------------------------------------------------------------- */
-const hh = (name) => {
-  const [domain, key] = name.split(".");
-  return `${domain}.household_${key}`;
-};
-export const HOUSEHOLD = Object.fromEntries(
-  Object.entries({
-    lamps_auto: "input_boolean.lamps_auto",
-    lamps_on_offset: "input_number.lamps_on_offset",
-    lamps_off_offset: "input_number.lamps_off_offset",
-    lamp_hours: "binary_sensor.lamp_hours",
-    outside_auto: "input_boolean.outside_auto",
-    outside_mode: "input_select.outside_hours_mode",
-    outside_start: "input_datetime.outside_start",
-    outside_end: "input_datetime.outside_end",
-    outside_hours: "binary_sensor.outside_light_hours",
-    outside_off_delay: "input_number.outside_off_delay",
-    outside_pause_minutes: "input_number.outside_override_minutes",
-    outside_off_timer: "timer.outside_off",
-    outside_pause_timer: "timer.outside_override",
-    toilet_auto: "input_boolean.toilet_auto",
-    toilet_night_on: "input_boolean.toilet_night_on",
-    toilet_off_delay: "input_number.toilet_off_delay",
-    toilet_pause_minutes: "input_number.toilet_override_minutes",
-    toilet_off_timer: "timer.toilet_off",
-    toilet_pause_timer: "timer.toilet_override",
-    door_alert: "input_boolean.door_alert",
-    door_alert_ring: "input_boolean.door_alert_ring",
-    door_alert_delay: "input_number.door_alert_delay",
-    // household package version 2 (with Tapo Smart Controller 0.5.0)
-    front_door_delay: "input_number.front_door_alert_delay",
-    garage_door_delay: "input_number.garage_door_alert_delay",
-    front_door_state: "input_text.front_door_alert_state",
-    garage_door_state: "input_text.garage_door_alert_state",
-    door_alert_all_day: "timer.door_alert_all_day",
-    toilet_hand_off: "input_boolean.toilet_hand_off",
-    toilet_night_ended: "input_boolean.toilet_night_ended",
-    front_light_hand_off: "input_boolean.front_light_hand_off",
-    garage_light_hand_off: "input_boolean.garage_light_hand_off",
-    door_alert_start: "input_datetime.door_alert_start",
-    door_alert_end: "input_datetime.door_alert_end",
-    door_alert_send_to: "input_text.door_alert_phone",
-  }).map(([key, id]) => [key, hh(id)])
-);
 const CONTROLLER_OPTIONS_PATH = "/config/integrations/integration/tapo_smart_controller";
+const LIGHT_AUTOMATIONS = ["lamps", "outside", "toilet"];
 
-/** Which of the household rules a light follows: lamp, outside, toilet, or none. */
-export function householdKind(household, entityId) {
-  if (!household) return null;
-  if ((household.lamps || []).includes(entityId)) return "lamp";
-  if ((household.outside || []).includes(entityId)) return "outside";
-  return household.toilet === entityId ? "toilet" : null;
+/** One household automation as the controller publishes it, or null. */
+export function householdView(hass, household, key) {
+  const state = household?.[key] ? stateOf(hass, household[key]) : null;
+  // the state is the schedule's name, which may be any word; only a sensor that is there has these attributes
+  return attrsOf(state).automation ? { ...state.attributes, key, text: String(state.state) } : null;
 }
 
-/** The helper that remembers a light was switched off by hand. The package names its two outside lights itself. */
-const HAND_OFF = {
-  "switch.front_door_light": HOUSEHOLD.front_light_hand_off,
-  "switch.garage_outside_lights": HOUSEHOLD.garage_light_hand_off,
-};
-function switchedOffByHand(hass, kind, entityId) {
-  const id = kind === "toilet" ? HOUSEHOLD.toilet_hand_off : kind === "outside" ? HAND_OFF[entityId] : null;
-  return Boolean(id) && stateOf(hass, id)?.state === "on" && stateOf(hass, entityId)?.state === "off";
-}
-
-/** Seconds left on a running Home Assistant timer, else null. */
-export function timerLeft(state, now = Date.now()) {
-  if (!state || state.state !== "active") return null;
-  const end = Date.parse(state.attributes?.finishes_at);
-  return Number.isFinite(end) ? Math.max(0, Math.round((end - now) / 1000)) : null;
+/** The household automation a light belongs to, and what it says about that light. */
+export function automationFor(hass, household, entityId) {
+  for (const key of LIGHT_AUTOMATIONS) {
+    const view = householdView(hass, household, key);
+    const light = view?.lights?.find((l) => l.entity_id === entityId);
+    if (light) return { view, light };
+  }
+  return null;
 }
 
 export function countdownText(seconds) {
@@ -1525,79 +1708,158 @@ export function countdownText(seconds) {
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
   return `${Math.floor(seconds / 3600)}h ${String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")}m`;
 }
-const shortLeft = (seconds) => (seconds < 60 ? `${seconds}s` : `${Math.ceil(seconds / 60)}m`);
+const shortLeft = (seconds) => (seconds < 60 ? `${seconds}s` : seconds < 5400 ? `${Math.ceil(seconds / 60)}m` : `${Math.round(seconds / 3600)}h`);
+/** Whole seconds until a moment, or null when there is none or it has passed. */
+export function secondsUntil(iso, now = Date.now()) {
+  const at = Date.parse(iso || "");
+  return Number.isFinite(at) && at > now ? Math.round((at - now) / 1000) : null;
+}
 
 /** A household clock time, "19:45", in the household's time zone. */
 export function clockAt(ms, timeZone = DEFAULT_TIMEZONE) {
   return new Date(ms).toLocaleTimeString("en-AU", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
-
-/** When the lamps next go on and off: the same sum as the package's "lamp hours" sensor, for display only. */
-export function lampSchedule(hass, now = Date.now()) {
-  const sun = stateOf(hass, "sun.sun");
-  const next = (eventAttr, offsetId) => {
-    const event = Date.parse(sun?.attributes?.[eventAttr]);
-    const offset = Number(validState(hass, offsetId)?.state);
-    if (!Number.isFinite(event) || !Number.isFinite(offset)) return null;
-    const at = event + offset * 60e3;
-    return [at - 86400e3, at, at + 86400e3].find((t) => t > now) ?? null;
-  };
-  return { on: next("next_setting", HOUSEHOLD.lamps_on_offset), off: next("next_rising", HOUSEHOLD.lamps_off_offset) };
+/** "19:45" today, otherwise with the weekday (or the date when it is further away). */
+export function whenAt(iso, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  const at = Date.parse(iso || "");
+  if (!Number.isFinite(at)) return null;
+  if (localDateKey(at, timeZone) === localDateKey(now, timeZone)) return clockAt(at, timeZone);
+  const far = at - now > 6 * 864e5;
+  return `${new Date(at).toLocaleDateString("en-AU", { timeZone, ...(far ? { day: "numeric", month: "short" } : { weekday: "short" }) })} ${clockAt(at, timeZone)}`;
 }
 
-/** Whether a household light is following its rule, was taken over by hand, or is counting down. */
-export function lightMode(hass, household, entityId, now = Date.now()) {
-  const kind = householdKind(household, entityId);
-  if (!kind) return null;
-  const is = (id, value) => stateOf(hass, id)?.state === value;
-  const light = stateOf(hass, entityId)?.state;
-  if (light !== "on" && light !== "off") return null;
-  if (kind === "lamp") {
-    const hours = stateOf(hass, HOUSEHOLD.lamp_hours)?.state;
-    if (!is(HOUSEHOLD.lamps_auto, "on") || (hours !== "on" && hours !== "off")) return null;
-    return hours === light ? { kind: "auto", text: "Auto" } : { kind: "manual", text: "Manual" };
+const MODE_TEXT = {
+  on: "On", off: "Off", motion: "On with movement", door: "On when a door opens", activity: "On with movement or a door",
+  leave: "Leave as it is", alert: "Phone and hub alarm", phone: "Phone only",
+};
+const FOLLOWS = ["motion", "door", "activity"]; // the modes that switch off again after a while
+const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+export function boundaryText(b) {
+  if (!b) return "—";
+  if (b.kind === "time") return b.at;
+  return b.offset ? `${Math.abs(b.offset)} min ${b.offset < 0 ? "before" : "after"} ${b.kind}` : b.kind;
+}
+export function daysText(days = []) {
+  const key = [...days].sort((x, y) => x - y).join();
+  return { "0,1,2,3,4,5,6": "every day", "0,1,2,3,4": "weekdays", "5,6": "weekends" }[key] || key.split(",").map((d) => DAY_NAMES[Number(d)]).join(", ");
+}
+export const scheduleLine = (s) => `${MODE_TEXT[s.mode] || s.mode}${s.delay_minutes === null || s.delay_minutes === undefined ? "" : `, off after ${s.delay_minutes} min`} · ${boundaryText(s.start)} to ${boundaryText(s.end)} · ${daysText(s.days)}`;
+
+/** When a change by hand ends, if that is a known moment. */
+const overrideEnd = (view, item) => item.until || (item.hold === "next_change" ? view.next_change?.at || null : null);
+
+/** When automatic control resumes after a change by hand, in words. */
+export function heldUntil(view, held, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  const end = overrideEnd(view, held);
+  if (end) return `until ${whenAt(end, now, timeZone)}`;
+  if (held.hold === "next_event") return held.waiting_for_room ? "until someone comes back to the empty room" : view.key === "toilet" ? "until the next visit" : "until the next movement or door";
+  return held.hold === "manual" ? "until you resume it" : "until the next schedule change";
+}
+
+/** Whether a household light follows its automation, was changed by hand, or is counting down. */
+export function lightMode(hass, household, entityId, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  const state = stateOf(hass, entityId)?.state;
+  const found = automationFor(hass, household, entityId);
+  if (!found || (state !== "on" && state !== "off") || found.view.blocked) return null;
+  const { view, light } = found;
+  if (light.problem) return { kind: "problem", text: "Not responding" };
+  if (!view.enabled) return null;
+  if (light.override) {
+    const end = overrideEnd(view, light.override);
+    const left = secondsUntil(end, now);
+    if (left === null) return { kind: "manual", text: light.override.hold === "manual" ? "Held by hand" : "By hand" };
+    return { kind: "manual", text: light.override.hold === "duration" ? `Manual ${shortLeft(left)}` : `Manual to ${whenAt(end, now, timeZone)}` };
   }
-  if (!is(HOUSEHOLD[`${kind}_auto`], "on")) return null;
-  if (switchedOffByHand(hass, kind, entityId)) return { kind: "manual", text: "By hand" };
-  const paused = timerLeft(stateOf(hass, HOUSEHOLD[`${kind}_pause_timer`]), now);
-  if (paused !== null) return { kind: "manual", text: `Manual ${shortLeft(paused)}` };
-  const off = timerLeft(stateOf(hass, HOUSEHOLD[`${kind}_off_timer`]), now);
-  if (off !== null && light === "on") return { kind: "timed", text: `Off in ${shortLeft(off)}` };
-  if (kind === "outside") return is(HOUSEHOLD.outside_hours, "on") ? { kind: "auto", text: "Auto" } : null;
-  return { kind: "auto", text: "Auto" };
+  const off = state === "on" ? secondsUntil(light.off_at, now) : null;
+  if (off !== null) return { kind: "timed", text: `Off in ${shortLeft(off)}` };
+  // paused schedules leave the light alone, or to what happens between schedules
+  if (view.suspended && view.base === "leave") return { kind: "paused", text: "Paused" };
+  const active = view.schedules.find((s) => s.id === view.active_schedule);
+  return { kind: "auto", text: active && (active.mode === "on" || active.mode === "off") ? "Scheduled" : "Auto" };
 }
 
 const unusable = (state) => !state || BAD_STATES.includes(String(state.state).toLowerCase());
 const call = (domain, service, data, extra = {}) => ({ domain, service, data, ...extra });
-
-/** Rows over helper entities: each is null (left out) when Home Assistant has no such entity. */
-function helperRows(hass) {
-  const row = (entityId, build) => {
-    const state = stateOf(hass, entityId);
-    return state ? { id: entityId, disabled: unusable(state), ...build(state) } : null;
-  };
-  return {
-    toggle: (id, label, hint) => row(id, (s) => ({ type: "switch", label, hint, on: s.state === "on", set: (on) => call("input_boolean", on ? "turn_on" : "turn_off", { entity_id: id }) })),
-    number: (id, label, describe, domain = "input_number") => row(id, (s) => {
-      const value = unusable(s) ? null : Number(s.state);
-      const step = Number(s.attributes?.step) || 1;
-      return { type: "stepper", label, value, step, min: Number(s.attributes?.min ?? 0), max: Number(s.attributes?.max ?? 100),
-        text: value === null ? "Unavailable" : describe(value), describe, set: (v) => call(domain, "set_value", { entity_id: id, value: v }) };
-    }),
-    time: (id, label) => row(id, (s) => ({ type: "time", label, value: unusable(s) ? "" : String(s.state).slice(0, 5), set: (v) => call("input_datetime", "set_datetime", { entity_id: id, time: `${v}:00` }) })),
-    select: (id, label, options) => row(id, (s) => {
-      const text = id.startsWith("input_text.");
-      // a text helper nobody has filled in reads "unknown" (or empty): a setting to choose, not a missing one
-      const unset = text && (s.state === "" || s.state === "unknown");
-      const bad = unusable(s) && !unset;
-      return { type: "select", label, disabled: bad, value: bad || unset ? "" : s.state, options: bad ? [["", "Unavailable"]] : options || (s.attributes?.options || []).map((o) => [o, o]), set: (v) => call(id.split(".")[0], text ? "set_value" : "select_option", text ? { entity_id: id, value: v } : { entity_id: id, option: v }) };
-    }),
-  };
-}
-
+const house = (service, data) => call(CONTROLLER, `household_${service}`, data);
 const info = (id, label, value, tone) => (value ? { type: "info", id, label, value, tone } : null);
 const section = (title, rows, note) => ({ title, note, rows: rows.filter(Boolean) });
-const NOT_INSTALLED = "Automatic settings appear here once the household automation package is installed.";
+const NOT_INSTALLED = "Automatic settings appear here once Tapo Smart Controller 0.6.0 or later is installed.";
+
+/** A stepper over one of the controller's number entities; left out when Home Assistant has no such entity. */
+function numberRow(hass, id, label, describe) {
+  const s = id ? stateOf(hass, id) : null;
+  if (!s) return null;
+  const value = unusable(s) ? null : Number(s.state);
+  return { type: "stepper", id, label, value, disabled: value === null, step: Number(s.attributes?.step) || 1, min: Number(s.attributes?.min ?? 0), max: Number(s.attributes?.max ?? 100), describe, set: (v) => call("number", "set_value", { entity_id: id, value: v }) };
+}
+
+const LENGTHS = [15, 30, 60, 120, 240, 480];
+const lengthText = (minutes) => (minutes % 60 ? `${minutes} minutes` : minutes === 60 ? "1 hour" : `${minutes / 60} hours`);
+const holdText = (view, hold) => ({
+  next_event: view.key === "toilet" ? "Until the next visit" : "Until the next movement or door",
+  next_change: "Until the next schedule change",
+  manual: "Until I resume it",
+})[hold];
+/** The ways a change by hand can last, as list choices: "next_event", "duration:30"... */
+function holdOptions(view, current) {
+  const kinds = view.holds.filter((h) => h !== "duration" && h !== "until").map((h) => [h, holdText(view, h)]);
+  const lengths = [...new Set([...LENGTHS, ...(current?.hold === "duration" && current.minutes ? [current.minutes] : [])])].sort((x, y) => x - y);
+  return [...kinds.filter(([h]) => h !== "manual"), ...lengths.map((m) => [`duration:${m}`, `For ${lengthText(m)}`]), ...kinds.filter(([h]) => h === "manual")];
+}
+const holdValue = (rule) => (rule.hold === "duration" ? `duration:${rule.minutes}` : rule.hold);
+const holdData = (value) => (value.startsWith("duration:") ? { hold: "duration", minutes: Number(value.slice(9)) } : { hold: value });
+
+/** The next time the clock shows `time`, as an instant. */
+export function nextClock(time, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  for (const day of [0, 1, 2]) {
+    const { at } = zoneInstant(localDateKey(shiftDay(now, day, timeZone), timeZone), time, timeZone);
+    if (at && at > now) return at;
+  }
+  return null;
+}
+
+/** Schedules, pausing them, and what comes next: the same for every household automation. */
+function scheduleSection(household, view, now, timeZone) {
+  const by = (id) => view.schedules.find((s) => s.id === id);
+  const active = by(view.active_schedule);
+  const next = view.next_change && by(view.next_change.schedule);
+  const at = whenAt(view.next_change?.at, now, timeZone);
+  const paused = view.suspended ? (view.suspended_until ? "timed" : "forever") : "";
+  const edit = (schedule, index) => async (card) => {
+    // the form stays open until the controller has taken the schedule, so a refusal costs no typing
+    const save = async (changed) => {
+      const now = householdView(card._hass, household, view.key)?.schedules.find((s) => s.id === schedule.id);
+      if (schedule.id && JSON.stringify(now) !== JSON.stringify(schedule)) return "This schedule was changed or deleted elsewhere meanwhile. Close this form and open it again.";
+      const command = house("save_schedule", { automation: view.key, schedule: changed });
+      try {
+        await card._hass.callService(command.domain, command.service, command.data);
+        return null;
+      } catch (err) {
+        return failureText(err);
+      }
+    };
+    const answer = await askSchedule({ schedule, modes: view.modes, first: index === 0, last: index === view.schedules.length - 1, save,
+      offWarning: view.doors ? "Switched off: during these hours nobody will be told when a door is left open, unless another schedule covers them." : "" });
+    if (!answer) return null;
+    if (answer.move) return house("move_schedule", { automation: view.key, schedule_id: schedule.id, direction: answer.move });
+    if (answer.remove) {
+      const lost = view.doors ? " During its hours nobody will be told when a door is left open, unless another schedule covers them." : "";
+      const sure = await askConfirm(`Delete the schedule “${schedule.name}”?${lost} This cannot be undone.`, { confirmLabel: "Delete schedule", cancelLabel: "Keep it", title: "Delete schedule" });
+      return sure && card.isConnected ? house("delete_schedule", { automation: view.key, schedule_id: schedule.id }) : null;
+    }
+    return null; // saved by the form
+  };
+  const rows = [
+    info("active", "Now", view.suspended ? "Schedules are paused" : active ? `${active.name}${at ? `, until ${at}` : ""}` : "No schedule applies", view.suspended ? "warn" : ""),
+    at && !view.suspended ? info("next", "Next change", `${at} · ${next ? next.name : "no schedule"}`) : null,
+    view.waiting_for_sun?.length ? info("sun", "Check this", "Sunrise and sunset are not known, so a schedule that uses them waits", "warn") : null,
+    ...view.schedules.map((s, i) => ({ type: "item", id: `schedule-${s.id}`, label: s.name, hint: scheduleLine(s), mark: !s.enabled ? "Off" : s.id === view.active_schedule ? "Now" : "", run: edit(s, i) })),
+    { type: "button", id: "add", label: "Add a schedule", run: edit({ name: "", mode: view.modes[0], start: { kind: "time", at: "18:00" }, end: { kind: "time", at: "22:00" }, days: [0, 1, 2, 3, 4, 5, 6], enabled: true }, null) },
+    { type: "select", id: "pause", label: "Pause schedules", value: paused, set: (v) => v === "timed" ? null : house("suspend", { automation: view.key, ...(v === "" ? { resume: true } : v === "forever" ? {} : { minutes: Number(v) }) }),
+      options: [["", "Not paused"], ...(paused === "timed" ? [["timed", `Until ${whenAt(view.suspended_until, now, timeZone)}`]] : []), ["60", "For 1 hour"], ["240", "For 4 hours"], ["1440", "For 1 day"], ["10080", "For 1 week"], ["forever", "Until I resume them"]] },
+  ];
+  return section("Schedules", rows, view.schedules.length > 1 ? "Where schedules overlap, the higher one in this list applies." : "");
+}
 
 function lightSheet(hass, request, now, timeZone) {
   const id = request.entityId;
@@ -1605,8 +1867,11 @@ function lightSheet(hass, request, now, timeZone) {
   const domain = id.split(".")[0];
   const on = state?.state === "on";
   const usable = on || state?.state === "off";
-  const service = domain === "light" || domain === "switch" ? domain : "homeassistant";
-  const rows = [{ type: "switch", id: "power", label: "Power", on, disabled: !usable, set: (next) => call(service, next ? "turn_on" : "turn_off", { entity_id: id }) }];
+  const command = (next, extra) => {
+    const c = lightCommand(hass, request.household, id, next, extra);
+    return call(c.domain, c.service, c.data);
+  };
+  const rows = [{ type: "switch", id: "power", label: "Power", on, disabled: !usable, set: (next) => command(next) }];
   const attrs = state?.attributes || {};
   const modes = attrs.supported_color_modes || [];
   if (domain === "light" && usable && isDimmable(state)) {
@@ -1623,61 +1888,40 @@ function lightSheet(hass, request, now, timeZone) {
     rows.push({ type: "swatches", id: "colour", label: "Colour", options: colours.map(([label, hue]) => ({ label, hue })), set: (i) => call("light", "turn_on", { entity_id: id, hs_color: [colours[i][1], 90] }) });
   }
   const sections = [section("", rows)];
-  const household = request.household;
-  const kind = householdKind(household, id);
-  const h = helperRows(hass);
-  const together = (ids) => (ids || []).map((x) => request.names?.[x] || stateOf(hass, x)?.attributes?.friendly_name || x).join(", ");
-  if (kind === "lamp") {
-    const offsetText = (event) => (v) => (v === 0 ? `At ${event}` : `${Math.abs(v)} min ${v < 0 ? "before" : "after"} ${event}`);
-    const next = lampSchedule(hass, now);
-    const auto = stateOf(hass, HOUSEHOLD.lamps_auto);
-    const built = [
-      h.toggle(HOUSEHOLD.lamps_auto, "Automatic schedule"),
-      h.number(HOUSEHOLD.lamps_on_offset, "Turn on", offsetText("sunset")),
-      h.number(HOUSEHOLD.lamps_off_offset, "Turn off", offsetText("sunrise")),
-      auto?.state === "on" ? info("next-on", "Next on", next.on && clockAt(next.on, timeZone)) : null,
-      auto?.state === "on" ? info("next-off", "Next off", next.off && clockAt(next.off, timeZone)) : null,
-    ];
-    sections.push(section("Schedule", built, auto ? `Shared by all lamps: ${together(household.lamps)}. A lamp changed by hand stays that way until the next on or off time.` : NOT_INSTALLED));
-  } else if (kind === "outside" || kind === "toilet") {
-    const auto = stateOf(hass, HOUSEHOLD[`${kind}_auto`]);
-    const paused = timerLeft(stateOf(hass, HOUSEHOLD[`${kind}_pause_timer`]), now);
-    const off = timerLeft(stateOf(hass, HOUSEHOLD[`${kind}_off_timer`]), now);
-    const automatic = auto?.state === "on";
-    const byHand = automatic && switchedOffByHand(hass, kind, id);
-    const status = !automatic ? [] : [
-      byHand ? info("hand-off", "Switched off by hand", kind === "toilet" ? "Works again once the room has been clear for 30 seconds" : "Works again at the next door opening or movement", "warn") : null,
-      kind === "toilet" && stateOf(hass, HOUSEHOLD.toilet_night_ended)?.state === "on" ? info("night-ended", "Stay on overnight", "Off until the next sunset: movement turns it on") : null,
-      paused === null ? null : info("paused", "Manual override", `Automatic resumes in ${countdownText(paused)}`, "warn"),
-      paused === null ? null : { type: "button", id: "resume", label: "Resume automatic now", call: call("timer", "cancel", { entity_id: HOUSEHOLD[`${kind}_pause_timer`] }) },
-      // the outside lights share one timer: only a light that is on is "switching off"
-      off === null || !on || paused !== null ? null : info("off-in", "Switching off in", countdownText(off)),
-    ];
-    const minutes = (v) => `${v} min`;
-    const pause = (v) => (v === 0 ? "No pause" : `${v} min`);
-    // since version 2 of the package the pause is only for a light switched ON by hand
-    const pauseLabel = stateOf(hass, HOUSEHOLD.toilet_hand_off) ? "Switched on by hand, stays on for" : "Manual override lasts";
-    const setTimes = stateOf(hass, HOUSEHOLD.outside_mode)?.state === "Set times";
-    const settings = kind === "outside"
-      ? [
-          h.toggle(HOUSEHOLD.outside_auto, "Automatic"),
-          h.select(HOUSEHOLD.outside_mode, "Works during"),
-          setTimes ? h.time(HOUSEHOLD.outside_start, "From") : null,
-          setTimes ? h.time(HOUSEHOLD.outside_end, "Until") : null,
-          h.number(HOUSEHOLD.outside_off_delay, "Turn off after all clear", minutes),
-          h.number(HOUSEHOLD.outside_pause_minutes, pauseLabel, pause),
-        ]
-      : [
-          h.toggle(HOUSEHOLD.toilet_auto, "Automatic"),
-          h.toggle(HOUSEHOLD.toilet_night_on, "Stay on overnight", "On from sunset to sunrise"),
-          h.number(HOUSEHOLD.toilet_off_delay, "Turn off after no motion", minutes),
-          h.number(HOUSEHOLD.toilet_pause_minutes, pauseLabel, pause),
-        ];
-    if (status.some(Boolean)) sections.push(section("Right now", status));
-    sections.push(section("Automatic", settings, auto ? (kind === "outside" ? `Shared by ${together(household.outside)}.` : "") : NOT_INSTALLED));
+  const found = automationFor(hass, request.household, id);
+  const mode = lightMode(hass, request.household, id, now, timeZone);
+  if (found?.view.blocked) sections.push(section("Automatic", [], found.view.blocked));
+  else if (found) {
+    const { view, light } = found;
+    const held = light.override;
+    const waits = held ? heldUntil(view, held, now, timeZone).replace(/^u/, "U") : null;
+    const off = on && !held ? secondsUntil(light.off_at, now) : null;
+    sections.push(section("Right now", [
+      light.problem ? info("problem", "Problem", light.problem, "warn") : null,
+      held ? info("held", `Switched ${held.on ? "on" : "off"} by hand`, waits, "warn") : info("why", "Automatic", view.enabled ? light.reason : "Switched off"),
+      off === null ? null : info("off-in", "Switching off in", countdownText(off)),
+      held ? { type: "button", id: "resume", label: "Resume automatic now", call: house("resume", { entity_id: [id] }) } : null,
+      usable && view.enabled ? { type: "select", id: "hold", placeholder: true, guard: on, label: on ? "Keep it on" : "Keep it off", value: "", options: [["", held ? "Change how long" : "Choose how long"], ...holdOptions(view)], set: (v) => command(on, holdData(v)) } : null,
+      usable && view.enabled ? { type: "time", id: "until", guard: on, label: on ? "Keep it on until" : "Keep it off until", value: held?.hold === "until" ? clockAt(Date.parse(held.until), timeZone) : "", set: (v) => {
+        const at = nextClock(v, Date.now(), timeZone);
+        return at ? command(on, { hold: "until", until: new Date(at).toISOString() }) : null;
+      } } : null,
+    ]));
+    sections.push(scheduleSection(request.household, view, now, timeZone));
+    const change = (data) => house("settings", { automation: view.key, ...data });
+    const together = view.lights.map((l) => request.names?.[l.entity_id] || attrsOf(stateOf(hass, l.entity_id)).friendly_name || l.entity_id).join(", ");
+    const follows = view.holds.includes("next_event");
+    sections.push(section("Automatic", [
+      { type: "switch", id: "enabled", label: "Automatic", on: view.enabled, set: (v) => change({ enabled: v }) },
+      { type: "select", id: "base", label: "Between schedules", value: view.base, options: view.base_modes.map((m) => [m, MODE_TEXT[m] || m]), set: (v) => change({ base: v }) },
+      follows ? { type: "stepper", id: "delay", label: "Turn off after all clear", value: view.delay_minutes, min: 0, max: 240, step: 1, describe: (v) => `${v} min`, set: (v) => change({ delay_minutes: v }) } : null,
+      { type: "select", id: "rule_on", label: "Switched on by hand", value: holdValue(view.rule_on), options: holdOptions(view, view.rule_on), set: (v) => change({ rule_on: holdData(v) }) },
+      { type: "select", id: "rule_off", label: "Switched off by hand", value: holdValue(view.rule_off), options: holdOptions(view, view.rule_off), set: (v) => change({ rule_off: holdData(v) }) },
+    ], view.lights.length > 1 ? `Schedules and these settings are shared by ${together}. A change by hand is for one light only.` : ""));
+  } else if (request.household && Object.keys(request.household).length && !LIGHT_AUTOMATIONS.some((key) => householdView(hass, request.household, key))) {
+    sections.push(section("Automatic", [], NOT_INSTALLED));
   }
   const pct = on && domain === "light" && isDimmable(state) ? brightnessPct(state) : null;
-  const mode = lightMode(hass, household, id, now);
   return {
     title: request.name,
     status: { text: [on ? "On" : state?.state === "off" ? "Off" : "Unavailable", pct === null ? "" : `${pct}%`, mode?.text || ""].filter(Boolean).join(" · "), tone: on ? "on" : usable ? "off" : "na" },
@@ -1685,130 +1929,223 @@ function lightSheet(hass, request, now, timeZone) {
   };
 }
 
-/** A bathroom device. Its actions are the very ones its Home tile has, confirmations included. */
-function bathroomSheet(hass, request) {
+const MOISTURE_TEXT = { elevated: "Still damp", settling: "Almost dry", normal: "Dry", unknown: "No current reading" };
+
+/** A bathroom device. Its button is the very one its Home tile has, question included. */
+function bathroomSheet(hass, request, now, timeZone) {
   const b = request.bathroom;
   const towel = request.kind === "towel";
-  const tile = (towel ? towelTile : fanTile)(hass, b, String(b.name).replace(/\s*bathroom$/i, "") || String(b.name));
+  const planOf = (h) => (towel ? towelPlan(h, b, Date.now(), timeZone) : fanPlan(h, b));
+  const tile = towel ? towelTile(hass, b, shortName(b.name), now, timeZone) : fanTile(hass, b, shortName(b.name));
   const observed = stateOf(hass, towel ? b.towel_heating : b.fan_running);
   const manual = stateOf(hass, towel ? b.towel_switch : b.fan_switch);
+  const f = towel ? towelFacts(hass, b) : fanFacts(hass, b);
   const summary = !unusable(observed) ? observed.attributes?.summary : null;
   const requested = !unusable(manual) && manual.state === "on";
-  const running = !unusable(observed) && observed.state === "on";
-  const remaining = towel ? stateOf(hass, b.towel_remaining) : manual;
-  const seconds = !unusable(remaining) ? Number(remaining.attributes?.remaining_seconds) : NaN;
-  const waiting = towel && Boolean(observed?.attributes?.waiting_for_off_peak || remaining?.attributes?.waiting_for_off_peak);
-  const action = tile.action;
-  const h = helperRows(hass);
-  const durationId = towel ? b.towel_duration : b.fan_duration;
-  // a button reads "unknown" until its first press: only "unavailable" or missing rules it out
-  const button = towel && b.towel_cancel ? stateOf(hass, b.towel_cancel) : null;
-  // not beside "Cancel drying", which already stops the request in hand
-  const cancelSchedule = Boolean(button) && button.state !== "unavailable" && action?.service !== "turn_off" && (waiting || seconds > 0);
-  const now = [
-    info("summary", "Status", summary || (unusable(observed) ? "Unavailable" : running ? "Running" : "Off"), unusable(observed) ? "na" : ""),
-    info("mode", "Control", unusable(manual) ? "Unknown" : requested ? "Manual request" : unusable(observed) ? "Unknown" : running && observed.attributes?.control_origin === "wall_switch" ? "Wall switch" : "Automatic"),
-    Number.isFinite(seconds) && seconds > 0 ? info("left", towel ? "Drying time left" : "Manual time left", `${countdownText(Math.round(seconds))}${waiting ? " · waits for off-peak" : ""}`) : null,
-    action
-      ? { type: "button", id: "action", label: action.service === "turn_off" ? (towel ? "Cancel drying" : "Cancel timed run") : towel ? "Request drying" : "Run fan now", call: call(action.domain, action.service, { entity_id: action.entity_id }, { confirm: action.confirm, confirm_label: action.confirm_label }) }
-      : null,
-    cancelSchedule
-      ? { type: "button", id: "cancel-schedule", label: "Stop drying", call: call("button", "press", { entity_id: b.towel_cancel }, { confirm: STOP_DRYING_CONFIRM, confirm_label: "Stop drying" }) }
-      : null,
-  ];
-  const settings = [
-    durationId
-      ? h.number(durationId, towel ? "Drying length" : "Manual run length", towel ? (v) => `${v} h` : (v) => `${v} min`, "number")
-      : null,
+  const seconds = towel ? f.seconds : f.left;
+  const busy = isPending(tile.plan.key, tile.plan.signature, now);
+  const rows = [
+    info("summary", "Status", summary || (unusable(observed) ? "Unavailable" : f.on ? "Running" : "Off"), unusable(observed) ? "na" : ""),
+    info("mode", "Control", unusable(manual) ? "Unknown" : requested ? "Manual request" : unusable(observed) ? "Unknown" : !towel && f.on && f.origin === "wall_switch" ? "Wall switch" : "Automatic"),
+    towel ? null : info("moisture", "Room", MOISTURE_TEXT[f.moisture] || MOISTURE_TEXT.unknown, f.moisture === "elevated" ? "warn" : f.moisture === "unknown" ? "na" : ""),
+    seconds ? info("left", towel ? "Drying time left" : "Manual time left", `${countdownText(Math.round(seconds))}${towel && f.offPeak ? " · waits for off-peak" : ""}`) : null,
+    { type: "button", id: "action", label: busy ? "Working…" : tile.plan.label, disabled: busy, planOf, run: (card) => runPlan(card, planOf) },
   ];
   return {
     title: tile.name,
     status: { text: tile.sub, tone: tile.look === "on" ? "on" : tile.look === "na" ? "na" : tile.look === "bad" ? "bad" : "off" },
     sections: [
-      section("", now),
-      section("Settings", settings, towel ? "Drying runs in off-peak times. The controller keeps its own safety limits." : "The fan also runs by itself after a shower."),
+      section("", rows),
+      section("Settings", [
+        towel ? numberRow(hass, b.towel_duration, "Drying length", (v) => `${v} h`) : numberRow(hass, b.fan_duration, "Manual run length", (v) => `${v} min`),
+      ], towel ? "Drying runs in off-peak times only. The controller keeps its own safety limits." : "The fan also runs by itself after a shower."),
       section("", [{ type: "link", id: "options", label: "All automatic settings (Tapo Smart Controller)", path: CONTROLLER_OPTIONS_PATH }]),
     ],
   };
 }
 
-/** What became of the alert for one door, from the package's stored "covers until|times sent|when|result". */
-export function doorAlertText(value) {
-  const [, , , result] = String(value || "").split("|");
+/** What became of the last alert for one door, as the controller recorded it. */
+export function doorAlertText(result) {
   return { waiting: "Sent, waiting for the phone", confirmed: "Received by the phone", unconfirmed: "Sent, but the phone has not confirmed it", sent: "Sent" }[result] || null;
 }
 
-function doorSheet(hass, request, now = Date.now()) {
+function doorSheet(hass, request, now, timeZone) {
   const doors = doorTiles(hass, request.doors);
   const one = request.door ? doors.find((t) => t.id === `door:${request.door}`) : null;
   const tone = (looks) => (looks.every((look) => look === "ok") ? "ok" : looks.includes("on") ? "on" : "na");
-  const h = helperRows(hass);
-  const notify = Object.keys(hass.services?.notify || {}).filter((n) => n === "persistent_notification" || n.startsWith("mobile_app_"));
-  // Read exactly as the package reads it: outer spaces and tabs do not count, and only notify.<name> can be used.
-  const saved = stateOf(hass, HOUSEHOLD.door_alert_send_to);
-  const text = unusable(saved) ? "" : String(saved.state).trim();
-  const current = /^notify\.[a-z0-9_]+$/.test(text) ? text : "";
-  const nameOf = (service) => {
-    const short = service.replace(/^notify\./, "");
-    return short === "persistent_notification" ? "Home Assistant notification" : `Phone: ${short.replace(/^mobile_app_/, "").replace(/_/g, " ")}`;
-  };
-  const targets = [...new Set([...notify.map((n) => `notify.${n}`), ...(current ? [current] : [])])];
-  const installed = Boolean(stateOf(hass, HOUSEHOLD.door_alert));
-  const split = stateOf(hass, HOUSEHOLD.front_door_delay) || stateOf(hass, HOUSEHOLD.garage_door_delay);
-  const after = (v) => (v === 0 ? "At once" : `${v} min`);
-  const allDay = stateOf(hass, HOUSEHOLD.door_alert_all_day);
-  const allDayLeft = timerLeft(allDay, now);
-  // Home Assistant only logs a message to a phone that does not exist, so say it here
-  const problem = text && !current
-    ? "The saved phone cannot be used, so alerts appear only inside Home Assistant. Choose another"
-    : current && !hass.services?.notify?.[current.slice(7)]
-      ? "Home Assistant has no such phone. Choose another"
-      : null;
-  const sendTo = h.select(HOUSEHOLD.door_alert_send_to, "Send to", [...(current ? [] : [["", "Not set"]]), ...targets.map((t) => [t, nameOf(t)])]);
-  const sent = (key, label) => info(`sent-${key}`, label, doorAlertText(stateOf(hass, HOUSEHOLD[`${key}_door_state`])?.state), /unconfirmed$/.test(stateOf(hass, HOUSEHOLD[`${key}_door_state`])?.state || "") ? "warn" : "");
-  const rows = [
-    sent("front", "Front door alert"),
-    sent("garage", "Garage door alert"),
-    h.toggle(HOUSEHOLD.door_alert, "Alert when left open"),
-    h.time(HOUSEHOLD.door_alert_start, "From"),
-    h.time(HOUSEHOLD.door_alert_end, "Until"),
-    ...(split
-      ? [h.number(HOUSEHOLD.front_door_delay, "Front door: alert after", after), h.number(HOUSEHOLD.garage_door_delay, "Garage door: alert after", after)]
-      : [h.number(HOUSEHOLD.door_alert_delay, "Alert after open for", (v) => `${v} min`)]),
-    allDay
-      ? { type: "switch", id: HOUSEHOLD.door_alert_all_day, label: "24-hour monitoring", disabled: unusable(allDay), on: allDayLeft !== null,
-          hint: allDayLeft === null ? "Alert at any time of day, ends by itself" : `Ends in ${countdownText(allDayLeft)}`,
-          set: (on) => call("timer", on ? "start" : "cancel", { entity_id: HOUSEHOLD.door_alert_all_day }) }
-      : null,
-    h.toggle(HOUSEHOLD.door_alert_ring, "Sound the hub alarm"),
-    // with nothing saved the box says so, rather than showing the first choice as if it were in use
-    sendTo && { ...sendTo, value: current },
-    problem ? info("target", "Check this", problem, "warn") : null,
-  ];
+  const view = householdView(hass, request.household, "doors");
+  const sections = [section("", [], "Monitoring only: there is no open, close or lock control here.")];
+  if (!view) sections.push(section("Door left open alert", [], NOT_INSTALLED));
+  else if (view.blocked) sections.push(section("Door left open alert", [], view.blocked));
+  else {
+    const change = (data) => house("settings", { automation: "doors", ...data });
+    const lose = (command, title, label) => ({ ...command, confirm_title: title, confirm: `Nobody will be told when a door is left open${title.startsWith("Pause") ? " until the pause ends" : ""}: no phone message and no hub alarm.${secondsUntil(view.watch_until, now) === null ? "" : " 24-hour monitoring goes on until it ends."}`, confirm_label: label, cancel_label: "Keep the alerts" });
+    const notify = Object.keys(hass.services?.notify || {}).filter((n) => n === "persistent_notification" || n.startsWith("mobile_app_"));
+    const nameOf = (service) => {
+      const short = service.replace(/^notify\./, "");
+      return short === "persistent_notification" ? "Home Assistant notification" : `Phone: ${short.replace(/^mobile_app_/, "").replace(/_/g, " ")}`;
+    };
+    const current = view.phone || "";
+    const targets = [...new Set([...notify.map((n) => `notify.${n}`), ...(current ? [current] : [])])];
+    // Home Assistant only logs a message to a phone that does not exist, so say it here
+    const missing = current && !hass.services?.notify?.[current.slice(7)];
+    const watching = secondsUntil(view.watch_until, now);
+    const after = (v) => (v === 0 ? "At once" : `${v} min`);
+    sections.push(section("Door left open alert", [
+      ...view.doors.map((d) => info(`sent-${d.key}`, `${d.name} alert`, doorAlertText(d.alert?.result), d.alert?.result === "unconfirmed" ? "warn" : "")),
+      { type: "switch", id: "enabled", label: "Alert when left open", on: view.enabled, set: (v) => (v ? change({ enabled: true }) : lose(change({ enabled: false }), "Turn door alerts off?", "Turn alerts off")) },
+      ...view.doors.map((d) => ({ type: "stepper", id: `delay-${d.key}`, label: `${d.name}: alert after`, value: d.delay_minutes, min: 0, max: 120, step: 1, describe: after, set: (v) => change({ delays: { [d.key]: v } }) })),
+      { type: "switch", id: "watch", label: "24-hour monitoring", on: watching !== null, hint: watching === null ? "Alert at any time of day, ends by itself" : `Ends in ${countdownText(watching)}`, set: (v) => house("watch_doors", { on: v }) },
+      view.modes.includes("alert") ? { type: "switch", id: "rings", label: "Ring the hub for 24-hour monitoring", hint: "Outside the schedules. Each schedule has its own choice", on: view.watch_rings, set: (v) => change({ watch_rings: v }) } : null,
+      { type: "select", id: "phone", label: "Send to", value: current, options: [...(current ? [] : [["", "Not set"]]), ...targets.map((t) => [t, nameOf(t)])], set: (v) => change({ phone: v }) },
+      missing ? info("target", "Check this", "Home Assistant has no such phone. Choose another", "warn") : !current ? info("target", "Check this", "No phone is chosen, so alerts appear only inside Home Assistant", "warn") : null,
+    ], "The hub rings once for each alert, in schedules that include the alarm."));
+    const schedules = scheduleSection(request.household, view, now, timeZone);
+    const pause = schedules.rows.find((row) => row.id === "pause");
+    const plain = pause.set;
+    pause.set = (v) => (v && plain(v) ? lose(plain(v), "Pause door alerts?", "Pause alerts") : plain(v));
+    sections.push(schedules);
+  }
+  sections.push(section("", [
+    ...(one ? [{ type: "link", id: "history", label: "Door history", path: request.doors.path || "lights-doors" }] : []),
+    { type: "link", id: "options", label: "Controller door alerts (Tapo Smart Controller)", path: CONTROLLER_OPTIONS_PATH },
+  ]));
   return {
     title: one ? one.name : "Door alerts",
     status: { text: one ? one.sub : doors.map((t) => `${t.name}: ${t.sub}`).join(" · "), tone: tone((one ? [one] : doors).map((t) => t.look)) },
-    sections: [
-      section("", [], "Monitoring only: there is no open, close or lock control here."),
-      section("Door left open alert", rows, !installed ? NOT_INSTALLED : split ? "Hours, alarm and phone are shared by both doors. The hub rings once for each alert." : "Shared by both doors. Tapo Smart Controller's own door alerts are separate."),
-      section("", [
-        ...(one ? [{ type: "link", id: "history", label: "Door history", path: request.doors.path || "lights-doors" }] : []),
-        { type: "link", id: "options", label: "Controller door alerts (Tapo Smart Controller)", path: CONTROLLER_OPTIONS_PATH },
-      ]),
-    ],
+    sections,
   };
+}
+
+/** What to know about a period that follows the sun. The controller counts it by the day of that sunrise or sunset. */
+export function sunNote({ kind, offset = 0 }) {
+  const seasons = "Sunrise and sunset move with the seasons.";
+  if (kind === "sunrise" && offset <= -270) return `${seasons} The days are those of the sunrise: in summer this can begin late the evening before.`;
+  if (kind === "sunset" && offset >= 180) return `${seasons} The days are those of the sunset: this can begin after midnight.`;
+  return seasons;
+}
+
+/** The form for one schedule. `save` stores it and answers with a reason when it was refused. Resolves to { schedule }, { move: "up" | "down" }, { remove: true } or null. */
+export function askSchedule({ schedule, modes, first = true, last = true, save = async () => null, offWarning = "" }) {
+  if (confirmationOpen || typeof document === "undefined" || !document.body?.appendChild) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const host = document.createElement("div");
+    host.setAttribute("data-tw-schedule", "");
+    const root = host.attachShadow({ mode: "open" });
+    const pick = (name, options, value) => `<select name="${name}">${options.map(([v, text]) => `<option value="${escapeHtml(v)}"${v === value ? " selected" : ""}>${escapeHtml(text)}</option>`).join("")}</select>`;
+    const side = (key, label) => {
+      const b = schedule[key];
+      return `<fieldset data-side="${key}"><legend>${label}</legend>${pick(`${key}_kind`, [["time", "Set time"], ["sunset", "Sunset"], ["sunrise", "Sunrise"]], b.kind)}
+        <label data-for="time">Time<input name="${key}_at" type="time" value="${b.kind === "time" ? b.at : key === "start" ? "18:00" : "22:00"}"></label>
+        <label data-for="sun">Minutes before (−) or after<input name="${key}_offset" type="number" min="-360" max="360" step="5" value="${b.offset || 0}"></label></fieldset>`;
+    };
+    root.innerHTML = `<style>
+      .back{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:12px;font-family:var(--paper-font-body1_-_font-family,Roboto,system-ui,sans-serif)}
+      form{max-width:460px;width:100%;box-sizing:border-box;max-height:100%;overflow:auto;background:var(--card-background-color,#1c1c1c);color:var(--primary-text-color,#e1e1e1);border-radius:16px;padding:16px 20px;border:1px solid var(--divider-color,#444);display:flex;flex-direction:column;gap:12px}
+      h2,p{margin:0}h2{font-size:18px;font-weight:600}
+      p{font-size:13.5px;line-height:1.4;color:var(--secondary-text-color,#aaa)}p[role=alert]{color:var(--error-color,#ff8a80)}
+      label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--secondary-text-color,#aaa)}
+      fieldset{border:0;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px;align-items:end;min-width:0}
+      legend{padding:0 0 4px;font-size:13px;color:var(--secondary-text-color,#aaa)}
+      input:not([type=checkbox]),select{width:100%;min-width:0;min-height:48px;box-sizing:border-box;padding:0 10px;border-radius:10px;border:1px solid var(--divider-color,#555);background:var(--card-background-color,#1c1c1c);color:var(--primary-text-color,#e1e1e1);font:inherit;font-size:16px;color-scheme:dark light}
+      .days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+      .days label{position:relative;align-items:center;justify-content:center;min-height:48px;border-radius:10px;border:1px solid var(--divider-color,#555);font-size:14px;cursor:pointer}
+      .days input,.use input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0;cursor:pointer}
+      .days label:has(:checked){background:#ffc107;border-color:#ffc107;color:#1d1500;font-weight:600}
+      .use{position:relative;flex-direction:row;align-items:center;justify-content:space-between;min-height:48px;font-size:15.5px;color:var(--primary-text-color,#e1e1e1)}
+      .use b{padding:6px 14px;border-radius:999px;border:1px solid var(--divider-color,#555);font-weight:600}.use b::before{content:"Off"}.use:has(:checked) b{background:#ffc107;color:#1d1500;border-color:#ffc107}.use:has(:checked) b::before{content:"On"}
+      .btns{display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end}.btns.more{justify-content:flex-start}
+      button{all:unset;box-sizing:border-box;cursor:pointer;min-height:48px;padding:0 16px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;font-size:15px;font-weight:600;background:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 10%,transparent)}
+      button[type=submit]{background:var(--primary-color,#03a9f4);color:var(--text-primary-color,#fff)}button.bad{color:var(--error-color,#ff8a80)}
+      [hidden]{display:none!important}
+      :focus-visible,label:has(:focus-visible){outline:3px solid var(--primary-color,#03a9f4);outline-offset:2px}
+    </style><div class="back"><form role="dialog" aria-modal="true" aria-label="Schedule" novalidate>
+      <h2>${schedule.id ? "Change schedule" : "Add a schedule"}</h2>
+      <label>Name<input name="name" type="text" maxlength="40" autocomplete="off" value="${escapeHtml(schedule.name)}"></label>
+      <label>What should happen${pick("mode", modes.map((m) => [m, MODE_TEXT[m] || m]), schedule.mode)}</label>
+      <label data-delay>Turn off after all clear, minutes (empty: the usual delay)<input name="delay" type="number" min="0" max="240" step="1" inputmode="numeric" value="${schedule.delay_minutes ?? ""}"></label>
+      ${side("start", "From")}${side("end", "Until")}
+      <div role="group" aria-label="Starts on"><legend>Starts on</legend><div class="days">${DAY_NAMES.map((d, i) => `<label>${d}<input type="checkbox" name="day" value="${i}"${schedule.days.includes(i) ? " checked" : ""}></label>`).join("")}</div></div>
+      <label class="use">Use this schedule<input type="checkbox" name="enabled"${schedule.enabled ? " checked" : ""}><b></b></label>
+      <p data-note></p><p role="alert" hidden></p>
+      ${schedule.id ? `<div class="btns more">${first ? "" : '<button type="button" data-answer="up">Higher priority</button>'}${last ? "" : '<button type="button" data-answer="down">Lower priority</button>'}<button type="button" class="bad" data-answer="remove">Delete</button></div>` : ""}
+      <div class="btns"><button type="button" data-answer="no">Cancel</button><button type="submit">Save</button></div>
+    </form></div>`;
+    const form = root.querySelector("form");
+    const value = (name) => root.querySelector(`[name="${name}"]`).value;
+    const read = () => {
+      const at = (key) => (value(`${key}_kind`) === "time" ? { kind: "time", at: value(`${key}_at`) } : { kind: value(`${key}_kind`), offset: Number(value(`${key}_offset`)) || 0 });
+      return { ...schedule, name: value("name").trim(), mode: value("mode"), start: at("start"), end: at("end"), days: [...root.querySelectorAll("[name=day]")].filter((d) => d.checked).map((d) => Number(d.value)), enabled: root.querySelector("[name=enabled]").checked, delay_minutes: FOLLOWS.includes(value("mode")) && value("delay") !== "" ? Number(value("delay")) : null };
+    };
+    const paint = () => {
+      for (const key of ["start", "end"]) {
+        const box = root.querySelector(`[data-side="${key}"]`);
+        const time = value(`${key}_kind`) === "time";
+        box.querySelector('[data-for="time"]').hidden = !time;
+        box.querySelector('[data-for="sun"]').hidden = time;
+      }
+      const s = read();
+      root.querySelector("[data-delay]").hidden = !FOLLOWS.includes(s.mode);
+      root.querySelector("[data-note]").textContent = offWarning && schedule.enabled && !s.enabled ? offWarning : s.start.kind === "time" && s.end.kind === "time" && s.start.at && s.end.at
+        ? s.start.at === s.end.at ? "The whole day, from this time until the same time the next day." : s.end.at < s.start.at ? "Ends the next day." : ""
+        : sunNote(s.start);
+    };
+    let given = null;
+    const finish = (answer) => {
+      given = answer;
+      close();
+    };
+    root.addEventListener("change", paint);
+    root.addEventListener("click", (event) => {
+      const answer = event.target.closest?.("button[data-answer]")?.dataset.answer;
+      if (answer) finish(answer === "no" ? null : answer === "remove" ? { remove: true } : { move: answer });
+    });
+    root.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = root.querySelector("button[type=submit]");
+      if (button.disabled) return;
+      const s = read();
+      let wrong = !s.name ? "Give the schedule a name." : !s.days.length ? "Choose at least one day." : [s.start, s.end].some((b) => b.kind === "time" ? !b.at : Math.abs(b.offset) > 360) ? "Enter both times. An offset can be at most 360 minutes." : s.delay_minutes !== null && !(Number.isInteger(s.delay_minutes) && s.delay_minutes >= 0 && s.delay_minutes <= 240) ? "The delay can be 0 to 240 whole minutes." : "";
+      if (!wrong) {
+        button.disabled = true;
+        wrong = await save(s);
+        button.disabled = false;
+      }
+      const alert = root.querySelector("[role=alert]");
+      alert.textContent = wrong || "";
+      alert.hidden = !wrong;
+      if (!wrong) finish({ schedule: s });
+    });
+    const close = guardForm(host, root, () => {
+      confirmationOpen = false;
+      if (!window.history.state?.twForm) return resolve(given);
+      // closing steps back in the history; a question that follows must not mistake that for leaving the page
+      const go = () => {
+        clearTimeout(late);
+        window.removeEventListener("popstate", go);
+        resolve(given);
+      };
+      const late = setTimeout(go, 500);
+      window.addEventListener("popstate", go);
+    });
+    confirmationOpen = true;
+    paint();
+    (schedule.id ? root.querySelector('button[data-answer="no"]') : form.querySelector("input"))?.focus();
+    host.__tw = { finish, root }; // for tests
+  });
 }
 
 /** What the popup shows for one request, from the live states alone. */
 export function sheetModel(hass, request, { now = Date.now(), timeZone = DEFAULT_TIMEZONE } = {}) {
-  if (request.kind === "door") return doorSheet(hass, request, now);
-  if (request.kind === "fan" || request.kind === "towel") return bathroomSheet(hass, request);
+  if (request.kind === "door") return doorSheet(hass, request, now, timeZone);
+  if (request.kind === "fan" || request.kind === "towel") return bathroomSheet(hass, request, now, timeZone);
   return lightSheet(hass, request, now, timeZone);
 }
 
 function sheetRow(row, pending) {
   const off = row.disabled ? " disabled" : "";
   const k = escapeHtml(row.id);
+  const guard = row.guard === undefined ? "" : ` data-guard="${escapeHtml(String(row.guard))}"`;
   const lab = (extra = "") => `<span class="lab">${escapeHtml(row.label)}${extra}</span>`;
   if (row.type === "switch") return `<div class="row">${lab(row.hint ? `<small>${escapeHtml(row.hint)}</small>` : "")}<button class="sw" role="switch" aria-checked="${row.on}" aria-label="${escapeHtml(row.label)}" data-k="${k}" data-do="switch"${off}><i></i><em>${row.disabled ? "Unavailable" : row.on ? "On" : "Off"}</em></button></div>`;
   if (row.type === "stepper") {
@@ -1818,10 +2155,11 @@ function sheetRow(row, pending) {
   }
   if (row.type === "slider") return `<div class="row col">${lab(`<b>${row.value}${row.unit}</b>`)}<input type="range" min="${row.min}" max="${row.max}" step="${row.step}" value="${row.value}" data-k="${k}" data-do="slider" data-unit="${row.unit}" aria-label="${escapeHtml(row.label)}"${off}></div>`;
   if (row.type === "swatches") return `<div class="row col">${lab()}<span class="sws">${row.options.map((o, i) => `<button class="dot" style="--h:${o.hue}" data-k="${k}" data-do="swatch" data-i="${i}" aria-label="${escapeHtml(o.label)}" title="${escapeHtml(o.label)}"></button>`).join("")}</span></div>`;
-  if (row.type === "select") return `<label class="row">${lab()}<select data-k="${k}" data-do="select"${off}>${row.options.map(([v, t]) => `<option value="${escapeHtml(v)}"${v === row.value ? " selected" : ""}>${escapeHtml(t)}</option>`).join("")}</select></label>`;
-  if (row.type === "time") return `<label class="row">${lab()}<input type="time" value="${escapeHtml(row.value)}" data-k="${k}" data-do="time"${off}></label>`;
+  if (row.type === "select") return `<label class="row">${lab()}<select data-k="${k}" data-do="select"${guard}${off}>${row.options.map(([v, t]) => `<option value="${escapeHtml(v)}"${v === row.value ? " selected" : ""}>${escapeHtml(t)}</option>`).join("")}</select></label>`;
+  if (row.type === "time") return `<div class="row timerow">${lab()}<span class="set"><input type="time" aria-label="${escapeHtml(row.label)}" value="${escapeHtml(row.value)}" data-k="${k}" data-do="time"${guard}${off}><button data-k="${k}" data-do="settime"${off}>Set</button></span></div>`;
   if (row.type === "info") return `<div class="row info${row.tone ? ` i-${row.tone}` : ""}">${lab()}<b>${escapeHtml(row.value)}</b></div>`;
-  if (row.type === "button") return `<button class="row wide" data-k="${k}" data-do="button">${escapeHtml(row.label)}</button>`;
+  if (row.type === "button") return `<button class="row wide" data-k="${k}" data-do="button"${off}>${escapeHtml(row.label)}</button>`;
+  if (row.type === "item") return `<button class="row wide item" data-k="${k}" data-do="button">${lab(`<small>${escapeHtml(row.hint)}</small>`)}<b>${escapeHtml(row.mark || "")} ›</b></button>`;
   return `<button class="row wide link" data-k="${k}" data-do="link">${escapeHtml(row.label)} ›</button>`;
 }
 
@@ -1868,6 +2206,7 @@ const SHEET_CSS = `
   .box{width:100%;max-width:460px;max-height:calc((100vh - 32px) / var(--z,1));zoom:var(--z,1);display:flex;flex-direction:column;background:var(--card-background-color,#1c1c1c);color:var(--primary-text-color,#e1e1e1);border:1px solid var(--divider-color,#444);border-radius:18px;box-shadow:0 12px 40px rgba(0,0,0,.55);overflow:hidden}
   header{display:flex;align-items:center;gap:12px;padding:12px 12px 10px 18px;border-bottom:1px solid var(--divider-color,#333)}
   header div{flex:1;min-width:0}h2{margin:0;font-size:19px;font-weight:600}
+  .say{margin:0;padding:10px 18px;background:color-mix(in srgb,var(--warning-color,#fb8c00) 22%,transparent);color:var(--primary-text-color,#e1e1e1);font-size:14.5px}.say[hidden]{display:none}
   .state{display:inline-block;margin-top:4px;padding:2px 10px;border-radius:999px;font-size:13.5px;font-weight:600;border:1px solid var(--divider-color,#555)}
   .s-on{background:#ffc107;border-color:#ffc107;color:#1d1500}.s-ok{border-color:#2e7d32;color:#6fcf73}.s-na{border-style:dashed;color:var(--secondary-text-color,#9e9e9e)}.s-bad{background:#b3261e;border-color:#ff8a80;color:#fff}
   .body{overflow:auto;padding:4px 18px calc(18px + env(safe-area-inset-bottom));overscroll-behavior:contain;background:linear-gradient(transparent,var(--card-background-color,#1c1c1c) 70%) bottom/100% 36px no-repeat local,radial-gradient(farthest-side at 50% 100%,color-mix(in srgb,var(--primary-text-color,#e1e1e1) 30%,transparent),transparent) bottom/100% 16px no-repeat scroll}
@@ -1877,7 +2216,7 @@ const SHEET_CSS = `
   .row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:52px;padding:2px 0}
   .row.col{flex-direction:column;align-items:stretch;gap:2px;padding:6px 0}.row.col .lab{display:flex;justify-content:space-between;gap:8px}
   .lab{font-size:15.5px;min-width:0}.lab small{display:block;font-size:13px;color:var(--secondary-text-color,#9e9e9e)}
-  .info b{font-weight:600;text-align:right;font-variant-numeric:tabular-nums}.i-warn b{color:var(--warning-color,#fb8c00)}.i-na b{color:var(--secondary-text-color,#9e9e9e)}
+  .info .lab{flex:none;max-width:50%}.info b{min-width:0;overflow-wrap:anywhere;font-weight:600;text-align:right;font-variant-numeric:tabular-nums}.i-warn b{color:var(--warning-color,#fb8c00)}.i-na b{color:var(--secondary-text-color,#9e9e9e)}
   button,select,input[type=time]{font:inherit;color:inherit}
   button{cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
   button:disabled,input:disabled,select:disabled{opacity:.45;cursor:default}
@@ -1888,16 +2227,19 @@ const SHEET_CSS = `
   .sw[aria-checked=true] i{background:#ffc107}.sw[aria-checked=true] i::after{transform:translateX(22px)}
   .sw em{font-style:normal;font-size:13.5px;color:var(--secondary-text-color,#9e9e9e)}
   .step{display:inline-flex;gap:8px}.step button{width:52px;height:48px;border-radius:12px;border:1px solid var(--divider-color,#555);background:transparent;font-size:24px}
+  .set{display:inline-flex;gap:8px;min-width:0}.set input[type=time]{min-width:0;max-width:none}.set button{min-height:48px;padding:0 14px;border-radius:12px;border:1px solid var(--divider-color,#555);background:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 8%,transparent);font-weight:600}
   select,input[type=time]{min-height:48px;min-width:150px;max-width:60%;padding:0 10px;border-radius:12px;border:1px solid var(--divider-color,#555);background:var(--card-background-color,#1c1c1c);color-scheme:dark light}
   input[type=range]{width:100%;height:48px;accent-color:#ffc107}
   .sws{display:flex;flex-wrap:wrap;gap:4px}.dot{width:48px;height:48px;border-radius:50%;border:6px solid var(--card-background-color,#1c1c1c);background:hsl(var(--h) 85% 55%)}
   .wide{width:100%;justify-content:center;min-height:50px;margin-top:6px;border:1px solid var(--divider-color,#555);border-radius:12px;background:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 8%,transparent);font-weight:600}
+  .wide.item{justify-content:space-between;padding:8px 14px;text-align:left;font-weight:500}.wide.item b{flex:none;font-size:13px;color:var(--secondary-text-color,#9e9e9e)}
   .wide.link{justify-content:space-between;padding:0 14px;font-weight:500;text-align:left}
   :focus-visible{outline:3px solid var(--primary-color,#03a9f4);outline-offset:2px}
   @media (max-width:600px){.back{align-items:flex-end;padding:0}.box{max-width:none;border-radius:18px 18px 0 0;max-height:88vh}}
 `;
 
 let openedSheet = null;
+let sheetCount = 0;
 
 /** Open the settings popup over the dashboard. Escape, Android back, the backdrop and the close button leave it. */
 export function openSheet(card, request) {
@@ -1906,8 +2248,9 @@ export function openSheet(card, request) {
   while (previous?.shadowRoot?.activeElement) previous = previous.shadowRoot.activeElement;
   const host = document.createElement("div");
   host.setAttribute("data-tw-sheet", "");
+  const mark = `${Date.now()}-${(sheetCount += 1)}`; // a reload or a link can leave an earlier mark in the history
   const root = host.attachShadow({ mode: "open" });
-  root.innerHTML = `<style>${SHEET_CSS}</style><div class="back"><div class="box" role="dialog" aria-modal="true" aria-labelledby="t"><header><div><h2 id="t"></h2><span class="state" role="status"></span></div><button class="x" data-do="close" aria-label="Close">✕</button></header><div class="body"></div></div></div>`;
+  root.innerHTML = `<style>${SHEET_CSS}</style><div class="back"><div class="box" role="dialog" aria-modal="true" aria-labelledby="t"><header><div><h2 id="t"></h2><span class="state" role="status"></span></div><button class="x" data-do="close" aria-label="Close">✕</button></header><p class="say" role="alert" hidden></p><div class="body"></div></div></div>`;
   const box = root.querySelector(".box");
   if (card._zoom > 1) box.style.setProperty("--z", String(Math.min(2, card._zoom)));
   const body = root.querySelector(".body");
@@ -1920,19 +2263,47 @@ export function openSheet(card, request) {
   const send = async (command, rowId) => {
     if (!command) return;
     if (command.confirm) {
-      if (!(await askConfirm(command.confirm, { confirmLabel: command.confirm_label || "Confirm" }))) return;
+      if (!(await askConfirm(command.confirm, { confirmLabel: command.confirm_label || "Confirm", cancelLabel: command.cancel_label, title: command.confirm_title }))) {
+        if (!done) repaint(rowId);
+        return render();
+      }
       // the same control must still be offered: a change while the question was open cancels the press
       if (done || !card.isConnected) return;
-      const now = sheetModel(card._hass, request, {}).sections.flatMap((s) => s.rows).find((r) => r.id === rowId)?.call;
-      if (!now || now.service !== command.service || now.data.entity_id !== command.data.entity_id) return;
+      const now = sheetModel(card._hass, request, { timeZone: card._config?.timezone || DEFAULT_TIMEZONE }).sections.flatMap((s) => s.rows).find((r) => r.id === rowId);
+      if (!now || now.disabled || (now.call && (now.call.service !== command.service || now.call.data.entity_id !== command.data.entity_id))) return;
     }
     if (done || !card.isConnected) return;
     const sent = await sendDashboardService(card, card._hass, command.domain, command.service, command.data);
     if (!sent && !done) {
       pending.delete(rowId);
-      const stale = [...body.querySelectorAll("[data-key]")].find((el) => el.dataset.key === rowId);
-      if (stale) stale.twHtml = ""; // repaint even if in use; render() gives the focus back
+      repaint(rowId);
     }
+    render();
+  };
+  const repaint = (id) => {
+    const stale = [...body.querySelectorAll("[data-key]")].find((el) => el.dataset.key === id);
+    if (stale) stale.twHtml = ""; // even if in use; render() gives the focus back
+  };
+  /** A list or time says what it was drawn for ("keep it on"). If that has changed meanwhile, nothing is sent. */
+  const choose = async (row, el, value) => {
+    if (row.guard !== undefined && el.dataset.guard !== String(row.guard)) {
+      toast(card, "Nothing was sent: the light changed while you were choosing. Please choose again.");
+      repaint(row.id);
+      return render();
+    }
+    await send(row.set(value), row.id);
+    // the list then shows what the controller holds, not what was asked for
+    if (el.tagName !== "SELECT") return; // a time stays as typed; the line above it shows what holds now
+    setTimeout(() => {
+      if (done || (!row.placeholder && root.activeElement === el) || (el.isConnected && el.value === String(rowOf(row.id)?.value ?? ""))) return;
+      repaint(row.id);
+      render();
+    }, row.placeholder ? 0 : 2000);
+  };
+  /** A button with its own question or form: it answers with the command to send, if any. */
+  const run = async (row) => {
+    const command = await row.run(card);
+    if (command?.domain) await send(command, row.id);
     render();
   };
   const render = () => {
@@ -1942,14 +2313,14 @@ export function openSheet(card, request) {
     model = sheetModel(card._hass, request, { timeZone: card._config?.timezone || DEFAULT_TIMEZONE });
     for (const [id, p] of pending) if (rowOf(id)?.value === p.value || Date.now() - p.at > 4000) pending.delete(id);
     const focused = root.activeElement;
-    const mark = focused?.dataset?.k ? [focused.dataset.k, focused.dataset.do, focused.dataset.i] : null;
+    const place = focused?.dataset?.k ? [focused.dataset.k, focused.dataset.do, focused.dataset.i] : null;
     const title = root.querySelector("#t");
     if (title.textContent !== model.title) title.textContent = model.title;
     const state = root.querySelector(".state");
     if (state.textContent !== model.status.text) state.textContent = model.status.text;
     state.className = `state s-${model.status.tone}`;
-    patchList(body, shownSections(model).map((section) => ({
-      key: `${section.title}#${section.rows[0]?.id || ""}`,
+    patchList(body, shownSections(model).map((section, i, all) => ({
+      key: `${section.title}#${all.slice(0, i).filter((s) => s.title === section.title).length}`,
       make: () => document.createElement("section"),
       paint: (box) => patchList(box, sectionParts(section, pending).map(({ key, html }) => ({
         key,
@@ -1958,7 +2329,7 @@ export function openSheet(card, request) {
           if (el.twHtml === undefined) return void (el.twHtml = html);
           // a list or time picker in use is left alone until it loses focus
           const held = root.activeElement;
-          if (el.twHtml === html || (el.twHtml !== "" && held && el.contains(held) && (held.tagName === "SELECT" || held.type === "time"))) return;
+          if (el.twHtml === html || (el.twHtml !== "" && held && el.contains(held) && (held.tagName === "SELECT" || held.closest(".timerow")))) return;
           const next = elementFrom(html);
           next.dataset.key = key;
           next.twHtml = html;
@@ -1966,8 +2337,8 @@ export function openSheet(card, request) {
         },
       }))),
     })));
-    if (mark && !root.activeElement) {
-      const same = [...body.querySelectorAll("[data-k]")].find((el) => el.dataset.k === mark[0] && el.dataset.do === mark[1] && el.dataset.i === mark[2] && !el.disabled);
+    if (place && !root.activeElement) {
+      const same = [...body.querySelectorAll("[data-k]")].find((el) => el.dataset.k === place[0] && el.dataset.do === place[1] && el.dataset.i === place[2] && !el.disabled);
       (same || root.querySelector(".x"))?.focus({ preventScroll: true });
     }
   };
@@ -1978,15 +2349,19 @@ export function openSheet(card, request) {
     openedSheet = null;
     clearInterval(timer);
     document.removeEventListener("keydown", onKey, true);
-    window.removeEventListener("popstate", finish);
+    window.removeEventListener("popstate", onPop);
     window.removeEventListener("location-changed", finish);
     for (const type of ["pointerup", "pointercancel"]) window.removeEventListener(type, release);
     host.remove();
     previous?.focus?.({ preventScroll: true });
   };
+  // Back from a form on top of this popup returns to the popup; the next Back closes it.
+  const onPop = () => {
+    if (window.history.state?.twSheet !== mark) finish();
+  };
   /** Close, give back the history entry, then (if asked) go somewhere. */
   const close = (then) => {
-    const marked = Boolean(window.history.state?.twSheet);
+    const marked = window.history.state?.twSheet === mark;
     finish();
     if (!marked) return void then?.();
     if (then) window.addEventListener("popstate", () => setTimeout(then, 0), { once: true });
@@ -1999,6 +2374,7 @@ export function openSheet(card, request) {
       event.stopPropagation();
       close();
     } else if (event.key === "Tab") {
+      if (inParts(root.activeElement) && !event.shiftKey) return;
       const all = [...root.querySelectorAll("button,select,input")].filter((el) => !el.disabled);
       const at = all.indexOf(root.activeElement);
       event.preventDefault();
@@ -2026,8 +2402,12 @@ export function openSheet(card, request) {
       render();
       send(row.set(value), row.id);
     } else if (action === "swatch") send(row.set(Number(el.dataset.i)), row.id);
-    else if (action === "button") send(row.call, row.id);
-    else if (action === "link") close(() => navigateTo(row.path));
+    else if (action === "button") row.run ? run(row) : send(row.call, row.id);
+    else if (action === "settime") {
+      const input = el.parentElement.querySelector("input");
+      if (input.value) choose(row, input, input.value);
+      else input.focus();
+    } else if (action === "link") close(() => navigateTo(row.path));
   });
   root.addEventListener("input", (event) => {
     if (event.target.dataset.do !== "slider") return;
@@ -2040,15 +2420,24 @@ export function openSheet(card, request) {
     if (!row || el.disabled) return;
     dragging = false;
     if (el.dataset.do === "slider") send(row.set(Number(el.value)), row.id);
-    else if (el.value) send(row.set(el.value), row.id);
+    // a time is sent with its own button: a keyboard fills it in digit by digit
+    else if (el.dataset.do === "select" && (el.value !== "" || !row.placeholder)) choose(row, el, el.value);
   });
   document.addEventListener("keydown", onKey, true);
   document.body.appendChild(host);
-  window.history.pushState({ ...(window.history.state || {}), twSheet: true }, "");
-  window.addEventListener("popstate", finish);
+  window.history.pushState({ ...(window.history.state || {}), twSheet: mark }, "");
+  window.addEventListener("popstate", onPop);
   window.addEventListener("location-changed", finish);
   const timer = setInterval(render, 500);
-  openedSheet = { close, root, render };
+  let quiet;
+  const say = (message) => {
+    const line = root.querySelector(".say");
+    line.textContent = message;
+    line.hidden = false;
+    clearTimeout(quiet);
+    quiet = setTimeout(() => (line.hidden = true), 8000);
+  };
+  openedSheet = { close, root, render, say };
   render();
   root.querySelector(".x")?.focus({ preventScroll: true });
   return openedSheet;
@@ -2092,87 +2481,151 @@ export function bindLongPress(root, selector, onLong) {
 }
 
 /** The fixed groups of Home tiles. Positions depend only on the configuration, never on states. */
-export function homeTiles(hass, config) {
+export function homeTiles(hass, config, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
   const lights = discoverLights(hass, { exclude_label: "hide_from_dashboard", show_as_light_label: "show_as_light", ...(config.lights || {}) }).lights;
   const bathrooms = (config.bathrooms || []).flatMap((b) => {
-    const name = String(b.name).replace(/\s*bathroom$/i, "") || String(b.name);
-    return [fanTile(hass, b, name), towelTile(hass, b, name)];
+    const name = shortName(b.name);
+    return [fanTile(hass, b, name), towelTile(hass, b, name, now, timeZone)];
   });
   return [
-    { id: "lights", title: "Lights", tiles: lights.map((light) => lightTile(hass, light, config.household)) },
+    { id: "lights", title: "Lights", tiles: lights.map((light) => lightTile(hass, light, config.household, now, timeZone)) },
     { id: "bathrooms", title: "Bathrooms", tiles: bathrooms },
     { id: "doors", title: "Doors", tiles: config.doors ? doorTiles(hass, config.doors) : [] },
   ];
 }
 
-/** The lighting schedule and overrides, in one short line for the Lights heading. */
+/** When an automation's schedule is in force, or next will be: "until 05:31", "from 20:06". */
+function planHint(view, now, timeZone) {
+  if (view.blocked) return "needs attention";
+  if (!view.enabled) return "off";
+  if (view.suspended) return "paused";
+  // a higher schedule can take over before this one ends
+  if (view.active_schedule) return view.next_change ? `until ${whenAt(view.next_change.at, now, timeZone)}` : "all day";
+  return view.next_change?.schedule ? `from ${whenAt(view.next_change.at, now, timeZone)}` : "";
+}
+
+/** The lighting schedules and changes by hand, in one short line for the Lights heading. */
 export function lightsHint(hass, household, tiles = [], now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
   if (!household) return "";
-  const parts = [];
   const manual = tiles.filter((t) => t.mode === "manual").length;
-  if (manual) parts.push(`${manual} manual`);
-  const auto = (id) => stateOf(hass, id)?.state;
-  if (auto(HOUSEHOLD.lamps_auto) === "on") {
-    const next = lampSchedule(hass, now);
-    if (next.on && next.off) parts.push(`Lamps ${clockAt(next.on, timeZone)}–${clockAt(next.off, timeZone)}`);
-  } else if (auto(HOUSEHOLD.lamps_auto) === "off") parts.push("Lamp schedule off");
-  if (auto(HOUSEHOLD.outside_auto) === "on") {
-    const start = validState(hass, HOUSEHOLD.outside_start)?.state;
-    const end = validState(hass, HOUSEHOLD.outside_end)?.state;
-    if (auto(HOUSEHOLD.outside_mode) === "Set times" && start && end) parts.push(`Outside ${String(start).slice(0, 5)}–${String(end).slice(0, 5)}`);
-    else if (auto(HOUSEHOLD.outside_mode) === "Sunset to sunrise") parts.push("Outside after dark");
-  } else if (auto(HOUSEHOLD.outside_auto) === "off") parts.push("Outside auto off");
+  const parts = manual ? [`${manual} by hand`] : [];
+  for (const [key, name] of [["lamps", "Lamps"], ["outside", "Outside"]]) {
+    const view = householdView(hass, household, key);
+    const text = view && planHint(view, now, timeZone);
+    if (text) parts.push(`${name} ${text}`);
+  }
   return parts.join(" · ");
 }
 
-/** The door-left-open alert's window, for the Doors heading. */
-export function doorsHint(hass, household) {
-  const on = household?.doors ? stateOf(hass, HOUSEHOLD.door_alert)?.state : null;
-  if (on === "off") return "Door alert off";
-  const start = validState(hass, HOUSEHOLD.door_alert_start)?.state;
-  const end = validState(hass, HOUSEHOLD.door_alert_end)?.state;
-  return on === "on" && start && end ? `Alert ${String(start).slice(0, 5)}–${String(end).slice(0, 5)}` : "monitoring only";
+/** The door-left-open alert's hours, for the Doors heading. */
+export function doorsHint(hass, household, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  const view = householdView(hass, household, "doors");
+  if (!view) return "monitoring only";
+  const watching = whenAt(secondsUntil(view.watch_until, now) === null ? null : view.watch_until, now, timeZone);
+  if (!view.blocked && watching) return `Alert until ${watching}`;
+  const text = planHint(view, now, timeZone);
+  return text ? `Alert ${text}` : "monitoring only";
 }
 
-/** Tariff period, price and next change exactly as the hot water controller publishes them, and the tank
- * temperature. Nothing is worked out here; an old or missing reading is left out or said to be missing. */
+/** The hot water controller's operating mode in two or three words. Only its own states are read; nothing is decided here. */
+export function hotWaterMode(hass, status, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
+  if (!status.control) return null;
+  const text = (id) => String(validState(hass, id)?.state ?? "");
+  const control = text(status.control);
+  const fault = text(status.fault);
+  const mode = text(status.mode);
+  if (control === "fault_locked" || (fault && fault.toLowerCase() !== "none")) return { text: "Fault", tone: "bad" };
+  if (control === "protective_pause") return { text: "Protective pause", tone: "warn" };
+  if (control === "owner_override") return { text: "On hold", tone: "warn" }; // also during a holiday or an override
+  if (mode === "holiday") return { text: "Holiday" };
+  if (mode === "guest") return { text: attrsOf(stateOf(hass, status.override)).active?.source === "scheduled" ? "Scheduled override" : "Manual override" };
+  if (mode === "disabled" || control === "disabled") return { text: "Automatic off", tone: "warn" };
+  const boost = text(status.boost).toUpperCase();
+  if (boost === "ACTIVE") return { text: "Solar boost" };
+  const hour = zonedParts(now, timeZone).hour;
+  const steady = {
+    baseline_45: hour >= 21 || hour < 9 ? "Overnight baseline" : "Baseline",
+    normal_storage_62: hour >= 7 && hour < 21 ? "Daytime heating" : "Storage heating",
+    storage_70: "Storage 70°",
+    parked: text(status.tariff) === "peak" ? "Peak standby" : "Standby",
+    change_requested: "Change waiting",
+    confirming: "Changing",
+    observing: "Checking heater",
+  }[control];
+  return steady ? { text: steady } : { text: "Mode unknown", tone: "warn" };
+}
+
+/** What the hot water controller publishes, for the status line: the tank, its mode, target and element, and the tariff.
+ * Nothing is worked out here; an old or missing reading is said, and a target is never presented as heating. */
 export function statusFacts(hass, status, now = Date.now(), timeZone = DEFAULT_TIMEZONE) {
   if (!status) return [];
   const facts = [];
-  const tariff = validState(hass, status.tariff)?.state;
-  if (status.tariff && stateOf(hass, status.tariff)) {
-    const price = Number(validState(hass, status.price)?.state);
-    const at = Date.parse(validState(hass, status.next_change)?.state);
-    let until = "";
-    if (Number.isFinite(at) && at > now) {
-      const day = localDateKey(at, timeZone) === localDateKey(now, timeZone) ? "" : `${new Date(at).toLocaleDateString("en-AU", { timeZone, weekday: "short" })} `;
-      until = ` until ${day}${clockAt(at, timeZone)}`;
-    }
-    const name = tariff === "peak" ? "Peak" : tariff === "off_peak" ? "Off-peak" : null;
-    facts.push({ id: "tariff", tone: tariff === "peak" ? "warn" : "idle", text: name ? `${name}${Number.isFinite(price) && price > 0 ? ` ${+(price * 100).toFixed(1)}c` : ""}${until}` : "Tariff unknown" });
-  }
+  const text = (id) => validState(hass, id)?.state;
+  const number = (id) => {
+    const value = text(id);
+    return value === undefined || value === "" || !Number.isFinite(Number(value)) ? null : Number(value);
+  };
   if (status.tank && stateOf(hass, status.tank)) {
-    const value = Number(validState(hass, status.tank)?.state ?? NaN);
-    facts.push({ id: "tank", tone: "idle", text: Number.isFinite(value) ? `Tank ${Math.round(value)}°` : "Tank: no current reading" });
+    const tank = number(status.tank);
+    const age = number(status.age);
+    const unknownAge = Boolean(status.age) && age === null;
+    const old = unknownAge || (age !== null && age > 45); // the Hot water page warns from the same age
+    const mode = hotWaterMode(hass, status, now, timeZone);
+    const target = number(status.target);
+    const off = String(text(status.heater_mode) || "").toLowerCase() === "off";
+    const element = { on: "heating", off: "element off" }[String(text(status.element) || "").toLowerCase()];
+    const parts = [
+      tank === null ? "No tank reading" : `${Math.round(tank)}°${unknownAge ? " (age unknown)" : old ? ` ${age < 90 ? `${Math.round(age)} min` : `${Math.round(age / 60)} h`} ago` : ""}`,
+      mode?.text,
+      off ? "" : target === null ? "" : `set ${Math.round(target)}°`,
+      element,
+    ].filter(Boolean);
+    facts.push({ id: "tank", tone: mode?.tone === "bad" ? "bad" : tank === null || old || mode?.tone ? "warn" : "idle", icon: element === "heating" ? "mdi:water-boiler" : "mdi:water-thermometer", text: parts.join(" · "), title: "Hot water: last reading near the bottom of the tank, control mode, requested temperature, and whether the element heats now", path: status.tank_path });
+  }
+  const tariff = text(status.tariff);
+  if (status.tariff && stateOf(hass, status.tariff)) {
+    const price = number(status.price);
+    const until = Date.parse(text(status.next_change)) > now ? ` to ${whenAt(text(status.next_change), now, timeZone)}` : "";
+    const name = tariff === "peak" ? "Peak" : tariff === "off_peak" ? "Off-peak" : null;
+    facts.push({ id: "tariff", tone: tariff === "peak" ? "warn" : "idle", icon: "mdi:transmission-tower", text: name ? `${name}${price ? ` ${+(price * 100).toFixed(1)}c` : ""}${until}` : "Tariff unknown", title: "Electricity price now", path: status.tariff_path });
   }
   return facts;
 }
 
-/** The four money figures of the Home page. Money spent is negative; a value that cannot be known is a dash. */
+/** "3 of 24 h missing", or an empty text. */
+const missingText = (c) => (c?.missingHours > 0 ? `${c.missingHours}${c.expectedHours ? ` of ${c.expectedHours}` : ""} h missing` : "");
+
+/**
+ * The Home page's bill: today's estimated total first, then what it is made of. Unknown is a dash, never zero. A headline
+ * figure is only shown as the estimate when it is one: with some hours missing it is called partial, with many it is left out.
+ */
 export function homeMoney(result) {
   const today = result?.today;
   const yesterday = result?.yesterday;
   const part = (hours) => (hours > 0 ? ` · ${hours} h missing` : "");
   const kwh = (value) => (value === null || value === undefined ? "no data" : `${value.toFixed(value < 10 ? 2 : 1)} kWh`);
-  const item = (id, label, value, assumed, sub) => ({ id, label, text: fmtSigned(value, assumed), cls: moneyClass(value), sub });
-  const total = today && today.net !== null && result.supply ? today.net - result.supply.total : null;
+  const item = (id, label, value, assumed, sub) => ({ id, label, text: fmtBill(value, assumed), cls: billClass(value), sub });
+  const supply = today?.supply ?? null;
+  const energyOnly = Boolean(today) && !supply; // no supply charge configured: never called a bill
+  const main = !today ? null : energyOnly ? today.energy : today.total;
+  const waiting = Boolean(today?.supplyOnly);
+  const total = item("total", energyOnly ? "Energy cost today" : "Estimated bill today", main, today?.totalAssumed, !today ? "loading" : waiting ? "supply charge only so far" : main !== null && Math.round(main * 100) < 0 ? "in credit so far" : "so far");
+  if (today?.state === "none") total.sub = "no energy records today";
+  else if (today?.state === "severe") Object.assign(total, { label: "Not enough data today", sub: missingText(today) });
+  else if (today?.state === "partial" && main !== null) Object.assign(total, { label: "Partial estimate today", cls: `part ${total.cls}`.trim(), sub: missingText(today) });
+  const before = yesterday ? (energyOnly ? yesterday.energy : yesterday.total) : null;
+  const lacking = { severe: "not enough data", none: "no data" }[yesterday?.state];
   return {
-    total: total === null ? null : { text: fmtSigned(total, today.assumed || result.supply.assumed), cls: moneyClass(total) },
+    yesterday: lacking
+      ? { text: lacking, cls: "" }
+      : before === null || before === undefined
+        ? null
+        : { text: `${fmtBill(before, yesterday.totalAssumed)}${yesterday.state === "partial" ? " (partial)" : ""}`, cls: billClass(before) },
     items: [
-      item("import", "Import cost", today && today.importCost !== null ? -today.importCost : null, today?.importAssumed, today ? `${kwh(today.importKwh)}${part(today.importMissing)}` : "loading"),
-      item("export", "Export credit", today ? today.exportCredit : null, today?.exportAssumed, today ? `${kwh(today.exportKwh)}${part(today.exportMissing)}` : "loading"),
-      item("net", "Net today", today ? today.net : null, today?.assumed, today ? `so far${part(today.missingHours)}` : "loading"),
-      item("yesterday", "Net yesterday", yesterday ? yesterday.net : null, yesterday?.assumed, yesterday ? (yesterday.missingHours > 0 ? `${yesterday.missingHours} h missing` : "full day") : "loading"),
+      total,
+      item("import", "Import", today ? today.importCost : null, today?.importAssumed, today ? (waiting ? "no reading yet" : `${kwh(today.importKwh)}${today.importKwh === null ? "" : part(today.importMissing)}`) : "loading"),
+      item("export", "Export credit", today && today.exportCredit !== null ? -today.exportCredit : null, today?.exportAssumed, today ? (waiting ? "no reading yet" : `${kwh(today.exportKwh)}${today.exportKwh === null ? "" : part(today.exportMissing)}`) : "loading"),
+      item("supply", "Supply", supply ? supply.total : null, supply?.assumed, today ? (supply ? "full day" : "not set") : "loading"),
     ],
     note: result?.rates?.reason
       ? `Costs withheld: ${result.rates.reason}.`
@@ -2236,12 +2689,15 @@ const HOME_CSS = `
   .h ha-icon{--mdc-icon-size:calc(var(--u)*1.7);color:var(--primary-color);flex:none}
   .t{flex:1;min-width:0;font-size:max(12.5px,calc(var(--u)*1.05));font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .hint{font-size:max(12px,calc(var(--u)*.98));color:var(--secondary-text-color);white-space:nowrap}
-  .hint b{font-weight:600;color:var(--primary-text-color)}.hint b.neg{color:var(--error-color,#e53935)}.hint b.pos{color:var(--success-color,#43a047)}
+  .hint b{font-weight:600;color:var(--primary-text-color)}.hint b.pos{color:var(--success-color,#43a047)}
   .figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:calc(var(--u)*.6)}
   .fig{min-width:0}
+  .figs{grid-template-columns:minmax(0,1.45fr) repeat(3,minmax(0,1fr))}
+  .fig.main .k{color:var(--primary-text-color);font-weight:600}.fig.main .v{font-size:max(24px,calc(var(--u)*2.35));line-height:1.05}
   .fig .k{font-size:max(12px,calc(var(--u)*1));color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .fig .v{font-size:max(19px,calc(var(--u)*1.85));font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--primary-text-color);white-space:nowrap}
-  .fig .v.neg{color:var(--error-color,#e53935)}.fig .v.pos{color:var(--success-color,#43a047)}
+  .fig .v.pos{color:var(--success-color,#43a047)}
+  .fig .v.part{color:var(--secondary-text-color);font-weight:500}
   .fig .s{font-size:max(11.5px,calc(var(--u)*.95));color:var(--secondary-text-color);line-height:1.25}
   .warn{font-size:max(12px,calc(var(--u)*1));color:var(--warning-color,#fb8c00);line-height:1.3}
   .tg{display:flex;flex-direction:column;gap:calc(var(--u)*.35);min-height:0;flex:1 1 auto}
@@ -2260,11 +2716,13 @@ const HOME_CSS = `
   .tile.na{background:color-mix(in srgb,var(--primary-text-color) 7%,transparent);border:2px dashed var(--secondary-text-color,#9e9e9e);color:var(--secondary-text-color)}
   .tile.na ha-icon,.tile.na .s{color:var(--secondary-text-color)}
   .tile.bad{background:#b3261e;border-color:#ff8a80;color:#fff}.tile.bad ha-icon,.tile.bad .s{color:#fff}
-  .tile.static{cursor:default}
+  .tile.busy .s{font-style:italic}.tile.busy ha-icon{animation:tw-wait 1.2s ease-in-out infinite}@keyframes tw-wait{50%{opacity:.35}}
+  @media (prefers-reduced-motion:reduce){.tile.busy ha-icon{animation:none}}
+  .tile.problem .s{color:var(--warning-color,#fb8c00);font-weight:600}.tile.on.problem .s{color:#7a1f00}
   /* a split button: the device on the left, its settings in their own 48 px segment; they never overlap */
   .tw{display:flex;min-width:0;min-height:0;container-type:inline-size}
   .tw>button.tile{flex:1;border-radius:calc(var(--u)*.95) 0 0 calc(var(--u)*.95);border-right-width:0;user-select:none;-webkit-user-select:none}
-  .cog{all:unset;box-sizing:border-box;flex:none;width:48px;min-height:48px;display:flex;align-items:center;justify-content:center;cursor:pointer;border:2px solid #666b72;border-radius:0 calc(var(--u)*.95) calc(var(--u)*.95) 0;background:#1b1d21;color:#c9cdd3;-webkit-tap-highlight-color:transparent}
+  .cog{all:unset;box-sizing:border-box;flex:none;width:48px;min-height:48px;max-height:calc(var(--u)*10);display:flex;align-items:center;justify-content:center;cursor:pointer;border:2px solid #666b72;border-radius:0 calc(var(--u)*.95) calc(var(--u)*.95) 0;background:#1b1d21;color:#c9cdd3;-webkit-tap-highlight-color:transparent}
   .cog ha-icon{--mdc-icon-size:max(20px,calc(var(--u)*1.6));pointer-events:none}
   .cog:focus-visible{outline:3px solid var(--primary-color);outline-offset:-4px}
   .cog:active{filter:brightness(1.25)}
@@ -2279,7 +2737,7 @@ const HOME_CSS = `
   .tg[data-group=doors] .tile{grid-template-columns:auto minmax(0,1fr) auto;align-content:center;min-height:max(48px,calc(var(--u)*3.6))}
   .tg[data-group=doors] .tile .s{grid-column:auto;font-weight:600}
   .tile:focus-visible{outline:3px solid var(--primary-color);outline-offset:1px}
-  button.tile:not(.static):active{filter:brightness(1.18)}
+  button.tile:active{filter:brightness(1.18)}
   .empty{font-size:max(12.5px,calc(var(--u)*1.05));color:var(--secondary-text-color)}
   .grid[data-mode=one] .tr{grid-template-columns:repeat(2,minmax(0,1fr))}
   .grid:not([data-mode=fit]) ha-card.pg{flex:none}
@@ -2287,7 +2745,7 @@ const HOME_CSS = `
   @container (max-width:460px){.h,.th{flex-wrap:wrap;row-gap:2px}.h .t,.th .t{flex:1 0 auto}.hint{white-space:normal}}
   @container (max-width:230px){.tg[data-group=doors] .tile{grid-template-columns:auto minmax(0,1fr)}.tg[data-group=doors] .tile .s{grid-column:2}}
   /* a narrow tile gives its width to the words: the state is already in the colour and the text */
-  @container (max-width:225px){.tile ha-icon{display:none}.tile .n{grid-column:1/-1}.tg button.tile{padding-inline:6px}.tg[data-group=doors] .tile .s{grid-column:1/-1}}
+  @container (max-width:225px){.tile ha-icon{display:none}.tile .s span{white-space:normal}.tile .n{grid-column:1/-1}.tg button.tile{padding-inline:6px}.tg[data-group=doors] .tile .s{grid-column:1/-1}}
   /* four split buttons need about 140 px each for their names; below that the bathrooms sit two by two */
   @container (max-width:560px){.tr.four{grid-template-columns:repeat(2,minmax(0,1fr))}}
   /* long light names need the width of half the card */
@@ -2440,7 +2898,7 @@ class ThermowattHomePage extends BaseUi {
     if (c.weather && c.weather.entity) this._kids.push(this._kid("thermowatt-weather-card", { timezone: c.timezone, days: 7, ...c.weather }, wx));
     else wx.insertAdjacentHTML("afterbegin", '<ha-card class="pg"><div class="empty">Weather is not configured.</div></ha-card>');
     if (c.cost) {
-      root.getElementById("c-cost").insertAdjacentHTML("beforeend", `<ha-card class="pg money" id="money" data-nav="${escapeHtml(c.cost.path || "energy")}" tabindex="0" role="link" aria-label="Grid money. Open the Energy page"></ha-card>`);
+      root.getElementById("c-cost").insertAdjacentHTML("beforeend", `<ha-card class="pg money" id="money" data-nav="${escapeHtml(c.cost.path || "energy")}" tabindex="0" role="link" aria-label="Electricity bill. Open the Energy page"></ha-card>`);
     }
     if (c.health && c.health.template) this._kids.push(this._kid("thermowatt-attention-strip", { template: c.health.template, path: c.health.path }, root.getElementById("c-strip")));
     if (!this._wired) {
@@ -2484,23 +2942,13 @@ class ThermowattHomePage extends BaseUi {
     const tile = this._tiles?.get(id);
     if (!tile) return;
     if (id.startsWith("door:")) return void (this._config.tiles.doors?.path && navigateTo(this._config.tiles.doors.path));
-    if (tile.nav) return void navigateTo(tile.nav);
-    const action = tile.action;
-    if (!action) return;
-    // still the same control and direction after any confirmation: a state change in between cancels the tap
-    runAction(this._hass, action, {
-      card: this,
-      stillAllowed: () => {
-        const now = this._tiles.get(id)?.action;
-        return Boolean(now) && now.entity_id === action.entity_id && now.service === action.service;
-      },
-    });
+    if (tile.plan) return void runPlan(this, (hass) => homeTiles(hass, this._config.tiles, Date.now(), this._config.timezone).flatMap((g) => g.tiles).find((x) => x.id === id)?.plan);
   }
 
   _updateTiles() {
     const facts = statusFacts(this._hass, this._config.status, Date.now(), this._config.timezone);
     for (const kid of this._kids || []) kid.facts = facts;
-    const groups = homeTiles(this._hass, this._config.tiles);
+    const groups = homeTiles(this._hass, this._config.tiles, Date.now(), this._config.timezone);
     this._tiles = new Map(groups.flatMap((g) => g.tiles.map((t) => [t.id, t])));
     const card = this._root.getElementById("tiles");
     const layout = JSON.stringify(groups.map((g) => [g.id, g.tiles.map((t) => t.id)]));
@@ -2523,7 +2971,7 @@ class ThermowattHomePage extends BaseUi {
     const household = this._config.tiles.household;
     const hints = {
       lights: lightsHint(this._hass, household, groups[0].tiles, Date.now(), this._config.timezone),
-      doors: doorsHint(this._hass, household),
+      doors: doorsHint(this._hass, household, Date.now(), this._config.timezone),
     };
     for (const el of card.querySelectorAll("[data-hint]")) {
       const text = [hints[el.dataset.hint], "›"].filter(Boolean).join(" ");
@@ -2531,15 +2979,16 @@ class ThermowattHomePage extends BaseUi {
     }
     const buttons = new Map([...card.querySelectorAll("button[data-tile]")].map((b) => [b.dataset.tile, b]));
     for (const [id, t] of this._tiles) {
-      const key = JSON.stringify([t.name, t.look, t.sub, t.icon, Boolean(t.action), t.hint, t.mode]);
+      const busy = Boolean(t.plan) && isPending(t.plan.key, t.plan.signature);
+      const sub = busy ? "Working…" : t.sub;
+      const key = JSON.stringify([t.name, t.look, sub, t.icon, t.hint, t.mode]);
       const button = buttons.get(id);
       if (!button || this._keys[id] === key) continue;
       this._keys[id] = key;
-      const inert = !t.action && !t.nav && !id.startsWith("door:");
-      button.className = `tile ${t.look}${inert ? " static" : ""}${t.mode === "manual" ? " manual" : ""}`;
-      button.setAttribute("aria-disabled", inert ? "true" : "false");
-      button.setAttribute("aria-label", `${t.name}: ${t.sub}${t.hint ? `. ${t.hint}` : ""}`);
-      button.innerHTML = `${iconHtml(t.icon)}<span class="n">${escapeHtml(t.name)}</span><span class="s">${t.sub.split(" · ").map((part) => `<span>${escapeHtml(part)}</span>`).join(" · ")}</span>`;
+      button.className = `tile ${t.look}${busy ? " busy" : ""}${t.mode === "manual" && !busy ? " manual" : ""}${t.mode === "problem" ? " problem" : ""}`;
+      button.setAttribute("aria-busy", busy ? "true" : "false");
+      button.setAttribute("aria-label", `${t.name}: ${sub}${t.hint && !busy ? `. ${t.hint}` : ""}`);
+      button.innerHTML = `${iconHtml(t.icon)}<span class="n">${escapeHtml(t.name)}</span><span class="s">${sub.split(" · ").map((part) => `<span>${escapeHtml(part)}</span>`).join(" · ")}</span>`;
     }
   }
 
@@ -2551,8 +3000,8 @@ class ThermowattHomePage extends BaseUi {
     if (this._keys.money === key) return;
     this._keys.money = key;
     card.innerHTML =
-      `<div class="h">${iconHtml("mdi:cash-multiple")}<div class="t">Grid money${model.total ? " · energy only" : ""}</div>${model.total ? `<span class="hint" data-money="total">Today with supply <b class="${model.total.cls}">${escapeHtml(model.total.text)}</b> ›</span>` : '<span class="hint">variable energy only ›</span>'}</div>` +
-      `<div class="figs">${model.items.map((i) => `<div class="fig" data-money="${i.id}"><div class="k">${escapeHtml(i.label)}</div><div class="v ${i.cls}">${escapeHtml(i.text)}</div><div class="s">${escapeHtml(i.sub)}</div></div>`).join("")}</div>` +
+      `<div class="h">${iconHtml("mdi:cash-multiple")}<div class="t">Electricity bill</div><span class="hint" data-money="yesterday">${model.yesterday ? `Yesterday <b class="${model.yesterday.cls}">${escapeHtml(model.yesterday.text)}</b> ` : ""}›</span></div>` +
+      `<div class="figs">${model.items.map((i) => `<div class="fig${i.id === "total" ? " main" : ""}" data-money="${i.id}"><div class="k">${escapeHtml(i.label)}</div><div class="v ${i.cls}">${escapeHtml(i.text)}</div><div class="s">${escapeHtml(i.sub)}</div></div>`).join("")}</div>` +
       (model.note ? `<div class="warn">${escapeHtml(model.note)}</div>` : "");
     this._fit();
   }
@@ -3582,6 +4031,8 @@ const DE_CSS = `
   table.cost td.none{text-align:left;color:var(--secondary-text-color);font-size:13px;white-space:normal}
   table.cost .money{font-size:15.5px;font-weight:600;color:var(--primary-text-color)}
   .money.neg{color:var(--error-color,#e53935)}.money.pos{color:var(--success-color,#43a047)}
+  table.cost td[data-state=partial] .money{font-weight:500;color:var(--secondary-text-color)}table.cost td[data-state=partial] small,table.cost td[data-state=severe] small,table.cost td[data-state=none] small{color:var(--warning-color,#fb8c00)}
+  table.cost td.saved .money{font-weight:500;color:var(--secondary-text-color)}
   table.cost .money.neg{color:var(--error-color,#e53935)}table.cost .money.pos{color:var(--success-color,#43a047)}
   .toggle{display:flex;gap:6px}
   .toggle button{all:unset;cursor:pointer;font-size:14px;padding:5px 14px;border:1px solid var(--divider-color,#555);border-radius:999px;color:var(--primary-text-color)}
@@ -3943,7 +4394,7 @@ function balanceHtml(s, view, compact) {
  * Periods. Every period boundary is a LOCAL midnight (Australia/Hobart, daylight saving included: a day can be 23 or
  * 25 hours). The statistics are hourly, so energy is only ever summed over whole hours.
  * ---------------------------------------------------------------------------------------------- */
-export const ENERGY_PERIODS = ["last24", "today", "yesterday", "week", "month", "lastmonth"];
+export const ENERGY_PERIODS = ["last24", "today", "yesterday", "week", "month", "lastmonth", "custom"];
 export const DEVICE_PERIODS = ["today", "yesterday", "week", "month", "lastmonth", "custom"];
 
 const isoDay = /^\d{4}-\d{2}-\d{2}$/;
@@ -3974,6 +4425,10 @@ export function periodBounds(key, now, tz = DEFAULT_TIMEZONE, custom = null) {
       return { from: monthStart, to: shiftMonth(now, 1, tz), label: monthLabel(now, tz).split(" ")[0], live: true };
     case "lastmonth":
       return { from: shiftMonth(now, -1, tz), to: monthStart, label: "Last month", live: false };
+    case "year": {
+      const { year } = zonedParts(now, tz);
+      return { from: localMidnight(year, 1, 1, tz), to: localMidnight(year + 1, 1, 1, tz), label: "This year", live: true };
+    }
     case "custom": {
       if (!custom || !isoDay.test(String(custom.from)) || !isoDay.test(String(custom.to))) return null;
       const [fy, fm, fd] = custom.from.split("-").map(Number);
@@ -4071,18 +4526,23 @@ export function resolveRates(states, config, now = Date.now(), timeZone = DEFAUL
 /**
  * Variable energy money for [from, to) from the grid import and export statistics, including the hour in progress.
  * `net` = export credit − import cost (negative = money spent). A side without statistics or without a price is null.
- * `missingHours` counts completed hours without usable statistics; the figures then cover the recorded hours only.
+ * `missingHours` counts the completed hours that one of the meters did not record, of `expectedHours`; the figures then
+ * cover the recorded hours only. The hour in progress is counted as far as it is recorded and is never missing.
  */
 export function periodCost({ importBuckets, exportBuckets, from, to, now = Date.now(), tariff, rates, exportRates, timeZone = DEFAULT_TIMEZONE }) {
+  const due = hoursBetween(from, Math.min(to, Math.floor((now - COMPILE_LAG_MS) / HOUR_MS) * HOUR_MS));
+  const gaps = new Set();
   const side = (buckets, prices) => {
     if (!buckets) return { kwh: null, value: null, assumed: false, missing: 0 };
     const total = accumulate(buckets, { from, to: Math.min(to, now), tariff, rates: prices || [], timeZone });
-    const cover = coverage(buckets, from, to, now - COMPILE_LAG_MS);
+    const { present } = recordedHours(buckets);
+    const missing = due.filter((h) => !present.has(h));
+    for (const h of missing) gaps.add(h);
     return {
       kwh: total ? total.kwh : null,
       value: total && prices && prices.length ? total.cost : null,
       assumed: Boolean(total && prices && total.assumed),
-      missing: cover.expected - cover.present,
+      missing: missing.length,
     };
   };
   const imp = side(importBuckets, rates);
@@ -4098,7 +4558,8 @@ export function periodCost({ importBuckets, exportBuckets, from, to, now = Date.
     assumed: imp.assumed || exp.assumed,
     importMissing: imp.missing,
     exportMissing: exp.missing,
-    missingHours: Math.max(imp.missing, exp.missing),
+    missingHours: gaps.size,
+    expectedHours: due.length,
   };
 }
 
@@ -4123,6 +4584,104 @@ export function supplyCharge(schedule, from, to, now = Date.now(), timeZone = DE
   return out;
 }
 
+/**
+ * One period as an electricity bill: import charges − export credit + daily supply charges. Costs are positive and a
+ * negative total is a credit. Every bill figure on every page comes from here.
+ *  - A supply charge is counted in full from the start of each day, once per calendar day.
+ *  - Where recording began inside the period, supply is counted from that day too (`recordedFrom`), so a fixed charge is
+ *    never set against days without energy figures. A gap after that is `missingHours`: its energy is left out and said.
+ *    A caller that loaded only a few days cannot tell the two apart and passes `wholeHistory: false`: then it is a gap.
+ *  - In the first minutes of a day there is no energy record yet: the bill is the supply charge alone (`supplyOnly`).
+ *  - `state` says how far the figures can be trusted, see `billState`. With too little data there is no total: what is known
+ *    stays in the parts and in `known`.
+ *  - `avoided` is what solar used directly would have cost from the grid. It is a saving, never part of the bill.
+ */
+/** From this share of missing hours on, no total is shown. */
+export const SEVERE_SHARE = 0.25;
+
+/**
+ * How complete a bill is:
+ *  "starting"  just after midnight: no energy record yet, the supply charge alone
+ *  "running"   every completed hour is there, the period goes on
+ *  "complete"  every hour of a finished period is there
+ *  "late"      nothing is missing since the records began, which was inside the period
+ *  "partial"   some hours are missing
+ *  "severe"    a quarter of the hours or more are missing
+ *  "none"      no energy record at all
+ */
+function billState({ cost, waiting, recordedFrom, ended }) {
+  if (waiting) return "starting";
+  if (cost.importKwh === null && cost.exportKwh === null) return "none";
+  if (cost.missingHours > 0) return cost.missingHours / cost.expectedHours >= SEVERE_SHARE ? "severe" : "partial";
+  if (recordedFrom !== null) return "late";
+  return ended ? "complete" : "running";
+}
+
+export function billFor({ importBuckets, exportBuckets, solarBuckets = null, from, to, now = Date.now(), tariff, rates, exportRates, supplySchedule, wholeHistory = true, timeZone = DEFAULT_TIMEZONE }) {
+  const began = (buckets) => (buckets && buckets.length ? buckets.reduce((first, b) => (b.unallocated ? first : Math.min(first, b.start)), Infinity) : Infinity);
+  const first = Math.max(began(importBuckets), began(exportBuckets));
+  const late = Number.isFinite(first) && first > from && first < Math.min(to, now);
+  const recordedFrom = wholeHistory && late && coverage(importBuckets, from, first, now).expected > 0 ? first : null;
+  // both meters and the supply charge cover the same days
+  const cost = periodCost({ importBuckets, exportBuckets, from: recordedFrom ?? from, to, now, tariff, rates, exportRates, timeZone });
+  const supply = supplyCharge(supplySchedule, recordedFrom === null ? from : Math.max(from, startOfLocalDay(recordedFrom, timeZone)), to, now, timeZone);
+  const waiting = Boolean(importBuckets && exportBuckets && rates && exportRates) && cost.importKwh === null && cost.exportKwh === null &&
+    now >= from && coverage(importBuckets, from, to, now - COMPILE_LAG_MS).expected === 0;
+  const energy = cost.net === null ? null : -cost.net;
+  const state = billState({ cost, waiting, recordedFrom, ended: to <= now });
+  const sum = supply === null ? null : energy !== null ? energy + supply.total : waiting ? supply.total : null;
+  const total = state === "severe" ? null : sum;
+  const parts = [cost.importCost, cost.exportCredit === null ? null : -cost.exportCredit, supply && supply.total].filter((part) => part !== null);
+  return {
+    ...cost,
+    state,
+    energy: state === "severe" ? null : energy,
+    known: parts.length ? parts.reduce((all, part) => all + part, 0) : null,
+    supply,
+    total,
+    totalAssumed: cost.assumed || Boolean(supply && supply.assumed),
+    supplyOnly: waiting && total !== null,
+    recordedFrom,
+    avoided: solarBuckets && exportBuckets ? avoidedCost({ solarBuckets, exportBuckets, from: recordedFrom ?? from, to, now, tariff, rates, timeZone }) : null,
+  };
+}
+
+/**
+ * Solar used directly (generation − export), hour by hour, valued at the import price of that hour. An hour counts when both were
+ * recorded in full, whether as one row or as twelve; the hour in progress counts as far as both have it. `missing` is the
+ * number of completed hours left out.
+ */
+export function avoidedCost({ solarBuckets, exportBuckets, from, to, now = to, tariff, rates, timeZone = DEFAULT_TIMEZONE }) {
+  if (!rates || !rates.length) return null;
+  const [solar, exported] = [solarBuckets, exportBuckets].map((buckets) => recordedHours(buckets).present);
+  const end = Math.min(to, now);
+  // the counters step in 0.1 kWh, so a single hour may be slightly negative and is not cut off
+  const direct = [];
+  for (const [start, kwh] of solar) {
+    if (start >= from && start + HOUR_MS <= end && exported.has(start)) direct.push({ start, end: start + HOUR_MS, kwh: kwh - exported.get(start) });
+  }
+  const whole = new Set(direct.map((b) => b.start));
+  const running = Math.floor(end / HOUR_MS) * HOUR_MS;
+  const out = new Map(exportBuckets.filter((b) => !b.unallocated).map((b) => [`${b.start}|${b.end}`, b.kwh]));
+  for (const b of solarBuckets) {
+    if (!b.unallocated && b.start >= Math.max(from, running) && b.end <= end && !whole.has(running) && out.has(`${b.start}|${b.end}`)) direct.push({ start: b.start, end: b.end, kwh: b.kwh - out.get(`${b.start}|${b.end}`) });
+  }
+  const total = accumulate(direct, { from, to: end, tariff, rates, timeZone });
+  if (!total || total.cost === null) return null;
+  const done = hoursBetween(from, Math.min(to, Math.floor((now - COMPILE_LAG_MS) / HOUR_MS) * HOUR_MS));
+  return { kwh: Math.max(0, total.kwh), value: Math.max(0, total.cost), assumed: total.assumed, missing: done.filter((h) => !whole.has(h)).length };
+}
+
+/** A bill amount: "$3.42" to pay, "−$0.45" in credit, "—" unknown. */
+export function fmtBill(value, assumed = false) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const cents = Math.round(value * 100);
+  return `${assumed ? "≈" : ""}${cents < 0 ? "−" : ""}$${(Math.abs(cents) / 100).toFixed(2)}`;
+}
+
+/** Colour class of a bill amount: a credit is green; an ordinary charge is not an alarm. */
+export const billClass = (value) => (Number.isFinite(value) && value !== null && Math.round(value * 100) < 0 ? "pos" : "");
+
 /** Money with an explicit sign: "−$1.20" spent, "+$0.45" earned, "—" unknown. */
 export function fmtSigned(value, assumed = false) {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
@@ -4133,7 +4692,7 @@ export function fmtSigned(value, assumed = false) {
 /** Colour class for a signed amount: red spent, green earned, neutral for zero or unknown. */
 export const moneyClass = (value) => (!Number.isFinite(value) || value === null || Math.round(value * 100) === 0 ? "" : value < 0 ? "neg" : "pos");
 
-export const COST_PERIODS = [["today", "Today"], ["yesterday", "Yesterday"], ["thisweek", "This week"], ["lastweek", "Last week"], ["month", "This month"], ["lastmonth", "Last month"]];
+export const COST_PERIODS = [["today", "Today"], ["yesterday", "Yesterday"], ["thisweek", "This week"], ["lastweek", "Last week"], ["month", "This month"], ["lastmonth", "Last month"], ["year", "This year"]];
 
 function makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuckets, unsupported, house }) {
   const memo = new Map();
@@ -4188,7 +4747,7 @@ function periodChips(s, keys, selected, custom, label) {
     .join("");
   const range =
     selected === "custom"
-      ? `<div class="range">${["from", "to"].map((side) => `<label>${side === "from" ? "From" : "To"} <input type="date" data-range="${side}" min="${localDateKey(s.historyStart, s.tz)}" max="${localDateKey(s.generatedAt, s.tz)}" value="${escapeHtml(custom?.[side] || "")}" /></label>`).join("")}</div>`
+      ? `<div class="range">${["from", "to"].map((side) => `<label>${side === "from" ? "From" : "To"} <input type="date" data-range="${side}" min="${localDateKey(s.historyStart, s.tz)}" max="${localDateKey(s.generatedAt, s.tz)}" value="${escapeHtml(custom?.[side] || "")}" /></label>`).join("")}<button type="button" class="tbtn" data-range-show>Show</button></div>`
       : "";
   return `<div class="periods" role="group" aria-label="${escapeHtml(label)}">${chips}</div>${range}`;
 }
@@ -4301,43 +4860,63 @@ function tariffPart(s, admin) {
   );
 }
 
-function energyCostPart(s, selected, admin = false) {
-  const head = `<div class="head">${iconHtml("mdi:cash-multiple")}<div class="title">Energy cost</div><span class="chip t-idle">${s.prices.supplyConfigured ? "Energy and supply" : "Variable energy only"}</span></div>`;
+export function energyCostPart(s, selected, admin = false, custom = null) {
+  const bill = s.prices.supplyConfigured;
+  const head = `<div class="head">${iconHtml("mdi:cash-multiple")}<div class="title">${bill ? "Estimated electricity bill" : "Energy cost"}</div><span class="chip t-idle">${bill ? "Energy and supply" : "Variable energy only"}</span></div>`;
   const periods = [...COST_PERIODS];
   if (selected === "last24") periods.push(["last24", "Last 24 h"]);
   if (selected === "week") periods.push(["week", "Last 7 days"]);
-  const bill = s.prices.supplyConfigured;
-  const money = (label, value, assumed, kwh) => `<td data-label="${label}"><span class="money ${moneyClass(value)}">${fmtSigned(value, assumed)}</span>${kwh === undefined ? "" : `<small>${kwh === null ? "no data" : `${kwhShort(kwh)} kWh`}</small>`}</td>`;
+  if (selected === "custom") periods.push(["custom", periodBounds("custom", s.generatedAt, s.tz, custom)?.label || "Custom range"]);
+  const usage = (kwh) => (kwh === null ? "no data" : `${kwhShort(kwh)} kWh`);
+  const money = (label, value, assumed, sub, state = "") => `<td data-label="${label}"${state ? ` data-state="${state}"` : ""}><span class="money ${billClass(value)}">${fmtBill(value, assumed)}</span>${sub === undefined ? "" : `<small>${sub}</small>`}</td>`;
+  const day = (ms) => new Date(ms).toLocaleDateString("en-AU", { timeZone: s.tz, day: "numeric", month: "short" });
   let anyAssumed = false;
   let anyPartial = false;
+  let anyLate = false;
   const rows = periods
     .map(([key, label]) => {
-      const c = s.costFor(key);
-      if (!c) return `<tr><th scope="row">${label}</th><td colspan="${bill ? 5 : 3}" class="none">Outside the loaded history</td></tr>`;
-      const partial = c.missingHours > 0;
-      anyAssumed = anyAssumed || c.assumed;
-      anyPartial = anyPartial || partial;
-      const estimate = bill && c.net !== null && c.supply ? c.net - c.supply.total : null;
+      const c = s.costFor(key, custom);
+      if (!c) return `<tr><th scope="row">${escapeHtml(label)}</th><td colspan="${bill ? 5 : 4}" class="none">${key === "custom" ? "Choose a start and an end date above" : "Outside the loaded history"}</td></tr>`;
+      const bare = c.state === "none";
+      anyAssumed = anyAssumed || c.totalAssumed;
+      anyPartial = anyPartial || c.missingHours > 0;
+      anyLate = anyLate || c.recordedFrom !== null;
+      const marks = [
+        c.recordedFrom === null ? "" : `<small class="part">from ${day(c.recordedFrom)}</small>`,
+        bare ? '<small class="part">no energy records</small>' : c.missingHours > 0 ? `<small class="part">${missingText(c)}</small>` : "",
+      ].join(" ");
+      const known = c.known === null ? "" : ` Known: ${fmtBill(c.known, c.totalAssumed)}`;
+      const main = bill ? c.total : c.energy;
+      const says = bare
+        ? `No total.${known}`
+        : c.state === "severe"
+          ? `Not enough data.${known}`
+          : main === null
+            ? undefined
+            : { starting: "supply charge only", running: "so far", complete: "complete", late: `since ${c.recordedFrom === null ? "" : day(c.recordedFrom)}`, partial: "Partial estimate" }[c.state];
       return (
-        `<tr data-cost="${key}" class="${key === selected ? "sel" : ""}"><th scope="row">${label}${partial ? `<small class="part" title="${c.missingHours} hours without statistics">partial</small>` : ""}</th>` +
-        money("Import cost", c.importCost === null ? null : -c.importCost, c.importAssumed, c.importKwh) +
-        money("Export credit", c.exportCredit, c.exportAssumed, c.exportKwh) +
-        money(bill ? "Net energy" : "Net", c.net, c.assumed) +
-        (bill ? money("Supply", c.supply ? -c.supply.total : null, Boolean(c.supply && c.supply.assumed)) + money("Est. total", estimate, c.assumed || Boolean(c.supply && c.supply.assumed)) : "") +
+        `<tr data-cost="${key}" class="${key === selected ? "sel" : ""}"><th scope="row">${escapeHtml(label)}${marks}</th>` +
+        money(bill ? "Est. bill" : "Net energy", main, bill ? c.totalAssumed : c.assumed, says, c.state) +
+        money("Import", c.importCost, c.importAssumed, usage(c.importKwh)) +
+        money("Export credit", c.exportCredit === null ? null : -c.exportCredit, c.exportAssumed, usage(c.exportKwh)) +
+        (bill ? money("Supply", c.supply ? c.supply.total : null, Boolean(c.supply && c.supply.assumed), c.supply ? `${+c.supply.days.toFixed(1)} day${c.supply.days === 1 ? "" : "s"}` : undefined) : "") +
+        `<td data-label="Solar saving" class="saved"><span class="money">${c.avoided ? fmtBill(c.avoided.value, c.avoided.assumed) : "—"}</span>${c.avoided ? `<small>${usage(c.avoided.kwh)}${c.avoided.missing ? ` · ${c.avoided.missing} h missing` : ""}</small>` : ""}</td>` +
         "</tr>"
       );
     })
     .join("");
   const notes = [];
   if (s.prices.reason) notes.push(`<b>Costs withheld:</b> ${escapeHtml(s.prices.reason)}.`);
-  else if (s.prices.exportReason) notes.push(`<b>Export credit and net withheld:</b> ${escapeHtml(s.prices.exportReason)}.`);
+  else if (s.prices.exportReason) notes.push(`<b>Export credit and total withheld:</b> ${escapeHtml(s.prices.exportReason)}.`);
   for (const note of s.prices.notes) notes.push(escapeHtml(note));
-  notes.push("Net is export credit minus import cost: <span class=\"money neg\">red</span> is money spent, <span class=\"money pos\">green</span> is net earnings. Today includes the hour in progress.");
-  if (anyPartial) notes.push("<b>partial</b>: some completed hours have no statistics, so the figures cover the recorded hours only.");
+  notes.push(`${bill ? "Est. bill = import − export credit + one supply charge for each day, counted in full from the start of the day." : "No daily supply charge is configured, so no bill is estimated. Net energy = import − export credit."} A minus sign is a credit. Today includes the hour in progress.`);
+  notes.push("Solar saving is what solar used directly in the house would have cost from the grid. It is already left out of the bill and is not subtracted from it.");
+  if (anyLate) notes.push("<b>from</b> a date: Home Assistant has no energy record before it, so energy and supply are both counted from that day only.");
+  if (anyPartial) notes.push("<b>h missing</b>: completed hours without a record. Their energy is not included and not counted as zero use, so the real bill is different: with some hours missing the figure is a <b>partial estimate</b>, with a quarter or more missing there is no total. <b>Known</b> is what the recorded hours and the supply charges come to.");
   const from = s.prices.tariff && s.prices.tariff.confirmedFrom;
   if (anyAssumed) notes.push(`≈ uses a price that is not confirmed for that date.${from ? ` Confirmed prices start ${new Date(`${from}T12:00:00Z`).toLocaleDateString("en-AU", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" })}; earlier days are estimates at those prices.` : ""}`);
-  notes.push(bill ? "Net energy leaves out the daily supply charge. Est. total = net energy minus supply, one charge per calendar day including today. An estimate, not your retailer's bill: payments, rebates, concessions and account credit are not included." : "No daily supply charge is configured, so no total is estimated. These figures are not a bill.");
-  return `${head}<div class="scroll"><table class="cost"><thead><tr><th></th><th>Import cost</th><th>Export credit</th><th>Net${bill ? " energy" : ""}</th>${bill ? "<th>Supply</th><th>Est. total</th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>${notes.map((n) => `<p class="note">${n}</p>`).join("")}${s.prices.tariff ? tariffPart(s, admin) : ""}`;
+  if (bill) notes.push("An estimate, not your retailer's bill: payments, rebates, concessions and account credit are not included. To compare with a bill, choose Custom range above and enter the bill's first and last day.");
+  return `${head}<div class="scroll"><table class="cost"><thead><tr><th></th>${bill ? "<th>Est. bill</th>" : "<th>Net energy</th>"}<th>Import</th><th>Export credit</th>${bill ? "<th>Supply</th>" : ""}<th>Solar saving</th></tr></thead><tbody>${rows}</tbody></table></div>${notes.map((n) => `<p class="note">${n}</p>`).join("")}${s.prices.tariff ? tariffPart(s, admin) : ""}`;
 }
 
 function deviceKpisPart(s, p, asOf) {
@@ -4582,11 +5161,24 @@ export async function computeState(hass, c) {
   // Any period (Today, Yesterday, 7 days, month, custom range...), computed on demand from the buckets already loaded.
   const periods = makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuckets, unsupported, house });
   // Import cost / export credit / net of any period, from the same buckets and prices as everything else on the page.
-  const costFor = (key) => {
-    const bounds = periodBounds(key, now, tz);
-    if (!bounds || bounds.from < historyStart) return null;
-    const cost = periodCost({ importBuckets: buckets.get("house:import"), exportBuckets: buckets.get("house:export"), from: bounds.from, to: bounds.to, now, tariff: c.tariff, rates: prices.rates, exportRates: prices.exportRates, timeZone: tz });
-    return { ...bounds, ...cost, supply: supplyCharge(priced.daily_supply_charge, bounds.from, bounds.to, now, tz) };
+  const yearStart = periodBounds("year", now, tz).from;
+  const billBuckets = Object.fromEntries(houseDefs.map((key) => [key, houseItems[key].source ? buckets.get(`house:${key}`) : null]));
+  let billFrom = historyStart;
+  if (yearStart < historyStart && billBuckets.import) {
+    try {
+      const older = await olderHouseBuckets(hass, houseDefs.filter((key) => houseItems[key].source).map((key) => houseItems[key].source), yearStart, historyStart, now);
+      for (const key of houseDefs) {
+        if (billBuckets[key]) billBuckets[key] = Object.freeze([...(older.get(house[key]) || []), ...billBuckets[key].filter((b) => b.start >= historyStart)]);
+      }
+      billFrom = yearStart;
+    } catch {
+      // the year's row then says it is outside the loaded history; every other period is unaffected
+    }
+  }
+  const costFor = (key, custom) => {
+    const bounds = periodBounds(key, now, tz, custom);
+    if (!bounds || bounds.from < billFrom) return null;
+    return { ...bounds, ...billFor({ importBuckets: billBuckets.import, exportBuckets: billBuckets.export, solarBuckets: billBuckets.solar, from: bounds.from, to: bounds.to, now, tariff: c.tariff, rates: prices.rates, exportRates: prices.exportRates, supplySchedule: priced.daily_supply_charge, timeZone: tz }) };
   };
   const running = runningHour({ buckets, houseDefs, now });
   const daily7 = [];
@@ -4635,6 +5227,28 @@ export async function computeState(hass, c) {
     generatedAt: now,
     historyStart,
   };
+}
+
+/** The hours of this year before the loaded history, for the year's bill. They no longer change, so they are read rarely. */
+const olderCache = new WeakMap();
+const OLDER_REFRESH_MS = 6 * HOUR_MS;
+async function olderHouseBuckets(hass, sources, from, to, now) {
+  const session = hass.connection || hass;
+  const id = JSON.stringify([sources.map((s) => s.entityId), from, to]);
+  const hit = olderCache.get(session);
+  if (hit && hit.id === id && now - hit.at < OLDER_REFRESH_MS) return hit.map;
+  const rows = await withTimeout(hass.callWS({
+    type: "recorder/statistics_during_period",
+    start_time: new Date(from - HOUR_MS).toISOString(),
+    end_time: new Date(to).toISOString(),
+    statistic_ids: sources.map((s) => s.entityId),
+    period: "hour",
+    types: ["change"],
+    units: { energy: "kWh" },
+  }));
+  const map = new Map(sources.map((s) => [s.entityId, toBuckets((rows || {})[s.entityId], s, true).filter((b) => b.start < to)]));
+  olderCache.set(session, { id, at: now, map });
+  return map;
 }
 
 /** What the Energy page shows about the tariff itself: prices in force now, schedule, history. */
@@ -4744,17 +5358,22 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
         },
         true
       );
-      this._root.addEventListener("change", (event) => {
-        const input = event.target && event.target.closest ? event.target.closest("input[data-range]") : null;
-        if (!input) return;
-        const shared = sharedFor(this._config);
-        shared.custom = { ...(shared.custom || {}), [input.dataset.range]: input.value };
-        this._select(shared, "custom");
+      // a keyboard fills a date in digit by digit, so it is taken with the button; what was typed survives a refresh
+      this._root.addEventListener("input", (event) => {
+        const input = event.target?.closest?.("input[data-range]");
+        if (input) this._draft = { ...(this._draft || sharedFor(this._config).custom || {}), [input.dataset.range]: input.value };
       });
       this._root.addEventListener("click", (event) => {
         const tariff = event.target.closest("[data-tariff]");
         if (tariff) {
           this._tariffAction(tariff.dataset);
+          return;
+        }
+        if (event.target.closest("button[data-range-show]")) {
+          const shared = sharedFor(this._config);
+          shared.custom = { ...(shared.custom || {}), ...(this._draft || {}) };
+          this._draft = null;
+          this._select(shared, "custom");
           return;
         }
         const chip = event.target.closest("button[data-period]");
@@ -4900,8 +5519,8 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
       const sel = this._selected(shared, view, keys);
       const p = s.period ? s.period(sel, shared.custom) : null;
       const wide = Math.max(0, (this.clientWidth || 360));
-      if (part === "periods") sections.push(periodChips(s, keys, sel, shared.custom, view === "energy" ? "Energy period" : "Device energy period") + (p ? "" : `<p class="note">${sel === "custom" ? "Pick a start and an end date (at most one year, not in the future)." : "This period is not available."}</p>`));
-      else if (part === "energycost") sections.push(energyCostPart(s, sel, Boolean(this._hass?.user?.is_admin)));
+      if (part === "periods") sections.push(periodChips(s, keys, sel, { ...(shared.custom || {}), ...(this._draft || {}) }, view === "energy" ? "Energy period" : "Device energy period") + (p ? "" : `<p class="note">${sel === "custom" ? "Pick a start and an end date (at most one year, not in the future)." : "This period is not available."}</p>`));
+      else if (part === "energycost") sections.push(energyCostPart(s, sel, Boolean(this._hass?.user?.is_admin), shared.custom));
       else if (!p) sections.push(`<p class="note">${sel === "custom" ? "Choose a valid custom range above." : "No data for this period."}</p>`);
       else if (part === "energybalance") sections.push(energyBalancePart(s, p, wide));
       else if (part === "energydaily") sections.push(energyDailyPart(s, wide));
@@ -5080,8 +5699,13 @@ if (typeof customElements !== "undefined" && !customElements.get("thermowatt-dev
  * ---------------------------------------------------------------------------------------------- */
 let confirmationOpen = false;
 
-export function askConfirm(text, { confirmLabel = "Confirm", cancelLabel = "Cancel", title = "Please confirm" } = {}) {
-  if (confirmationOpen || typeof document === "undefined" || !document.body || !document.body.appendChild) return Promise.resolve(false); // no UI: never act
+export async function askConfirm(text, { confirmLabel = "Confirm", cancelLabel = "Cancel", title = "Please confirm" } = {}) {
+  return (await askChoice({ title, text, cancelLabel, options: [{ label: confirmLabel }] })) === 0;
+}
+
+/** Explain something and offer the possible actions. Resolves to the chosen option's number, or null: nothing is done. */
+export function askChoice({ title, text, options = [], cancelLabel = options.length ? "Cancel" : "Close" }) {
+  if (confirmationOpen || typeof document === "undefined" || !document.body || !document.body.appendChild) return Promise.resolve(null); // no UI: never act
   return new Promise((resolve) => {
     let previousFocus = document.activeElement;
     while (previousFocus?.shadowRoot?.activeElement) previousFocus = previousFocus.shadowRoot.activeElement;
@@ -5092,13 +5716,15 @@ export function askConfirm(text, { confirmLabel = "Confirm", cancelLabel = "Canc
       .back{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;font-family:var(--paper-font-body1_-_font-family,Roboto,system-ui,sans-serif)}
       .box{max-width:420px;width:100%;box-sizing:border-box;max-height:100%;overflow:auto;background:var(--card-background-color,#1c1c1c);color:var(--primary-text-color,#e1e1e1);border-radius:16px;padding:20px 22px;box-shadow:0 12px 40px rgba(0,0,0,.5);border:1px solid var(--divider-color,#444)}
       h2{margin:0 0 8px;font-size:18px;font-weight:600}
-      p{margin:0 0 18px;font-size:16px;line-height:1.45;color:var(--primary-text-color,#e1e1e1)}
+      p{margin:0 0 18px;font-size:16px;line-height:1.45;white-space:pre-line;color:var(--primary-text-color,#e1e1e1)}
       .btns{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap}
       button{all:unset;box-sizing:border-box;cursor:pointer;min-height:44px;min-width:96px;padding:0 18px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;font-size:15.5px;font-weight:600}
       button.cancel{background:color-mix(in srgb,var(--primary-text-color,#e1e1e1) 10%,transparent);color:var(--primary-text-color,#e1e1e1)}
       button.ok{background:var(--primary-color,#03a9f4);color:var(--text-primary-color,#fff)}
+      button.more{border:1px solid var(--divider-color,#555);color:var(--primary-text-color,#e1e1e1)}
+      button.bad{background:var(--error-color,#c62828);color:#fff;border:0}
       button:focus-visible{outline:3px solid var(--primary-color,#03a9f4);outline-offset:2px}
-    </style><div class="back" part="backdrop"><div class="box" role="alertdialog" aria-modal="true" aria-labelledby="t" aria-describedby="d"><h2 id="t">${escapeHtml(title)}</h2><p id="d">${escapeHtml(text)}</p><div class="btns"><button class="cancel" data-answer="no">${escapeHtml(cancelLabel)}</button><button class="ok" data-answer="yes">${escapeHtml(confirmLabel)}</button></div></div></div>`;
+    </style><div class="back" part="backdrop"><div class="box" role="alertdialog" aria-modal="true" aria-labelledby="t" aria-describedby="d"><h2 id="t">${escapeHtml(title)}</h2><p id="d">${escapeHtml(text)}</p><div class="btns"><button class="cancel" data-answer="no">${escapeHtml(cancelLabel)}</button>${options.map((o, i) => `<button class="${i ? "more" : "ok"}${o.tone === "bad" ? " bad" : ""}" data-answer="${i || "yes"}">${escapeHtml(o.label)}</button>`).join("")}</div></div></div>`;
     let done = false;
     const finish = (answer) => {
       if (done) return;
@@ -5109,7 +5735,7 @@ export function askConfirm(text, { confirmLabel = "Confirm", cancelLabel = "Canc
       globalThis.window?.removeEventListener?.("popstate", onNavigation);
       host.remove();
       previousFocus?.focus({ preventScroll: true });
-      resolve(answer);
+      resolve(answer === true ? 0 : answer === false ? null : answer);
     };
     const onKey = (event) => {
       if (event.key === "Escape") {
@@ -5118,14 +5744,14 @@ export function askConfirm(text, { confirmLabel = "Confirm", cancelLabel = "Canc
         finish(false);
       } else if (event.key === "Tab") {
         event.preventDefault();
-        const cancel = root.querySelector("button.cancel");
-        const confirm = root.querySelector("button.ok");
-        (root.activeElement === cancel ? confirm : cancel).focus();
+        const all = [...root.querySelectorAll("button")];
+        const at = all.indexOf(root.activeElement);
+        all[(at + (event.shiftKey ? -1 : 1) + all.length) % all.length]?.focus();
       }
     };
     root.addEventListener("click", (event) => {
       const button = event.target && event.target.closest ? event.target.closest("button[data-answer]") : null;
-      if (button) finish(button.dataset.answer === "yes");
+      if (button) finish(button.dataset.answer === "yes" ? true : button.dataset.answer === "no" ? false : Number(button.dataset.answer));
       else if (event.target && event.target.classList && event.target.classList.contains("back")) finish(false);
     });
     const onNavigation = () => finish(false);
@@ -5141,14 +5767,15 @@ export function askConfirm(text, { confirmLabel = "Confirm", cancelLabel = "Canc
 }
 
 /** Run one authorised action from a card: confirm first when the original tile asked, then call the service once. */
+const failureText = (err) => (["service_validation_error", "home_assistant_error"].includes(err?.code) && refusalText(err, "")) || "Home Assistant could not complete this action.";
+
 async function sendDashboardService(card, hass, domain, service, data) {
   try {
     await hass.callService(domain, service, data);
     return true;
-  } catch {
-    card?.dispatchEvent(new CustomEvent("hass-notification", {
-      detail: { message: "Home Assistant could not complete this action." }, bubbles: true, composed: true,
-    }));
+  } catch (err) {
+    // a refusal with a reason (a wrong time, a relay fault) is said as the controller words it
+    toast(card, failureText(err));
     return false;
   }
 }
@@ -5167,7 +5794,17 @@ export async function runAction(hass, action, { card, stillAllowed = () => true 
   if (!allowed()) return false;
   if (action.confirm && !(await askConfirm(action.confirm, { confirmLabel: action.confirm_label || "Confirm" }))) return false;
   if (!allowed()) return false;
-  return sendDashboardService(card, current(), action.domain, action.service, { entity_id: action.entity_id });
+  if (action.key) {
+    if (isPending(action.key, action.signature)) return false;
+    inFlight.set(action.key, { signature: action.signature, until: Date.now() + PENDING_MS });
+    if (card) card.hass = card._hass; // show at once that something was sent
+  }
+  const sent = await sendDashboardService(card, current(), action.domain, action.service, action.data || { entity_id: action.entity_id });
+  if (!sent && action.key) {
+    inFlight.delete(action.key);
+    if (card) card.hass = card._hass;
+  }
+  return sent;
 }
 
 /** The generator turns each native conditional tile into one rule; the first rule whose conditions hold wins. */
@@ -6787,22 +7424,6 @@ export function showerStage(shower, fanStatusState) {
   return { text: drying ? "Drying" : "Shower", tone: "info" };
 }
 
-export const STOP_DRYING_CONFIRM = "Stop this drying cycle? The time left is cleared, and the rail stays off until the next shower or request.";
-
-export function towelButton(towelRelay, towelSwitch, configuredHours, cancel, remaining) {
-  const bad = (s) => !s || BAD_STATES.includes(String(s.state).toLowerCase());
-  if (bad(towelSwitch) || bad(towelRelay)) return { kind: "inert", label: "Towel drying unavailable" };
-  const hours = Number.isFinite(Number(configuredHours)) && Number(configuredHours) > 0 ? Number(configuredHours) : null;
-  // the button reads "unknown" until its first press: only "unavailable" or missing rules it out
-  const seconds = Number(remaining?.attributes?.remaining_seconds);
-  const drying = String(towelSwitch.state).toLowerCase() === "on" || seconds > 0;
-  if (drying && cancel && cancel.state !== "unavailable") return { kind: "cancel", label: "Stop drying", press: true };
-  if (String(towelSwitch.state).toLowerCase() === "on") return { kind: "cancel", label: "Cancel towel drying" };
-  return { kind: "run", label: `Dry towels${hours ? ` · ${hours % 1 ? hours.toFixed(1) : hours} h` : ""}` };
-}
-
-export const TOWEL_CONFIRM = "Request one towel-rail drying cycle? It only heats during off-peak.";
-
 class ThermowattBathroomCard extends TwBase {
   setConfig(config) {
     if (!config || !config.name || !config.humidity) throw new Error("name and humidity are required");
@@ -6835,16 +7456,19 @@ class ThermowattBathroomCard extends TwBase {
     };
     const fanMinutes = numberOf(c.fan_duration);
     const towelHours = numberOf(c.towel_duration);
-    const fanSwitch = stateOf(h, c.fan_switch);
-    const fanButtonModel = fanButton(fanSwitch && fanSwitch.state, ((fanSwitch || {}).attributes || {}).remaining_seconds, fanMinutes ?? ((fanSwitch || {}).attributes || {}).configured_minutes, (stateOf(h, c.fan_running) || {}).state);
+    const button = (plan) => {
+      const busy = isPending(plan.key, plan.signature);
+      return { label: busy ? "Working…" : plan.label, busy, kind: plan.explain || plan.ask?.options.some((o) => o.path) ? "explain" : plan.action || plan.ask?.options[0].id === "queue" ? "run" : "cancel" };
+    };
     const towelSwitch = stateOf(h, c.towel_switch);
     return {
       ...base,
       fan: fanLine(stateOf(h, c.fan_running)),
       towel: towelLine(stateOf(h, c.towel_heating), stateOf(h, c.towel_remaining), towelSwitch),
       background: numberOf(c.background),
-      fanButton: fanButtonModel,
-      towelButton: towelButton(stateOf(h, c.towel_heating), towelSwitch, towelHours, c.towel_cancel ? stateOf(h, c.towel_cancel) : null, stateOf(h, c.towel_remaining)),
+      fanButton: button(fanPlan(h, c)),
+      towelButton: button(towelPlan(h, c, Date.now(), c.timezone)),
+      moisture: c.compact ? null : fanFacts(h, c).moisture,
       stage: showerStage(base.shower, stateOf(h, c.fan_status)),
       lastRun: c.compact ? null : lastFanRun(stateOf(h, c.fan_status), Date.now(), c.timezone),
       fanMinutes,
@@ -6878,27 +7502,12 @@ class ThermowattBathroomCard extends TwBase {
         const info = event.target.closest("button[data-info]");
         const sheet = event.target.closest("button[data-sheet]");
         if (sheet) return void openSheet(this, { kind: sheet.dataset.sheet, bathroom: this._config });
-        const mdl = this._model();
-        const button = fan || towel;
-        if (button && !button.disabled) {
-          const key = fan ? "fanButton" : "towelButton";
-          const kind = mdl[key].kind;
-          if (kind === "inert") return;
-          if (towel && mdl[key].press) {
-            runAction(this._hass, { domain: "button", service: "press", entity_id: c.towel_cancel, confirm: STOP_DRYING_CONFIRM, confirm_label: "Stop drying" }, { card: this, stillAllowed: () => Boolean(this._model()[key].press) });
-            return;
-          }
-          runAction(this._hass, {
-            domain: "switch",
-            service: kind === "cancel" ? "turn_off" : "turn_on",
-            entity_id: fan ? c.fan_switch : c.towel_switch,
-            confirm: towel && kind === "run" ? TOWEL_CONFIRM : null,
-            confirm_label: "Request drying",
-          }, { card: this, stillAllowed: () => this._model()[key].kind === kind });
-        } else if (info) moreInfo(this, info.dataset.info);
+        if (fan) runPlan(this, (hass) => fanPlan(hass, c));
+        else if (towel) runPlan(this, (hass) => towelPlan(hass, c, Date.now(), c.timezone));
+        else if (info) moreInfo(this, info.dataset.info);
       });
     }
-    const button = (kind, attr, label, icon, status) => `<button class="act${kind === "cancel" ? " t-warn" : kind === "run" ? " t-info" : ""}" ${attr}${kind === "inert" ? " disabled" : ""}>${iconHtml(icon)}<span class="tx"><span class="n">${escapeHtml(label)}</span>${status ? `<span class="s${status.on ? " on" : ""}">${escapeHtml(status.text)}</span>` : ""}</span></button>`;
+    const button = (kind, attr, label, icon, status) => `<button class="act${kind === "cancel" ? " t-warn" : kind === "run" ? " t-info" : ""}" ${attr}>${iconHtml(icon)}<span class="tx"><span class="n">${escapeHtml(label)}</span>${status ? `<span class="s${status.on ? " on" : ""}">${escapeHtml(status.text)}</span>` : ""}</span></button>`;
     const settings = c.compact
       ? ""
       : `<div class="set">${c.fan_duration ? `<button class="chipbtn" data-sheet="fan" aria-label="Fan settings">${iconHtml("mdi:tune-variant")}Fan settings · ${m.fanMinutes === null ? "—" : `${Math.round(m.fanMinutes)} min`}</button>` : ""}${c.towel_duration ? `<button class="chipbtn" data-sheet="towel" aria-label="Towel rail settings">${iconHtml("mdi:tune-variant")}Towel rail settings · ${m.towelHours === null ? "—" : `${m.towelHours % 1 ? m.towelHours.toFixed(1) : m.towelHours} h`}</button>` : ""}</div>`;
@@ -6917,7 +7526,7 @@ class ThermowattBathroomCard extends TwBase {
     </style><div class="head">${iconHtml("mdi:shower-head")}<div class="title">${escapeHtml(m.name)}</div><span class="chip${toneClass(shower.tone)}">${escapeHtml(shower.text)}</span></div>
       <div class="nums"><div><div class="big">${escapeHtml(m.humidity ?? "—")}${m.humidity === null ? "" : '<span class="unit">%</span>'}</div><div class="lab">Humidity${m.background === null ? "" : ` · background ${Math.round(m.background)}\u00a0%`}</div></div>
       <div><div class="big">${escapeHtml(m.temperature ?? "—")}${m.temperature === null ? "" : '<span class="unit">°C</span>'}</div><div class="lab">Temperature</div></div></div>
-      ${c.compact ? "" : `<div><div class="kv"><span class="k">Fan</span><span class="v${toneClass(m.fan.tone)}">${escapeHtml(m.fan.text)}</span></div><div class="kv"><span class="k">Towel rail</span><span class="v${toneClass(m.towel.tone)}">${escapeHtml(m.towel.text)}</span></div>${m.lastRun ? `<div class="kv"><span class="k">Last fan run</span><span class="v">${escapeHtml(m.lastRun)}</span></div>` : ""}</div>`}
+      ${c.compact ? "" : `<div><div class="kv"><span class="k">Fan</span><span class="v${toneClass(m.fan.tone)}">${escapeHtml(m.fan.text)}</span></div><div class="kv"><span class="k">Towel rail</span><span class="v${toneClass(m.towel.tone)}">${escapeHtml(m.towel.text)}</span></div>${m.moisture && m.moisture !== "unknown" ? `<div class="kv"><span class="k">Room</span><span class="v${toneClass(m.moisture === "elevated" ? "warn" : "ok")}">${MOISTURE_TEXT[m.moisture]}</span></div>` : ""}${m.lastRun ? `<div class="kv"><span class="k">Last fan run</span><span class="v">${escapeHtml(m.lastRun)}</span></div>` : ""}</div>`}
       <div class="btns">${button(m.fanButton.kind, "data-fan", m.fanButton.label, "mdi:fan", c.compact ? { text: m.fan.on === null ? "Status unknown" : m.fan.on ? "Fan running" : "Fan is off", on: m.fan.on } : null)}${c.towel_switch ? button(m.towelButton.kind, "data-towel", m.towelButton.label, "mdi:radiator", c.compact ? { text: m.towel.short, on: m.towel.on } : null) : ""}</div>
       ${settings}${c.compact ? "" : '<div class="chart"></div>'}</ha-card>`;
     if (this._paint(key, html) && !c.compact && c.history) {
@@ -7056,7 +7665,7 @@ class ThermowattDoorsCard extends TwBase {
     } else if (this._error) events = `<p class="note">Door history is unavailable (${escapeHtml(this._error)}).</p>`;
     else events = '<p class="note">Loading door history…</p>';
     const tile = (name, icon, tone, note, elapsed) => `<div class="door${toneClass(tone.t)}"><div class="dn">${iconHtml(icon)}<span>${name}</span></div><div class="ds">${escapeHtml(tone.v)}${elapsed ? `<span class="el"> · ${escapeHtml(elapsed)}</span>` : ""}</div><div class="dd">${escapeHtml(note)}</div></div>`;
-    const key = JSON.stringify([c.household?.doors ? doorsHint(h, c.household) : "", garageTone, frontTone, width, this._loadedAt, this._error, since(garage, garageTone.t !== "idle"), since(front, frontTone.t !== "idle")]);
+    const key = JSON.stringify([c.household?.doors ? doorsHint(h, c.household, Date.now(), c.timezone) : "", garageTone, frontTone, width, this._loadedAt, this._error, since(garage, garageTone.t !== "idle"), since(front, frontTone.t !== "idle")]);
     const painted = this._paint(
       key,
       `<ha-card class="fill"><style>${COMPACT_CSS}${CHART_CSS}
@@ -7072,7 +7681,7 @@ class ThermowattDoorsCard extends TwBase {
         .alerts ha-icon{--mdc-icon-size:18px;color:var(--secondary-text-color)}.alerts .when{margin-left:auto;color:var(--secondary-text-color);white-space:nowrap}
         .alerts:focus-visible{outline:2px solid var(--primary-color)}
       </style><div class="head">${iconHtml("mdi:shield-home")}<div class="title">Doors</div><span class="chip t-idle">Monitoring only</span></div>
-      ${c.household?.doors ? `<button class="alerts" data-alerts>${iconHtml("mdi:tune-variant")}<span>Door left open alert settings</span><span class="when">${escapeHtml(doorsHint(h, c.household).replace("monitoring only", ""))} ›</span></button>` : ""}
+      ${c.household?.doors ? `<button class="alerts" data-alerts>${iconHtml("mdi:tune-variant")}<span>Door left open alert settings</span><span class="when">${escapeHtml(doorsHint(h, c.household, Date.now(), c.timezone).replace("monitoring only", ""))} ›</span></button>` : ""}
       <div class="doors">${tile("Garage door", garageTone.t === "warn" ? "mdi:garage-open-variant" : "mdi:garage-variant", garageTone, "Closed-position contact only: it does not show the door fully open or moving.", since(garage, garageTone.t !== "idle"))}${tile("Front door", "mdi:door", frontTone, "Contact only: closed does not mean locked.", since(front, frontTone.t !== "idle"))}</div>
       ${timeline ? `<h4>Last 7 days</h4>${timeline}` : ""}<h4>Recent activity</h4>${events}</ha-card>`
     );
@@ -7199,11 +7808,26 @@ class ThermowattWeatherCard extends TwBase {
  * <thermowatt-attention-strip>: what needs attention, from ONE server-side template shared with the System page, so
  * the two can never disagree. Until the template has answered it says so; it never claims "all normal" without data.
  * ---------------------------------------------------------------------------------------------- */
+const PAGE_NAMES = { bathrooms: "Bathrooms", "lights-doors": "Lights & Doors", "hot-water": "Hot water", energy: "Energy", system: "System" };
+
+/** Every current problem in one window, the critical ones first, with a way to the page of each affected device. */
+export function problemQuestion(chips) {
+  const ordered = [...chips].sort((a, b) => Number(b.tone === "bad") - Number(a.tone === "bad"));
+  const critical = ordered.filter((c) => c.tone === "bad").length;
+  const pages = [...new Set(ordered.map((c) => c.path))];
+  return {
+    title: `${chips.length} ${chips.length === 1 ? "problem" : "problems"}${critical && critical < chips.length ? `, ${critical} critical` : ""}`,
+    text: ordered.map((c) => `${c.tone === "bad" ? "Critical: " : ""}${c.text}`).join("\n"),
+    options: pages.map((path) => ({ label: `Open ${PAGE_NAMES[path]}`, path })),
+    cancelLabel: "Close",
+  };
+}
+
 export function attentionModel(result) {
   const items = Array.isArray(result && result.items) ? result.items.filter((i) => i && i.text) : null;
   if (items === null) return { state: "unknown", chips: [{ text: "Checking system status…", tone: "idle" }] };
-  if (!items.length) return { state: "ok", chips: [{ text: "All systems normal", tone: "ok" }] };
-  return { state: "attention", chips: items.map((i) => ({ text: i.text, tone: TONES.includes(i.tone) ? i.tone : "warn" })) };
+  if (!items.length) return { state: "ok", chips: [] };
+  return { state: "attention", chips: items.map((i) => ({ text: i.text, tone: TONES.includes(i.tone) ? i.tone : "warn", path: PAGE_NAMES[i.path] ? i.path : "system" })) };
 }
 
 class ThermowattAttentionStrip extends TwBase {
@@ -7275,20 +7899,41 @@ class ThermowattAttentionStrip extends TwBase {
     const root = this._shadow();
     if (!this._wired) {
       this._wired = true;
-      root.addEventListener("click", () => c.path && navigateTo(c.path));
+      const go = async (event) => {
+        if (event.target.closest("[data-problems]")) {
+          const question = problemQuestion(this._model.chips);
+          const answer = await askChoice(question);
+          if (answer !== null) navigateTo(question.options[answer].path);
+          return;
+        }
+        const path = event.target.closest("[data-path]")?.dataset.path;
+        if (path) navigateTo(path);
+      };
+      root.addEventListener("click", go);
     }
-    const tone = m.state === "ok" ? "ok" : m.state === "attention" ? "warn" : "idle";
+    const tone = m.state === "ok" ? "ok" : m.state !== "attention" ? "idle" : m.chips.some((x) => x.tone === "bad") ? "bad" : "warn";
+    const count = m.state === "attention" ? m.chips.length : 0;
+    const label = `System: ${count ? `${count} problem${count === 1 ? "" : "s"}: ${m.chips.map((x) => x.text).join(", ")}` : m.state === "ok" ? "everything works" : m.chips.map((x) => x.text).join(", ")}`;
+    const shown = count > 1 ? [m.chips.find((x) => x.tone === "bad") || m.chips[0], { text: `+${count - 1} more`, tone: "idle" }] : m.chips;
+    const zone = (path, extra) => `<${path ? "button" : "span"} class="zone${extra}"${path ? ` data-path="${escapeHtml(path)}"` : ""}`;
     this._paint(
       JSON.stringify([m, this._facts]),
-      `<ha-card class="strip${toneClass(tone)}" role="${c.path ? "link" : "status"}" tabindex="${c.path ? 0 : -1}" aria-label="System health: ${escapeHtml(m.chips.map((x) => x.text).join(", "))}"><style>${COMPACT_CSS}
-        ha-card.strip{flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 14px;cursor:${c.path ? "pointer" : "default"};background:color-mix(in srgb,var(--tw-tone) 9%,var(--card-background-color,#1c1c1c))}
-        ha-card.strip ha-icon{--mdc-icon-size:20px;color:var(--tw-tone)}
-        .k{font-size:13px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--secondary-text-color)}
-        .sp{flex:1}.go{font-size:13px;color:var(--secondary-text-color)}
-        .fact{font-size:13px;color:var(--secondary-text-color);white-space:nowrap;font-variant-numeric:tabular-nums}.fact.t-warn{color:var(--tw-warn);font-weight:600}
-        ha-card.strip ha-icon{flex:none}
-        @container (max-width:520px){.go,.k{display:none}ha-card.strip{column-gap:8px}}
-      </style>${iconHtml(m.state === "ok" ? "mdi:check-circle-outline" : m.state === "attention" ? "mdi:alert-outline" : "mdi:help-circle-outline")}<span class="k">System</span>${m.chips.map((x) => `<span class="chip${toneClass(x.tone)}">${escapeHtml(x.text)}</span>`).join("")}<span class="sp"></span>${(this._facts || []).map((f) => `<span class="fact${toneClass(f.tone)}">${escapeHtml(f.text)}</span>`).join("")}${c.path ? '<span class="go">Details ›</span>' : ""}</ha-card>`
+      `<ha-card class="strip${toneClass(tone)}"><style>${COMPACT_CSS}
+        ha-card.strip{flex-direction:row;flex-wrap:wrap;align-items:stretch;gap:2px 4px;padding:3px 6px;background:color-mix(in srgb,var(--tw-tone) 9%,var(--card-background-color,#1c1c1c))}
+        .zone{all:unset;box-sizing:border-box;min-width:0;max-width:100%;display:flex;align-items:center;gap:7px;min-height:max(36px,calc(var(--u,11px)*2.9));padding:0 8px;border-radius:9px;font-size:max(13px,calc(var(--u,11px)*1.1));color:var(--secondary-text-color);font-variant-numeric:tabular-nums}
+        button.zone{cursor:pointer;-webkit-tap-highlight-color:transparent}button.zone:hover{background:color-mix(in srgb,var(--primary-text-color) 7%,transparent)}
+        button.zone:focus-visible{outline:2px solid var(--primary-color);outline-offset:-2px}
+        .zone ha-icon{--mdc-icon-size:max(18px,calc(var(--u,11px)*1.6));flex:none}
+        .zone.sys{color:var(--primary-text-color);font-weight:600}.zone.sys ha-icon{color:var(--tw-tone)}
+        .zone.t-warn:not(.sys){color:var(--tw-warn)}.zone.t-bad:not(.sys){color:var(--tw-bad,#e53935);font-weight:600}
+        .zone.faults{padding-left:0;flex:0 1 auto}.zone.faults:empty{display:none}
+        .zone .chip{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .sp{flex:1}
+        /* the wall tablet with its sidebar open: one row while all is well, so the diagram keeps its size. "element off" stays in the label */
+        @container (max-width:560px){ha-card.strip{column-gap:0;padding-inline:2px}.zone{padding-inline:7px;gap:5px}}
+        @container (min-width:441px) and (max-width:560px){.quiet{display:none}}
+        @container (max-width:440px){.zone.wide{order:3;flex-basis:100%}}
+      </style>${zone(c.path, " sys")} aria-label="${escapeHtml(label)}">${iconHtml(m.state === "ok" ? "mdi:check-circle" : m.state === "attention" ? "mdi:alert" : "mdi:help-circle-outline")}<span>System</span></${c.path ? "button" : "span"}>${count ? `<button class="zone faults" data-problems aria-label="${escapeHtml(`Show ${count === 1 ? "the problem" : `all ${count} problems`}`)}">` : '<span class="zone faults">'}${shown.map((x) => `<span class="chip${toneClass(x.tone)}">${escapeHtml(x.text)}</span>`).join("")}</${count ? "button" : "span"}><span class="sp"></span>${(this._facts || []).map((f) => `${zone(f.path, `${toneClass(f.tone)}${f.id === "tank" ? " wide" : ""}`)} data-fact="${escapeHtml(f.id)}" aria-label="${escapeHtml(f.text)}" title="${escapeHtml(f.title || "")}">${iconHtml(f.icon)}<span>${escapeHtml(f.text).replace(/( · set \d+°)?( · element off)$/, (all) => `<span class="quiet">${all}</span>`)}</span></${f.path ? "button" : "span"}>`).join("")}</ha-card>`
     );
   }
 }

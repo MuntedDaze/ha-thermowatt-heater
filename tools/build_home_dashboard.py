@@ -1393,7 +1393,7 @@ SYSTEM_HEALTH_ENERGY = """\
    'value': ((age | round(0) | int) ~ ' s') if age is not none else 'Unknown',
    'tone': 'ok' if (age is not none and age <= 120) else ('warn' if age is not none else 'idle')}
 ]}] %}
-{% if src == 'no_data' %}{% set attention.list = attention.list + [{'text': 'No whole-house energy measurement', 'tone': 'bad'}] %}{% elif src in bad %}{% set attention.list = attention.list + [{'text': 'Energy measurement status unknown', 'tone': 'warn'}] %}{% elif age is not none and age > 900 %}{% set attention.list = attention.list + [{'text': 'Energy measurement is stale', 'tone': 'warn'}] %}{% endif %}
+{% if src == 'no_data' %}{% set attention.list = attention.list + [{'path': 'energy', 'text': 'No whole-house energy measurement', 'tone': 'bad'}] %}{% elif src in bad %}{% set attention.list = attention.list + [{'path': 'energy', 'text': 'Energy measurement status unknown', 'tone': 'warn'}] %}{% elif age is not none and age > 900 %}{% set attention.list = attention.list + [{'path': 'energy', 'text': 'Energy measurement is stale', 'tone': 'warn'}] %}{% endif %}
 """
 
 SYSTEM_HEALTH_SHELLY_ROW = """\
@@ -1419,28 +1419,6 @@ SYSTEM_HEALTH_EMHASS = """\
 """
 
 
-def tapo_sensor_attention(cfg, use):
-    """Low batteries and offline sensors, by name and only when there is something to say.
-
-    A battery entity that is missing or disabled is ignored. When every door contact is offline the hub is the
-    problem and the controller already says so.
-    """
-    parts = []
-    contacts = [use(str(e)) for e in cfg.get("tapo_contacts") or []]
-    hub = " and ".join(f"is_state('{e}', 'unavailable')" for e in contacts) or "false"
-    for item in cfg.get("tapo_sensors") or []:
-        name = str(item["name"]).replace("'", "")
-        if item.get("battery"):
-            parts.append(
-                f"{{% if is_state('{use(item['battery'])}', 'on') %}}{{% set attention.list = attention.list + [{{'text': '{name}: battery low', 'tone': 'warn'}}] %}}{{% endif %}}"
-            )
-        if item.get("sensor"):
-            parts.append(
-                f"{{% if is_state('{use(item['sensor'])}', 'unavailable') and not ({hub}) %}}{{% set attention.list = attention.list + [{{'text': '{name} is offline', 'tone': 'warn'}}] %}}{{% endif %}}"
-            )
-    return parts
-
-
 def system_health_extra(ent):
     """Jinja for the System page's health groups. A group appears only when the mapping names its inputs."""
     cfg = ent.mapping.get("system_health") or {}
@@ -1452,19 +1430,18 @@ def system_health_extra(ent):
     parts = [
         "{% set attention = namespace(list=[]) %}",
         "{% set health_groups = [] %}",
-        "{% if has_fault %}{% set attention.list = attention.list + [{'text': 'Heating control problem', 'tone': 'bad'}] %}{% endif %}",
-        "{% if fault in ['unknown', 'unavailable'] %}{% set attention.list = attention.list + [{'text': 'Heating controller status unknown', 'tone': 'warn'}] %}{% endif %}",
-        "{% if s == 'fault_locked' and not has_fault %}{% set attention.list = attention.list + [{'text': 'Heating supervision fault locked', 'tone': 'bad'}] %}{% endif %}",
-        # Controller 0.5.0 names the device; an older one only says that something is wrong.
+        "{% if has_fault %}{% set attention.list = attention.list + [{'path': 'hot-water', 'text': 'Heating control problem', 'tone': 'bad'}] %}{% endif %}",
+        "{% if fault in ['unknown', 'unavailable'] %}{% set attention.list = attention.list + [{'path': 'hot-water', 'text': 'Heating controller status unknown', 'tone': 'warn'}] %}{% endif %}",
+        "{% if s == 'fault_locked' and not has_fault %}{% set attention.list = attention.list + [{'path': 'hot-water', 'text': 'Heating supervision fault locked', 'tone': 'bad'}] %}{% endif %}",
+        # The controller names the device, its battery or the light; an older one only says that something is wrong.
         "{% set issues = state_attr('@@WARN@@', 'issues') or [] %}",
         "{% set named = issues | selectattr('device', 'defined') | selectattr('device') | list %}",
-        "{% if is_state('@@HEALTH@@', 'on') %}{% for i in named %}{% set attention.list = attention.list + [{'text': i.message | trim('.'), 'tone': 'bad' if i.severity == 'critical' else 'warn'}] %}{% endfor %}",
+        "{% if is_state('@@HEALTH@@', 'on') %}{% for i in named %}{% set attention.list = attention.list + [{'path': 'bathrooms' if i.module | default('') in ['bathroom_fan', 'towel_rail'] else ('lights-doors' if i.module | default('') in ['front_door_lock', 'garage_door', 'garage_unattended_close'] or i.code | default('') == 'light_not_responding' else 'system'), 'text': i.message | trim('.'), 'tone': 'bad' if i.severity == 'critical' else 'warn'}] %}{% endfor %}",
         "{% if named | count < issues | count or not issues %}{% set attention.list = attention.list + [{'text': 'Tapo controller problem', 'tone': 'bad'}] %}{% endif %}{% endif %}",
-        *tapo_sensor_attention(cfg, use),
         "{% if states('@@HEALTH@@') in bad %}{% set attention.list = attention.list + [{'text': 'Tapo controller status unknown', 'tone': 'warn'}] %}{% endif %}",
-        "{% if c in ['auth_locked', 'unavailable'] %}{% set attention.list = attention.list + [{'text': 'Hot water cloud connection', 'tone': 'bad'}] %}{% endif %}",
-        "{% if c in ['unknown', 'none', ''] %}{% set attention.list = attention.list + [{'text': 'Hot water cloud status unknown', 'tone': 'warn'}] %}{% endif %}",
-        "{% if s in bad %}{% set attention.list = attention.list + [{'text': 'Heating supervision status unknown', 'tone': 'warn'}] %}{% endif %}",
+        "{% if c in ['auth_locked', 'unavailable'] %}{% set attention.list = attention.list + [{'path': 'hot-water', 'text': 'Hot water cloud connection', 'tone': 'bad'}] %}{% endif %}",
+        "{% if c in ['unknown', 'none', ''] %}{% set attention.list = attention.list + [{'path': 'hot-water', 'text': 'Hot water cloud status unknown', 'tone': 'warn'}] %}{% endif %}",
+        "{% if s in bad %}{% set attention.list = attention.list + [{'path': 'hot-water', 'text': 'Heating supervision status unknown', 'tone': 'warn'}] %}{% endif %}",
     ]
     source = cfg.get("energy_source")
     if source:
@@ -1635,24 +1612,27 @@ def never_lights(mapping):
     return list(dict.fromkeys(out))
 
 
-def household_block(ent):
-    """Which devices follow which rule of the household automation package (for the settings popups).
+HOUSEHOLD_AUTOMATIONS = ("lamps", "outside", "toilet", "doors")
 
-    Explicit on purpose: nothing is inferred from names. Empty when the mapping does not say.
+
+def household_block(ent):
+    """The household automation sensors of Tapo Smart Controller (schedules, changes by hand, door alerts).
+
+    They name their own lights and doors, so nothing is listed twice. Empty when the mapping does not say.
     """
     cfg = ent.mapping.get("household_automation") or {}
+    unknown = set(cfg) - set(HOUSEHOLD_AUTOMATIONS)
+    if unknown:
+        raise ValueError(f"household_automation has unknown entries: {sorted(unknown)}")
     out = {}
-    for key in ("lamps", "outside"):
-        ids = [str(x) for x in cfg.get(key) or []]
-        if ids:
-            out[key] = ids
-    if cfg.get("toilet"):
-        out["toilet"] = str(cfg["toilet"])
-    if cfg.get("doors"):
-        out["doors"] = True
-    for entity in [*out.get("lamps", []), *out.get("outside", []), out.get("toilet")]:
-        if entity:
-            ent.used[entity] = "home_mapping"
+    for key in HOUSEHOLD_AUTOMATIONS:
+        entity = str(cfg.get(key) or "")
+        if not entity:
+            continue
+        if not re.fullmatch(r"sensor\.[a-z0-9_]+", entity):
+            raise ValueError(f"household_automation.{key} must be a sensor of the controller")
+        ent.used[entity] = "tapo_smart_controller"
+        out[key] = entity
     return out
 
 
@@ -1703,6 +1683,8 @@ TILE_BATHROOM_KEYS = (
     "fan_duration",
     "towel_duration",
     "towel_cancel",
+    "tariff",
+    "tariff_next",
 )
 
 
@@ -1747,6 +1729,17 @@ def home_page_card(ent):
             "price": ent.thermowatt("sensor", "Current import price"),
             "next_change": ent.thermowatt("sensor", "Next tariff change"),
             "tank": ent.thermowatt("sensor", "Bottom temperature"),
+            "age": ent.thermowatt("sensor", "Status age"),
+            "mode": ent.thermowatt("sensor", "Hot water operating mode"),
+            "control": ent.thermowatt("sensor", "Automatic control state"),
+            "fault": ent.thermowatt("sensor", "Controller fault"),
+            "override": ent.thermowatt("sensor", "Hot water override"),
+            "boost": ent.thermowatt("sensor", "Solar boost status"),
+            "heater_mode": ent.thermowatt("sensor", "Thermann mode"),
+            "target": ent.thermowatt("sensor", "Thermann target"),
+            "element": ent.thermowatt("sensor", "Hot water measured element state"),
+            "tank_path": "hot-water",
+            "tariff_path": "energy",
         },
     }
     if household_block(ent):
@@ -2407,6 +2400,9 @@ def bathroom_card_config(ent, name, index, compact=False):
         "fan_status": ent.tapo("sensor", name, "Fan Status"),
         "towel_status": ent.tapo("sensor", name, "Towel Rail Status"),
         "towel_cancel": ent.tapo("button", name, "Towel Rail Cancel Drying Schedule"),
+        # what decides whether a rail may heat now, and when that changes
+        "tariff": ent.tapo("sensor", "Electricity Tariff Status"),
+        "tariff_next": ent.thermowatt("sensor", "Next tariff change"),
         **_timezone(ent),
     }
     if compact:

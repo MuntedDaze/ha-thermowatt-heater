@@ -269,7 +269,30 @@ def test_home_is_one_tablet_fitted_card_in_a_panel_view(home):
     # monitoring detail belongs to the dedicated pages, not the everyday page
     assert not {"hot_water", "bathrooms", "lights"} & set(card)
     # the tank temperature appears in one place only: a line of the status strip
-    assert set(card["status"]) == {"tariff", "price", "next_change", "tank"}
+    assert set(card["status"]) == {
+        "tariff",
+        "price",
+        "next_change",
+        "tank",
+        "age",
+        "mode",
+        "control",
+        "fault",
+        "override",
+        "boost",
+        "heater_mode",
+        "target",
+        "element",
+        "tank_path",
+        "tariff_path",
+    }
+    # every line of the strip opens its own page
+    paths = {v["path"] for v in data["views"]}
+    assert {
+        card["status"]["tank_path"],
+        card["status"]["tariff_path"],
+        card["health"]["path"],
+    } <= paths
     text = json.dumps({k: v for k, v in card.items() if k not in ("health", "status")})
     # the towel popup's "cancel drying" is the only controller button Home knows about
     for name in ("main_bathroom", "ensuite"):
@@ -310,10 +333,14 @@ def test_home_page_tiles_use_only_the_authorised_actions(home, native):
 def test_home_page_tile_entities_exist_in_the_controller_contract(home):
     data, ent = home
     tiles = view(data, "home")["cards"][0]["tiles"]
-    ids = [v for b in tiles["bathrooms"] for k, v in b.items() if k != "name"]
+    ids = [v for b in tiles["bathrooms"] for k, v in b.items() if k not in ("name", "tariff_next")]
+    ids += tiles["household"].values()
     ids += [v for k, v in tiles["doors"].items() if k != "path"]
     for eid in ids:
         assert ent.used[eid] == "tapo_smart_controller", eid
+    # when the peak ends is the hot water controller's business, the only one that knows it
+    for b in tiles["bathrooms"]:
+        assert ent.used[b["tariff_next"]] == "thermann_shadow"
 
 
 def test_tabs_show_text_labels_because_icons_hide_the_title(home, native):
@@ -363,8 +390,9 @@ def test_thermowatt_entities_are_real_entity_names(home):
 
 
 def test_tapo_entities_exist_in_the_published_contract(home, native, generic):
-    contract = json.loads(build.TAPO_CONTRACT.read_text(encoding="utf-8"))["entities"]
-    assert json.loads(build.TAPO_CONTRACT.read_text(encoding="utf-8"))["version"] == "0.4.0"
+    published = json.loads(build.TAPO_CONTRACT.read_text(encoding="utf-8"))
+    contract = {**published["entities"], **published["household_entities"]}
+    assert published["version"] == "0.6.0"
     for _, ent in (home, native, generic):
         for eid, source in ent.used.items():
             if source == "tapo_smart_controller":
@@ -463,10 +491,6 @@ def test_dashboard_never_commands_a_physical_relay_or_the_original_devices(home)
         "switch.main_towel_rail",
         "switch.ensuite_fan",
         "switch.ensuite_towel_rail",
-        # relay-switched lights named for the settings popups; no dashboard action targets them either
-        "switch.front_door_light",
-        "switch.garage_outside_lights",
-        "switch.toilet_main_light",
     }
     for action in actions(data):
         assert action.get("target", {}).get("entity_id") not in originals
@@ -1405,7 +1429,7 @@ def test_device_energy_card_has_no_services_polling_or_cloud_calls():
         assert forbidden not in block, forbidden
     requests = set(re.findall(r'type: "(recorder/[a-z_]+)"', block))
     assert requests == {"recorder/get_statistics_metadata", "recorder/statistics_during_period"}
-    assert "callWS" in block and block.count("hass.callWS(") == 2
+    assert "callWS" in block and block.count("hass.callWS(") == 3
 
 
 def test_device_energy_javascript_unit_tests():
@@ -1931,8 +1955,8 @@ def test_display_cards_never_call_services_or_poll():
     panel = js[js.index("class ThermowattPanelCard") : js.index("export function discoverLights")]
     for forbidden in ("callService", "callWS", "fetch(", "setInterval"):
         assert forbidden not in panel, forbidden
-    # the only services the lights card may call are light.toggle (homeassistant.toggle for a switch the owner
-    # labelled show_as_light) and light.turn_on, on a tap or a slider move
+    # the lights card sends "all displayed lights off" and a brightness itself; a tap goes through runPlan, which
+    # sends one direction to the light's automation (or to the light when it has none)
     lights = js[
         js.index("class ThermowattLightsCard") : js.index(
             'if (typeof customElements !== "undefined") {\n  if (!customElements.get("thermowatt-panel-card"))'
@@ -1941,13 +1965,14 @@ def test_display_cards_never_call_services_or_poll():
     assert set(
         re.findall(r'sendDashboardService\(this, this\._hass, ([^,]+), "(\w+)"', lights)
     ) == {
-        ('id.startsWith("light.") ? "light" : "homeassistant"', "toggle"),
         (
             'domain === "light" ? "light" : "homeassistant"',
             "turn_off",
         ),  # "all displayed lights off": displayed AND on only
         ('"light"', "turn_on"),
     }
+    card = js[js.index("class ThermowattLightsCard") : js.index("const BAD_STATES")]
+    assert card.count("runPlan(") == 1 and "toggle" not in re.findall(r'"(\w+)"', card)
 
 
 def test_panel_templates_are_valid_for_every_view(home, generic):
@@ -2421,20 +2446,56 @@ def test_system_page_names_the_tapo_device_and_the_reason(home):
     assert items(None) == [("Tapo controller problem", "bad")]
 
 
-def test_low_batteries_and_offline_sensors_are_named_only_when_relevant(home):
-    contacts = {"binary_sensor.front_door_door": "off", "binary_sensor.garage_door": "off"}
-    battery, motion = (
-        "binary_sensor.motion_sensor_battery_2",
-        "binary_sensor.motion_sensor_motion_2",
-    )
+def test_each_problem_leads_to_the_page_of_the_affected_device(home):
+    problem = "binary_sensor.tapo_smart_controller_controller_health_problem"
+    warnings = "sensor.tapo_smart_controller_active_health_warnings"
+    issues = [
+        {**_issue("Ensuite fan is not following commands.", "critical"), "module": "bathroom_fan"},
+        {**_issue("Front door contact is offline."), "module": "front_door_lock"},
+        {**_issue("Porch light does not respond."), "code": "light_not_responding"},
+        {**_issue("Garage button battery is low."), "module": "system", "code": "battery_low"},
+    ]
+    state = {"state": "4", "attributes": {"issues": issues}}
+    fault = "sensor.thermann_shadow_controller_fault"
+    model = system_model(home, **{problem: "on", warnings: state, fault: "publish_failed"})
+    assert [i["path"] for i in model["attention"]] == [
+        "hot-water",
+        "bathrooms",
+        "lights-doors",
+        "lights-doors",
+        "system",
+    ]
+    paths = {v["path"] for v in home[0]["views"]}
+    assert {i["path"] for i in model["attention"]} <= paths
 
-    def texts(**states):
-        return [i["text"] for i in system_model(home, **{**contacts, **states})["attention"]]
 
-    assert texts() == []  # batteries that do not exist or are disabled are ignored
-    assert texts(**{battery: "off", motion: "on"}) == []
-    assert texts(**{battery: "on"}) == ["Toilet motion sensor: battery low"]
-    assert texts(**{motion: "unavailable"}) == ["Toilet motion sensor is offline"]
-    assert texts(**{battery: "unavailable", motion: "unknown"}) == []
-    # the hub is offline: one problem, which the controller reports, not one per sensor
-    assert texts(**{motion: "unavailable", **dict.fromkeys(contacts, "unavailable")}) == []
+def test_batteries_and_sensors_are_reported_once_by_the_tapo_controller(home):
+    problem = "binary_sensor.tapo_smart_controller_controller_health_problem"
+    warnings = "sensor.tapo_smart_controller_active_health_warnings"
+    issues = [
+        _issue("Toilet motion sensor battery is low.", device="Toilet motion sensor"),
+        _issue("Porch light does not respond.", device="Porch light"),
+    ]
+    state = {"state": "2", "attributes": {"issues": issues}}
+    # the sensors' own entities say the same: they must not add a second line
+    raw = {
+        "binary_sensor.motion_sensor_battery_2": "on",
+        "binary_sensor.motion_sensor_motion_2": "unavailable",
+    }
+    model = system_model(home, **{problem: "on", warnings: state, **raw})
+    assert [i["text"] for i in model["attention"]] == [
+        "Toilet motion sensor battery is low",
+        "Porch light does not respond",
+    ]
+    assert system_model(home, **raw)["attention"] == []
+
+
+def test_household_automations_are_sensors_of_the_controller(home):
+    _, ent = home
+    block = build.household_block(ent)
+    assert set(block) == {"lamps", "outside", "toilet", "doors"}
+    for wrong in ({"lamps": ["light.a"]}, {"doors": True}, {"garden": "sensor.x"}):
+        ent2 = type(ent).__new__(type(ent))
+        ent2.mapping, ent2.used = {"household_automation": wrong}, {}
+        with pytest.raises(ValueError):
+            build.household_block(ent2)

@@ -5,18 +5,6 @@ import { HOUR, mod } from "./support/fake_ha.mjs";
 
 const st = (state, attributes = {}) => ({ state, attributes });
 
-// ----------------------------------------------------------------------------- manual fan button
-test("the fan button runs for the configured minutes, cancels with the time left, and is inert when status is unknown", () => {
-  assert.deepEqual(mod.fanButton("off", null, 20, "off"), { kind: "run", label: "Run fan — 20 min" });
-  assert.equal(mod.fanButton("off", null, 45, "on").label, "Run fan — 45 min"); // the Bathrooms-page setting shows here
-  assert.equal(mod.fanButton("off", null, undefined, "off").label, "Run fan — 20 min"); // the documented default
-  assert.deepEqual(mod.fanButton("on", 17 * 60 - 20, 20, "on"), { kind: "cancel", label: "Cancel fan — 17 min left" });
-  assert.equal(mod.fanButton("on", 30, 20, "on").label, "Cancel fan — 1 min left");
-  assert.equal(mod.fanButton("on", null, 20, "on").label, "Cancel fan");
-  assert.equal(mod.fanButton("unavailable", null, 20, "off").kind, "inert");
-  assert.equal(mod.fanButton("off", null, 20, "unknown").kind, "inert"); // never a command on an unknown state
-});
-
 // ----------------------------------------------------------------------------- bathroom card
 const BATH = {
   name: "Main Bathroom", humidity: "sensor.h", temperature: "sensor.bt", shower: "binary_sensor.s", fan_running: "binary_sensor.f",
@@ -38,7 +26,6 @@ test("a bathroom shows its numbers, the ACTUAL fan and towel-rail state and the 
   assert.equal(m.fanText, "Running — automatic: shower detected");
   assert.equal(m.towelText, "On — drying after the shower");
   assert.equal(m.dryingLeft, "2 h 40 min left");
-  assert.equal(m.button.label, "Run fan — 20 min");
 });
 
 test("drying time left says when the rail is waiting for off-peak, and is absent when nothing is scheduled", () => {
@@ -53,7 +40,6 @@ test("unavailable bathroom readings are dashes and unknown, never zero", () => {
   assert.equal(m.humidity, null);
   assert.equal(m.shower, null);
   assert.equal(m.fanText, "Status unknown");
-  assert.equal(m.button.kind, "inert");
 });
 
 test("the Home page needs a flow and a tile configuration", () => {
@@ -250,25 +236,29 @@ test("tiles keep a fixed order whatever the states are", () => {
   assert.deepEqual(ids({ "light.a": st("unavailable"), "binary_sensor.f": st("on"), "sensor.gp": st("unknown") }), expected);
 });
 
-test("light tiles show confirmed state and toggle the right domain; unavailable is neutral and inert", () => {
+const DRY = { moisture: "normal", current_rh: 55, excess_rh: 2 };
+const DAMP = { moisture: "elevated", current_rh: 78, excess_rh: 24 };
+const commandsOf = (plan) => [plan.action, ...(plan.ask?.options || []).map((o) => o.action)].filter(Boolean);
+
+test("light tiles show confirmed state and send one direction, never a toggle; unavailable is explained", () => {
   const x = tiles();
   assert.deepEqual([x["light.a"].look, x["light.a"].sub], ["on", "On · 50%"]);
-  assert.deepEqual(x["light.a"].action, { domain: "light", service: "toggle", entity_id: "light.a" });
-  assert.deepEqual(x["switch.relay"].action, { domain: "homeassistant", service: "toggle", entity_id: "switch.relay" });
-  assert.deepEqual([x["light.gone"].look, x["light.gone"].action], ["na", null]);
+  assert.deepEqual(x["light.a"].plan.action, { domain: "light", service: "turn_off", entity_id: "light.a", data: { entity_id: "light.a" } });
+  assert.deepEqual(x["switch.relay"].plan.action, { domain: "homeassistant", service: "turn_on", entity_id: "switch.relay", data: { entity_id: "switch.relay" } });
+  assert.equal(x["light.gone"].look, "na");
+  assert.deepEqual(commandsOf(x["light.gone"].plan), []);
+  assert.match(x["light.gone"].plan.explain.text, /cannot reach this light/);
 });
 
-test("bathroom tiles follow the observed relay and only use the controller's timed overrides", () => {
-  const off = tiles();
-  assert.deepEqual([off["Main Bathroom:fan"].look, off["Main Bathroom:fan"].action.service], ["off", "turn_on"]);
-  assert.equal(off["Main Bathroom:towel"].action.confirm, mod.TOWEL_CONFIRM);
-  // a requested run that the relay has not started is never shown as running
+test("bathroom tiles follow the observed relay, never the request", () => {
   assert.deepEqual([tiles({ "switch.fm": st("on") })["Main Bathroom:fan"].look, tiles({ "switch.fm": st("on") })["Main Bathroom:fan"].sub], ["off", "Requested"]);
   const timed = tiles({ "binary_sensor.f": st("on"), "switch.fm": st("on", { remaining_seconds: 701 }) })["Main Bathroom:fan"];
-  assert.deepEqual([timed.look, timed.sub, timed.action.service], ["on", "Manual · 12m left", "turn_off"]);
+  assert.deepEqual([timed.look, timed.sub], ["on", "Manual · 12m left"]);
   assert.equal(tiles({ "binary_sensor.f": st("on", { control_origin: "automatic" }), "sensor.fs": st("shower_active") })["Main Bathroom:fan"].sub, "Auto · shower");
+  assert.equal(tiles({ "sensor.fs": st("manual_off") })["Main Bathroom:fan"].sub, "Stopped by hand");
   const heating = tiles({ "binary_sensor.w": st("on"), "sensor.wr": st("1h 13m", { remaining_seconds: 4380 }), "switch.wm": st("on") })["Main Bathroom:towel"];
-  assert.deepEqual([heating.look, heating.sub, heating.action], ["on", "Manual · 1h 13m left", { domain: "switch", service: "turn_off", entity_id: "switch.wm" }]);
+  assert.deepEqual([heating.look, heating.sub], ["on", "Manual · 1h 13m left"]);
+  assert.equal(tiles({ "binary_sensor.w": st("on"), "sensor.wr": st("1h 13m", { remaining_seconds: 4380 }) })["Main Bathroom:towel"].sub, "Auto · 1h 13m");
   const waiting = tiles({ "sensor.ws": st("waiting_off_peak"), "switch.wm": st("on") })["Main Bathroom:towel"];
   assert.deepEqual([waiting.look, waiting.sub], ["wait", "Queued · off-peak"]);
   const queued = tiles({ "sensor.ws": st("waiting_off_peak"), "sensor.wr": st("4h 0m", { remaining_seconds: 14400, waiting_for_off_peak: true }) })["Main Bathroom:towel"];
@@ -276,17 +266,100 @@ test("bathroom tiles follow the observed relay and only use the controller's tim
   assert.match(queued.hint, /Waits for off-peak/);
   // requested but not yet heating is queued, never shown as heating
   assert.deepEqual([tiles({ "switch.wm": st("on") })["Main Bathroom:towel"].look, tiles({ "switch.wm": st("on") })["Main Bathroom:towel"].sub], ["wait", "Requested"]);
-  for (const action of Object.values(tiles()).map((x) => x.action).filter(Boolean)) {
-    assert.ok(/^(light\.|switch\.(relay|fm|wm)$)/.test(action.entity_id), action.entity_id);
+});
+
+const fan = (over) => tiles(over)["Main Bathroom:fan"].plan;
+const rail = (over) => tiles(over)["Main Bathroom:towel"].plan;
+
+test("a fan that is off starts at once; one that runs explains what stopping would leave behind", () => {
+  assert.deepEqual([fan().action, fan().ask], [{ domain: "switch", service: "turn_on", entity_id: "switch.fm" }, undefined]);
+  const running = (status, attrs, manual = st("off")) => fan({ "binary_sensor.f": st("on", { control_origin: "automatic" }), "sensor.fs": st(status, attrs), "switch.fm": manual });
+  const damp = running("shower_active", DAMP).ask;
+  assert.match(damp.text, /still damp \(78 %, usually about 54 %\).*mould.*until the next shower/);
+  assert.deepEqual([damp.options[0].label, damp.options[0].tone, damp.cancelLabel], ["Stop anyway", "bad", "Leave it running"]);
+  assert.deepEqual(damp.options[0].action, { domain: "tapo_smart_controller", service: "stop_fan", entity_id: "switch.fm", data: { entity_id: "switch.fm" } });
+  // steam the sensor cannot see: the controller's judgement is used, and no made-up comparison is shown
+  const hidden = running("stabilizing", { moisture: "elevated", current_rh: 56, excess_rh: 3 }).ask;
+  assert.match(hidden.text, /The room is still damp\. /);
+  assert.match(running("stabilizing", { moisture: "settling" }).ask.text, /almost dry.*stop by itself/);
+  assert.match(running("idle", {}).ask.text, /no current humidity reading/); // unknown is never called dry
+  assert.equal(running("idle", DRY).ask.options[0].label, "Stop the fan");
+});
+
+test("a timed run can be stopped or made longer, and automatic drying can carry on without it", () => {
+  const manual = st("on", { remaining_seconds: 14 * 60 });
+  const dry = fan({ "binary_sensor.f": st("on"), "sensor.fs": st("idle", DRY), "switch.fm": manual });
+  assert.equal(dry.label, "Timed run · 14 min left");
+  assert.deepEqual(dry.ask.options.map((o) => o.id), ["stop", "more10", "more30"]);
+  assert.deepEqual(dry.ask.options.slice(1).map((o) => o.action.data.minutes), [24, 44]);
+  const both = fan({ "binary_sensor.f": st("on"), "sensor.fs": st("shower_active", DAMP), "switch.fm": manual });
+  assert.deepEqual(both.ask.options.map((o) => o.id), ["end", "stop", "more10", "more30"]);
+  assert.equal(both.ask.options[0].action.service, "turn_off");
+  const long = fan({ "binary_sensor.f": st("on"), "sensor.fs": st("idle", DRY), "switch.fm": st("on", { remaining_seconds: 115 * 60 }) });
+  assert.deepEqual(long.ask.options.map((o) => o.id), ["stop"]); // the controller's limit is 120: nothing longer to offer
+  assert.match(both.ask.text, /stays off until the next shower/);
+});
+
+test("only a fan that is drying by itself is said to be drying by itself: cooldown and idle are not", () => {
+  const manual = st("on", { remaining_seconds: 19 * 60 });
+  const now = (status, attrs, origin, request = manual) => ({ "binary_sensor.f": st("on", { control_origin: origin }), "sensor.fs": st(status, attrs), "switch.fm": request });
+  for (const [status, attrs, automatic] of [["shower_active", DAMP, true], ["stabilizing", { moisture: "settling" }, true], ["cooldown", DRY, false], ["idle", DRY, false], ["manual_on", DRY, false], ["max_runtime_stopped", DRY, false], ["manual_off", DRY, false]]) {
+    const ask = fan(now(status, attrs, "manual_override")).ask;
+    assert.equal(/automatic drying/.test(ask.text), automatic, status);
+    assert.equal(/until the next shower/.test(ask.text), automatic, status);
+    // one way to stop it, unless there really are two things running
+    assert.deepEqual(ask.options.map((o) => o.id), [...(automatic ? ["end"] : []), "stop", "more10", "more30"], status);
+    assert.match(ask.text, automatic ? /has 19 min left/ : /^19 min left\. The room is dry\.$/, status);
+    // the room may be nearly dry, but a timed run does not end "in a few minutes"
+    assert.doesNotMatch(ask.text, /stop by itself in a few minutes/, status);
   }
+  // switched on at the wall during the cooldown: said so on the tile and in the question
+  const wall = now("cooldown", DRY, "wall_switch", st("off"));
+  assert.equal(tiles(wall)["Main Bathroom:fan"].sub, "Wall switch");
+  assert.match(fan(wall).ask.text, /switched on by hand/);
+  assert.equal(tiles(now("stabilizing", { moisture: "settling" }, "automatic", st("off")))["Main Bathroom:fan"].sub, "Auto · drying");
+  // off during the cooldown: a tap starts a run at once, as at any other time
+  assert.equal(fan({ "sensor.fs": st("cooldown", DRY) }).action.service, "turn_on");
+});
+
+test("a rail asks only where there is something to lose or to know", () => {
+  const room = { ...ROOM, tariff: "sensor.tariff", tariff_next: "sensor.next", towel_cancel: "button.c" };
+  const NOW = Date.UTC(2026, 11, 2, 8, 15); // 19:15 in Hobart
+  const plan = (over) => mod.towelPlan({ states: { ...tileStates(over), "button.c": st("unknown") } }, room, NOW);
+  assert.deepEqual(plan({ "sensor.tariff": st("off_peak") }).action, { domain: "switch", service: "turn_on", entity_id: "switch.wm" });
+  const peak = plan({ "sensor.tariff": st("peak"), "sensor.next": st("2026-12-02T10:00:00+00:00") });
+  assert.match(peak.ask.text, /peak price now.*queued.*at 21:00/);
+  assert.equal(peak.action, undefined);
+  assert.match(plan({ "sensor.tariff": st("unavailable") }).ask.text, /tariff is not known/);
+  const stop = { domain: "button", service: "press", entity_id: "button.c" };
+  const heating = plan({ "binary_sensor.w": st("on"), "sensor.wr": st("1h", { remaining_seconds: 4380 }) });
+  assert.match(heating.ask.text, /1h 13m of drying is left/);
+  assert.deepEqual(heating.ask.options.map((o) => o.action), [stop]);
+  const queued = plan({ "sensor.tariff": st("peak"), "sensor.next": st("2026-12-02T10:00:00+00:00"), "sensor.ws": st("waiting_off_peak"), "sensor.wr": st("4h", { remaining_seconds: 14400, waiting_for_off_peak: true }) });
+  assert.match(queued.ask.text, /only heats at the off-peak price, so it cannot start now.*at 21:00/);
+  assert.deepEqual(queued.ask.options.map((o) => o.action), [stop]);
+  assert.match(plan({ "sensor.ws": st("waiting_device_unavailable"), "switch.wm": st("on") }).ask.text, /relay is offline/);
+  assert.match(plan({ "sensor.ws": st("waiting_tariff_unknown"), "switch.wm": st("on") }).ask.text, /tariff is not known/);
+  // without the cancel button the request itself is withdrawn
+  assert.equal(rail({ "binary_sensor.w": st("on"), "switch.wm": st("on") }).ask.options[0].action.service, "turn_off");
+});
+
+test("tiles only ever command the household's lights and the controller's own switches", () => {
+  const situations = [{}, { "binary_sensor.f": st("on"), "binary_sensor.w": st("on") }, { "switch.fm": st("on"), "switch.wm": st("on") }, { "sensor.ws": st("waiting_off_peak") }];
+  const all = situations.flatMap((over) => Object.values(tiles(over)).flatMap((x) => (x.plan ? commandsOf(x.plan) : [])));
+  assert.ok(all.length > 12);
+  for (const action of all) assert.ok(/^(light\.|switch\.(relay|fm|wm)$)/.test(action.entity_id), action.entity_id);
 });
 
 test("faults are red, unavailable controllers are neutral, and neither is a zero or an off", () => {
   assert.equal(tiles({ "sensor.fs": st("fault_relay") })["Main Bathroom:fan"].look, "bad");
   assert.equal(tiles({ "binary_sensor.w": st("on", { relay_mismatch: true }) })["Main Bathroom:towel"].look, "bad");
   const gone = tiles({ "binary_sensor.f": st("unavailable"), "binary_sensor.w": st("unknown") });
-  assert.deepEqual([gone["Main Bathroom:fan"].look, gone["Main Bathroom:fan"].action], ["na", null]);
-  assert.deepEqual([gone["Main Bathroom:towel"].look, gone["Main Bathroom:towel"].action], ["na", null]);
+  for (const id of ["Main Bathroom:fan", "Main Bathroom:towel"]) {
+    assert.equal(gone[id].look, "na");
+    assert.deepEqual(commandsOf(gone[id].plan), []);
+    assert.match(gone[id].plan.explain.text, /cannot reach/);
+  }
 });
 
 test("relay lights keep their place, and fan, towel, garage and controller relays are never lights", () => {
@@ -304,36 +377,65 @@ test("relay lights keep their place, and fan, towel, garage and controller relay
   assert.doesNotMatch(JSON.stringify([found.excluded, found.candidates]), /garage|main_fan|switch\.ctl/);
 });
 
-test("a fault tile commands nothing, even while a manual request is on", () => {
+test("a fault commands nothing, even while a manual request is on, and gives the controller's reason", () => {
   for (const manual of ["off", "on"]) {
-    const t = tiles({ "sensor.fs": st("fault_relay"), "switch.fm": st(manual), "binary_sensor.w": st("on", { relay_mismatch: true }), "switch.wm": st(manual) });
-    for (const tile of [t["Main Bathroom:fan"], t["Main Bathroom:towel"]]) assert.deepEqual([tile.look, tile.action, tile.nav], ["bad", null, "bathrooms"]);
+    const t = tiles({ "sensor.fs": st("fault_relay", { reason: "The relay did not switch off." }), "switch.fm": st(manual), "binary_sensor.w": st("on", { relay_mismatch: true }), "switch.wm": st(manual) });
+    for (const tile of [t["Main Bathroom:fan"], t["Main Bathroom:towel"]]) {
+      assert.equal(tile.look, "bad");
+      // nothing but clearing this one device's own fault, after a look at it
+      assert.deepEqual(commandsOf(tile.plan).map((a) => [a.service, a.entity_id]), [["clear_fault", tile.id.endsWith("fan") ? "switch.fm" : "switch.wm"]]);
+      assert.equal(tile.plan.ask.options[1].path, "bathrooms");
+    }
+    assert.match(t["Main Bathroom:fan"].plan.ask.text, /^The relay did not switch off\. Press the device's own switch/);
   }
-  assert.equal(tiles({ "sensor.ws": st("fault_relay") })["Main Bathroom:towel"].action, null);
+  assert.deepEqual(tiles({ "sensor.fs": st("fault_sensor") })["Main Bathroom:fan"].plan.explain.options.map((o) => o.id), ["page"]); // a sensor recovers by itself
 });
 
-test("adding a run to a fan that is already running asks first, and an automatic rail says so", () => {
-  const auto = tiles({ "binary_sensor.f": st("on"), "binary_sensor.w": st("on"), "sensor.wr": st("1h 13m", { remaining_seconds: 4380 }) });
-  assert.match(auto["Main Bathroom:fan"].action.confirm, /already running/);
-  assert.equal(auto["Main Bathroom:towel"].sub, "Auto · 1h 13m");
-  assert.equal(auto["Main Bathroom:towel"].action.confirm, mod.TOWEL_CONFIRM);
-  const offline = tiles({ "sensor.ws": st("waiting_device_unavailable"), "switch.wm": st("on") })["Main Bathroom:towel"];
-  assert.doesNotMatch(offline.hint, /off-peak\. /);
+test("a second tap sends nothing until the device has answered or 12 seconds have passed", async () => {
+  mod.clearPending();
+  const states = tileStates({ "light.a": st("off") });
+  const sent = [];
+  const card = { isConnected: true, dispatchEvent() {}, _hass: { states, callService: async (...a) => void sent.push(a) } };
+  const plan = (hass) => mod.homeTiles(hass, TILES)[0].tiles[0].plan;
+  const real = Date.now;
+  let now = Date.UTC(2026, 11, 2, 8, 0);
+  Date.now = () => now;
+  try {
+    assert.equal(await mod.runPlan(card, plan), true);
+    assert.equal(await mod.runPlan(card, plan), false);
+    assert.equal(sent.length, 1);
+    now += mod.PENDING_MS + 1; // no answer: the tile shows the confirmed state again and can be pressed
+    assert.equal(await mod.runPlan(card, plan), true);
+    states["light.a"] = st("on");
+    assert.equal(await mod.runPlan(card, plan), true); // answered: the next press is the other direction
+    assert.deepEqual(sent.map((s) => s[1]), ["turn_on", "turn_on", "turn_off"]);
+    // a refused command does not block the next press
+    states["light.a"] = st("off");
+    card._hass.callService = async () => { throw new Error("no"); };
+    assert.equal(await mod.runPlan(card, plan), false);
+    card._hass.callService = async (...a) => void sent.push(a);
+    assert.equal(await mod.runPlan(card, plan), true);
+  } finally {
+    Date.now = real;
+    mod.clearPending();
+  }
 });
 
 test("old, failed or previous-day money is never shown as current", () => {
   const now = Date.UTC(2026, 11, 2, 3, 0);
   const dayStart = mod.startOfLocalDay(now, "Australia/Hobart");
-  const result = { dayStart, today: { importCost: 2, exportCredit: 1, net: -1, importKwh: 5, exportKwh: 2, missingHours: 10, importMissing: 10, exportMissing: 0 }, yesterday: { net: 0.5, missingHours: 24 } };
+  const result = { dayStart, today: { importCost: 2, exportCredit: 1, energy: 1, total: 2.7, supply: { total: 1.7 }, importKwh: 5, exportKwh: 2, missingHours: 10, expectedHours: 48, state: "partial", importMissing: 10, exportMissing: 0 }, yesterday: { total: null, known: 0.5, missingHours: 23, expectedHours: 24, state: "severe" } };
   const view = (extra) => mod.moneyView(result, { now, loadedAt: now - 60e3, timeZone: "Australia/Hobart", ...extra });
   const fresh = view();
-  assert.equal(fresh.items[0].text, "−$2.00");
-  assert.match(fresh.items[0].sub, /10 h missing/);
-  assert.doesNotMatch(fresh.items[1].sub, /missing/);
-  assert.equal(fresh.items[3].sub, "24 h missing");
+  assert.equal(fresh.items[0].text, "$2.70");
+  assert.deepEqual([fresh.items[0].label, fresh.items[0].sub], ["Partial estimate today", "10 of 48 h missing"]);
+  assert.match(fresh.items[1].sub, /10 h missing/);
+  assert.doesNotMatch(fresh.items[2].sub, /missing/);
+  assert.deepEqual(fresh.yesterday, { text: "not enough data", cls: "" }); // 23 of 24 hours missing is no bill
   assert.match(view({ failed: true }).note, /refresh failed; figures from \d\d:\d\d/);
   for (const stale of [view({ loadedAt: now - 16 * 60e3 }), view({ now: dayStart + 25 * 3600e3, loadedAt: dayStart + 25 * 3600e3 })]) {
     assert.ok(stale.items.every((i) => i.text === "—"));
+    assert.equal(stale.yesterday, null);
     assert.match(stale.note, /not updated since/);
   }
 });
@@ -344,22 +446,34 @@ test("door tiles are monitoring only and never claim a lock", () => {
   assert.equal(tiles({ "sensor.gp": st("Not closed") })["door:garage"].look, "on");
   assert.equal(tiles({ "sensor.gs": st("fault_timeout") })["door:garage"].look, "bad");
   assert.equal(tiles({ "binary_sensor.fd": st("unavailable") })["door:front"].look, "na");
-  for (const id of ["door:garage", "door:front"]) assert.equal(x[id].action, null);
+  for (const id of ["door:garage", "door:front"]) assert.deepEqual([x[id].action, x[id].plan], [undefined, undefined]);
   assert.ok(!/lock/i.test(JSON.stringify([x["door:garage"], x["door:front"]])));
 });
 
-test("Home money: spent is red and negative, earned green, unknown a dash, partial labelled", () => {
+test("Home bill: the total comes first, a credit is green, unknown is a dash, partial is labelled", () => {
   const m = mod.homeMoney({
-    today: { importCost: 2.5, importKwh: 12, exportCredit: 3, exportKwh: 30, net: 0.5, missingHours: 0 },
-    yesterday: { importCost: 4, importKwh: 20, exportCredit: null, exportKwh: null, net: null, missingHours: 2 },
+    today: { importCost: 2.5, importKwh: 12, exportCredit: 3, exportKwh: 30, energy: -0.5, supply: { total: 1.723469, assumed: false }, total: 1.223469, missingHours: 0 },
+    yesterday: { importCost: 4, importKwh: 20, exportCredit: null, exportKwh: null, energy: null, supply: { total: 1.723469 }, total: null, missingHours: 2 },
     rates: { reason: null, exportReason: null },
   });
-  assert.deepEqual(m.items.map((i) => [i.id, i.text, i.cls]), [["import", "−$2.50", "neg"], ["export", "+$3.00", "pos"], ["net", "+$0.50", "pos"], ["yesterday", "—", ""]]);
-  assert.match(m.items[3].sub, /2 h missing/);
+  assert.deepEqual(m.items.map((i) => [i.id, i.text, i.cls]), [["total", "$1.22", ""], ["import", "$2.50", ""], ["export", "−$3.00", "pos"], ["supply", "$1.72", ""]]);
+  assert.equal(m.items[0].label, "Estimated bill today");
+  assert.deepEqual(m.yesterday, null); // an unknown total is not shown as a figure
   assert.match(mod.homeMoney({ rates: { shortNote: "Controller price differs." } }).note, /differs/);
-  const withSupply = mod.homeMoney({ today: { importCost: 2.5, exportCredit: 3, net: 0.5 }, supply: { total: 1.723469, days: 1, assumed: false } });
-  assert.deepEqual(withSupply.total, { text: "−$1.22", cls: "neg" }); // net energy minus one day's supply
-  assert.equal(mod.homeMoney({ today: { net: null }, supply: { total: 1.7 } }).total, null);
   assert.equal(mod.homeMoney(null).items[0].text, "—");
   assert.match(mod.homeMoney({ rates: { reason: "tariff unverified" } }).note, /Costs withheld/);
+});
+
+test("problems: the critical ones first, every one named, and a way to each affected page", () => {
+  const model = mod.attentionModel({ items: [
+    { text: "Front door contact is offline", tone: "warn", path: "lights-doors" },
+    { text: "Ensuite fan is not following commands", tone: "bad", path: "bathrooms" },
+    { text: "Garage button battery is low", tone: "warn", path: "somewhere-else" },
+  ] });
+  const q = mod.problemQuestion(model.chips);
+  assert.equal(q.title, "3 problems, 1 critical");
+  assert.deepEqual(q.text.split("\n"), ["Critical: Ensuite fan is not following commands", "Front door contact is offline", "Garage button battery is low"]);
+  assert.deepEqual(q.options, [{ label: "Open Bathrooms", path: "bathrooms" }, { label: "Open Lights & Doors", path: "lights-doors" }, { label: "Open System", path: "system" }]);
+  assert.equal(mod.problemQuestion(model.chips.slice(0, 1)).title, "1 problem");
+  assert.deepEqual(mod.attentionModel({ items: [] }), { state: "ok", chips: [] });
 });
