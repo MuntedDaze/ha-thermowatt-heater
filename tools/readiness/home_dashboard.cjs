@@ -17,7 +17,7 @@ const pages = [
 const sizes = [
   { name: "desktop", width: 1920, height: 1080 },
   { name: "desktop-no-sidebar", width: 1920, height: 1080, bar: "auto" },
-  { name: "tablet-landscape", width: 1204, height: 633 },
+  { name: "tablet-landscape", width: 1204, height: 633, bar: "docked", hasTouch: true },
   { name: "tablet-portrait", width: 753, height: 1100, hasTouch: true },
   { name: "phone", width: 390, height: 844, hasTouch: true },
 ];
@@ -109,7 +109,7 @@ async function main() {
 
   try {
     for (const { name, width, height, hasTouch, bar } of sizes) {
-      const context = await browser.newContext({ viewport: { width, height }, locale: "en-AU", hasTouch });
+      const context = await browser.newContext({ viewport: { width, height }, locale: "en-AU", colorScheme: "dark", hasTouch });
       await context.route("**/*", (route) => {
         const url = new URL(route.request().url());
         return url.hostname === "127.0.0.1" ? route.continue() : route.abort();
@@ -133,8 +133,19 @@ async function main() {
         if (route === "hot-water") await expect(page.locator("thermowatt-daily-meter-card svg.bars")).toBeVisible();
         const tabs = page.getByRole("tab", { name: title, exact: true });
         if (await tabs.count()) await expect(tabs.first()).toBeVisible();
+        if (route === "lights-doors") {
+          const labels = await page.locator("thermowatt-lights-card .lt-n").evaluateAll((nodes) => ({
+            count: nodes.length,
+            clipped: nodes.filter((n) => n.scrollWidth > n.clientWidth + 1 || n.scrollHeight > n.clientHeight + 1).map((n) => n.textContent),
+          }));
+          expect(labels.count).toBe(6);
+          expect(labels.clipped, `light labels at ${name}`).toEqual([]);
+        }
         const facts = await layout();
         expect(facts.width).toBeGreaterThan(width * 0.65);
+        if (route === "home" && width >= 1148 && height >= 576) expect(facts.bottom, `Home fits ${name}`).toBeLessThanOrEqual(height + 1);
+        if (route === "hot-water") await expect(page.getByText("Solar boost history · 8 days")).toBeVisible();
+        if (route === "device-energy") await expect(page.locator(".dl-row.residual summary")).toBeVisible();
         expect(facts.overflow, `${route} overflow at ${name}`).toEqual([]);
         await page.screenshot({ path: `${output}/${route}-${name}.png`, fullPage: true });
         reports.push({ name, route, ...facts });
@@ -160,6 +171,7 @@ async function main() {
         return { count: pairs.length, bad };
       });
       expect(split.count).toBeGreaterThan(0);
+      await expect(page.locator('thermowatt-home-page [data-group="lights"] button[data-tile]')).toHaveCount(6);
       expect(split.bad, `tile and settings targets at ${name}`).toEqual([]);
       await clear();
       await page.locator('thermowatt-home-page [data-cog="light.living_room_light"]').click();
@@ -175,7 +187,7 @@ async function main() {
       for (const [state, change, before, label, value, sub, yesterday] of [
         ["partial", { missingHours: 2, expectedHours: 14 }, { state: "partial", missingHours: 5, expectedHours: 24 }, "Partial estimate today", /^\$\d+\.\d\d$/, "2 of 14 h missing", /Yesterday \$\d+\.\d\d \(partial\)/],
         ["severe", { missingHours: 13, expectedHours: 14, total: null, energy: null }, { state: "severe", total: null }, "Not enough data today", /^—$/, "13 of 14 h missing", /Yesterday not enough data/],
-        ["none", { missingHours: 14, expectedHours: 14, total: null, energy: null, importKwh: null, importCost: null, exportKwh: null, exportCredit: null }, { state: "none", total: null }, "Estimated bill today", /^—$/, "no energy records today", /Yesterday no data/],
+        ["none", { missingHours: 14, expectedHours: 14, total: null, energy: null, importKwh: null, importCost: null, exportKwh: null, exportCredit: null }, { state: "none", total: null }, "Estimated cost today", /^—$/, "no energy records today", /Yesterday no data/],
       ]) {
         await page.locator("thermowatt-home-page").evaluate((card, [today, yesterday]) => {
           card._money = { ...card._money, today: { ...card._money.today, ...today }, yesterday: { ...card._money.yesterday, ...yesterday } };
@@ -238,7 +250,7 @@ async function main() {
       if (name === "desktop" || name === "phone") {
         await go("home");
         const tile = (id) => page.locator(`thermowatt-home-page button[data-tile="${id}"]`);
-        await expect(page.locator("thermowatt-home-page button[data-tile]")).toHaveCount(10);
+        await expect(page.locator("thermowatt-home-page button[data-tile]")).toHaveCount(12);
         // a labelled relay is a light like any other; a garage relay never is, even if labelled
         await expect(tile("switch.garage")).toHaveCount(0);
         await clear();
@@ -556,12 +568,23 @@ async function main() {
         await action("Yesterday").click();
         await expect(page.locator("svg.sankey")).toBeVisible();
         await expect(page.getByText("Same period for every figure:", { exact: true })).toBeVisible();
+        await page.getByText("Live power now", { exact: true }).click();
+        await expect(page.locator("thermowatt-power-flow-card")).toBeVisible();
+        await go("hot-water");
+        await page.getByText("Earlier days and method").click();
+        await expect(page.locator(".boost .kv")).toHaveCount(48);
+        await page.getByText("Cloud and command diagnostics").click();
+        await expect(page.getByText("Polling and cloud", { exact: true })).toBeVisible();
         await go("device-energy");
         await action("Yesterday").click();
         const list = page.locator("thermowatt-device-energy-card").filter({ has: page.locator("details.dl-row") });
-        await expect(list.locator("details.dl-row")).toHaveCount(3);
+        await expect(list.locator("details.dl-row[data-id]")).toHaveCount(3);
+        await expect(list.locator(".residual summary")).toContainText("Other");
+        await expect(list.locator(".residual .c-life")).toHaveText("—");
+        await expect(list.locator(".residual .c-sel")).toContainText("kWh");
+        await expect(page.locator(".rk.residual")).toContainText("Other");
         await list.locator('[data-table="list"][data-sort="name"]').click();
-        const sorted = await list.locator("details.dl-row > summary .n").allTextContents();
+        const sorted = await list.locator("details.dl-row[data-id] > summary .n").allTextContents();
         expect(sorted).toEqual(sorted.slice().sort((a, b) => a.localeCompare(b)));
         await list.locator("details.dl-row > summary").first().click();
         await expect(list.locator("details.dl-row[open]").getByText("Last 24 hours (kWh per hour)")).toBeVisible();

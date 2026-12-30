@@ -1,9 +1,30 @@
 # Device Energy view
 
-The seventh view of the unified Home dashboard. It reports the electricity used by the individual Tapo
+The third view of the unified Home dashboard. It reports the electricity used by the individual metered
 devices that expose energy monitoring through Home Assistant: **today**, **month to date**, **previous completed
 months**, a monthly comparison, per-device monthly history and the last seven days. It is separate from the
 whole-house Energy view and **read-only**: it never sends a command and never polls a device.
+
+## Other in dashboard v16
+
+The summary, ranking and matched table columns use the intersection of completed recorder hours for generation,
+imports, exports and every selected device. Household = solar + import − export. Other = household − monitored.
+It includes measurement differences and unmetered use. Other has no live watts or lifetime counter.
+Power-only devices use estimates, marked accordingly. Device detail and cost charts still show all available records.
+Daily and monthly Other charts include expandable totals and coverage. Compare partial periods with care.
+
+The card allows ten minutes for hourly compilation. Before the first compiled hour it shows collecting data.
+Only an hourly value or twelve distinct five-minute values qualify. The recorder accounts for normal meter resets.
+Negative deltas, unexplained changes across gaps and duplicate intervals cannot establish matched use.
+Missing hours are omitted from every term and disclosed. With no matches the table retains individual readings
+and the summary withholds the split. UTC buckets bounded by local dates accommodate daylight saving.
+Export beyond generation or monitored use beyond household by more than 0.30 kWh blocks that calculation.
+Smaller negative differences can round to zero with a note. This fixed allowance reflects the resolution of three counters.
+A battery, unsupported meters or duplicate source identifiers also prevent attribution.
+
+Discovery selects one preferred counter per device and excludes measuring parents of circuits on the same platform.
+Two independent meters measuring overlapping physical loads cannot be inferred from names. Exclude one in the mapping
+when installing a submeter. Removing a device can change reconstructed comparisons. Recorder history is preserved.
 
 ## Where it lives and why
 

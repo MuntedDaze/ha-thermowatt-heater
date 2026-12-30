@@ -162,10 +162,10 @@ test("the towel line shows the remaining time once, from the structured value, n
   const towel = st("on", { summary: "Heating — 1h 13m left (automatic)" });
   const left = st("1h 13m", { remaining_seconds: 4380 });
   const line = mod.towelLine(towel, left, st("off"));
-  assert.equal(line.text, "Heating · 1 h 13 min left (automatic)");
-  assert.equal((line.text.match(/left/g) || []).length, 1);
+  assert.equal(line.text, "Drying · 1h 13m remaining (automatic)");
+  assert.equal((line.text.match(/remaining/g) || []).length, 1);
   assert.equal(line.short, "Heating · 1h 13m left");
-  assert.equal(mod.towelLine(towel, left, st("on")).text, "Heating · 1 h 13 min left (requested)"); // manual request
+  assert.equal(mod.towelLine(towel, left, st("on")).text, "Drying · 1h 13m remaining (requested)"); // manual request
   assert.equal(mod.towelLine(st("off"), st("3h", { remaining_seconds: 10800, waiting_for_off_peak: true }), st("on")).text, "Waiting for off-peak · 3 h to dry");
   assert.equal(mod.towelLine(st("off"), st("0m", { remaining_seconds: 0 }), st("off")).text, "Off");
   assert.equal(mod.towelLine(st("unavailable"), left, st("off")).text, "Status unknown");
@@ -921,7 +921,7 @@ test("a bathroom shows the shower, then the drying, and the last fan run when th
   const status = (attributes) => ({ state: "x", attributes });
   assert.equal(mod.showerStage(true, status({ bathroom_status: "shower" })).text, "Shower");
   assert.equal(mod.showerStage(true, status({ bathroom_status: "drying" })).text, "Drying");
-  assert.equal(mod.showerStage(false, status({ bathroom_status: "drying" })).text, "No shower");
+  assert.equal(mod.showerStage(false, status({ bathroom_status: "drying" })).text, "No shower detected");
   assert.equal(mod.showerStage(null, undefined).text, "Shower unknown");
   const now = Date.parse("2026-12-28T02:00:00Z"); // 13:00 in Hobart
   const run = { started_at: "2026-12-27T20:00:00+00:00", minutes: 30.2, reason: "Room dry" };

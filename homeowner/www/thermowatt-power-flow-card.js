@@ -1222,11 +1222,12 @@ class ThermowattLightsCard extends BaseUi {
     if (found.unavailable && !this._config.diagnostics) body += `<p class="note small">${found.unavailable} unavailable light${found.unavailable === 1 ? " is" : "s are"} not shown.</p>`;
     if (this._config.diagnostics) {
       const row = (r) => `<li><b>${escapeHtml(r.name)}</b> <code>${escapeHtml(r.entityId)}</code><br><span>${escapeHtml(r.reason)}</span></li>`;
+      body += '<details class="diag"><summary>Light troubleshooting</summary>';
       body += `<details class="diag"><summary>Troubleshooting: why some lights are not shown (${found.excluded.length})</summary>${found.excluded.length ? `<ul>${found.excluded.map(row).join("")}</ul>` : '<p class="note small">Every light entity Home Assistant has loaded is shown above.</p>'}</details>`;
       if (found.candidates.length) {
         body += `<details class="diag"><summary>Troubleshooting: switches that look like lamps (${found.candidates.length})</summary><p class="note small">Home Assistant lists these as switches, not lights. To show one here, add the label <b>${escapeHtml(this._config.show_as_light_label)}</b> to it in Settings → Areas, labels &amp; zones → Labels.</p><ul>${found.candidates.map((r) => `<li><b>${escapeHtml(r.name)}</b> <code>${escapeHtml(r.entityId)}</code> <span>(${escapeHtml(r.state)})</span></li>`).join("")}</ul></details>`;
       }
-      body += '<details class="diag"><summary>Troubleshooting: a light that never appears</summary><p class="note small">A light Home Assistant has disabled, or an entity of another type, is not in this list. Settings → Devices &amp; services → Entities shows disabled entities.</p></details>';
+      body += '<details class="diag"><summary>Troubleshooting: a light that never appears</summary><p class="note small">A light Home Assistant has disabled, or an entity of another type, is not in this list. Settings → Devices &amp; services → Entities shows disabled entities.</p></details></details>';
     }
     this._root.innerHTML = `<ha-card><style>${UI_CSS}
       .lights{display:flex;flex-direction:column;gap:10px}
@@ -1242,8 +1243,12 @@ class ThermowattLightsCard extends BaseUi {
       .lt-n{user-select:none;-webkit-user-select:none}
       .lt-top ha-icon{--mdc-icon-size:24px;color:var(--secondary-text-color);flex:none}
       .light.on .lt-top ha-icon{color:var(--state-light-active-color,#ffc107)}
-      .lt-n{font-size:16px;font-weight:600;line-height:1.2;color:var(--primary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+      .lt-n{font-size:16px;font-weight:600;line-height:1.2;color:var(--primary-text-color);white-space:normal;overflow-wrap:anywhere;min-width:0}
       .lt-s{font-size:14px;font-weight:500;color:var(--secondary-text-color);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;min-width:3.4em}
+      @container (max-width:430px){
+        .light .lt-top{grid-template-columns:auto minmax(0,1fr) auto auto;gap:3px 8px}
+        .light .lt-s{grid-row:2;grid-column:2/-1;text-align:left;white-space:normal}
+      }
       .light.on .lt-s{color:var(--primary-text-color)}
       .pwr{all:unset;box-sizing:border-box;cursor:pointer;position:relative;flex:none;width:44px;height:26px;border-radius:999px;background:color-mix(in srgb,var(--primary-text-color) 22%,transparent);transition:background .15s ease}
       .pwr::before{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#f0f0f0;box-shadow:0 1px 3px rgba(0,0,0,.38);transition:transform .15s ease}
@@ -1269,7 +1274,7 @@ class ThermowattLightsCard extends BaseUi {
       .alloff{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;min-height:46px;border-radius:12px;font-size:15px;font-weight:600;background:color-mix(in srgb,var(--primary-text-color) 8%,transparent);color:var(--primary-text-color)}
       .alloff:hover{background:color-mix(in srgb,var(--primary-color) 18%,transparent)}.alloff:focus-visible{outline:2px solid var(--primary-color)}.alloff ha-icon{--mdc-icon-size:20px;color:var(--secondary-text-color)}
       .diag{margin-top:6px;font-size:14.5px;color:var(--primary-text-color)}
-      .diag summary{cursor:pointer;font-weight:600}
+      .diag summary{cursor:pointer;font-weight:600;min-height:44px;line-height:1.5;padding-block:8px}
       .diag ul{margin:8px 0 0;padding-left:20px}.diag li{margin:0 0 8px}.diag li span{color:var(--secondary-text-color)}
       .diag code{font-size:12.5px;color:var(--secondary-text-color)}
       ${
@@ -1929,7 +1934,7 @@ function lightSheet(hass, request, now, timeZone) {
   };
 }
 
-const MOISTURE_TEXT = { elevated: "Still damp", settling: "Almost dry", normal: "Dry", unknown: "No current reading" };
+const MOISTURE_TEXT = { elevated: "Above background", settling: "Returning to normal", normal: "Near background", unknown: "No current reading" };
 
 /** A bathroom device. Its button is the very one its Home tile has, question included. */
 function bathroomSheet(hass, request, now, timeZone) {
@@ -2522,9 +2527,9 @@ export function doorsHint(hass, household, now = Date.now(), timeZone = DEFAULT_
   const view = householdView(hass, household, "doors");
   if (!view) return "monitoring only";
   const watching = whenAt(secondsUntil(view.watch_until, now) === null ? null : view.watch_until, now, timeZone);
-  if (!view.blocked && watching) return `Alert until ${watching}`;
+  if (!view.blocked && watching) return `Door alerts until ${watching}`;
   const text = planHint(view, now, timeZone);
-  return text ? `Alert ${text}` : "monitoring only";
+  return text ? `Door alerts ${text}` : "monitoring only";
 }
 
 /** The hot water controller's operating mode in two or three words. Only its own states are read; nothing is decided here. */
@@ -2544,8 +2549,8 @@ export function hotWaterMode(hass, status, now = Date.now(), timeZone = DEFAULT_
   if (boost === "ACTIVE") return { text: "Solar boost" };
   const hour = zonedParts(now, timeZone).hour;
   const steady = {
-    baseline_45: hour >= 21 || hour < 9 ? "Overnight baseline" : "Baseline",
-    normal_storage_62: hour >= 7 && hour < 21 ? "Daytime heating" : "Storage heating",
+    baseline_45: hour >= 21 || hour < 9 ? "Overnight plan" : "Baseline",
+    normal_storage_62: hour >= 7 && hour < 21 ? "Daytime plan" : "Storage plan",
     storage_70: "Storage 70°",
     parked: text(status.tariff) === "peak" ? "Peak standby" : "Standby",
     change_requested: "Change waiting",
@@ -2573,11 +2578,11 @@ export function statusFacts(hass, status, now = Date.now(), timeZone = DEFAULT_T
     const mode = hotWaterMode(hass, status, now, timeZone);
     const target = number(status.target);
     const off = String(text(status.heater_mode) || "").toLowerCase() === "off";
-    const element = { on: "heating", off: "element off" }[String(text(status.element) || "").toLowerCase()];
+    const element = { on: "heating", off: "not heating" }[String(text(status.element) || "").toLowerCase()];
     const parts = [
       tank === null ? "No tank reading" : `${Math.round(tank)}°${unknownAge ? " (age unknown)" : old ? ` ${age < 90 ? `${Math.round(age)} min` : `${Math.round(age / 60)} h`} ago` : ""}`,
       mode?.text,
-      off ? "" : target === null ? "" : `set ${Math.round(target)}°`,
+      off ? "" : target === null ? "" : `target ${Math.round(target)}°`,
       element,
     ].filter(Boolean);
     facts.push({ id: "tank", tone: mode?.tone === "bad" ? "bad" : tank === null || old || mode?.tone ? "warn" : "idle", icon: element === "heating" ? "mdi:water-boiler" : "mdi:water-thermometer", text: parts.join(" · "), title: "Hot water: last reading near the bottom of the tank, control mode, requested temperature, and whether the element heats now", path: status.tank_path });
@@ -2609,7 +2614,7 @@ export function homeMoney(result) {
   const energyOnly = Boolean(today) && !supply; // no supply charge configured: never called a bill
   const main = !today ? null : energyOnly ? today.energy : today.total;
   const waiting = Boolean(today?.supplyOnly);
-  const total = item("total", energyOnly ? "Energy cost today" : "Estimated bill today", main, today?.totalAssumed, !today ? "loading" : waiting ? "supply charge only so far" : main !== null && Math.round(main * 100) < 0 ? "in credit so far" : "so far");
+  const total = item("total", energyOnly ? "Energy cost today" : "Estimated cost today", main, today?.totalAssumed, !today ? "loading" : waiting ? "supply charge only so far" : main !== null && Math.round(main * 100) < 0 ? "in credit so far" : "so far");
   if (today?.state === "none") total.sub = "no energy records today";
   else if (today?.state === "severe") Object.assign(total, { label: "Not enough data today", sub: missingText(today) });
   else if (today?.state === "partial" && main !== null) Object.assign(total, { label: "Partial estimate today", cls: `part ${total.cls}`.trim(), sub: missingText(today) });
@@ -2674,7 +2679,7 @@ const HOME_CSS = `
   .grid[data-tight]{gap:calc(var(--u)*.5);padding-block:calc(var(--u)*.3);--tw-flow-min:14;--tw-wx-pad:5px 14px;--tw-wx-gap:3px;--tw-wx-now:32px;--tw-wx-day:20px;--tw-wx-day-pad:2px 2px}
   .grid[data-tight] .col{gap:calc(var(--u)*.5)}
   .grid[data-tight] .tg{gap:2px}
-  .grid[data-narrow]{--tw-wx-pad:3px 12px;--tw-wx-gap:2px;--tw-wx-now:28px;--tw-wx-day:18px;--tw-wx-day-pad:1px 2px}
+  .grid[data-narrow]{--tw-wx-pad:3px 12px;--tw-wx-gap:2px;--tw-wx-now:28px;--tw-wx-day:18px;--tw-wx-day-pad:2px 2px;--tw-wx-layout:grid;--tw-wx-leading:1.15}
   .grid[data-narrow] .tr{gap:5px}
   .grid[data-narrow] .th{min-height:18px}
   .grid[data-tight] ha-card.pg{padding-block:calc(var(--u)*.3);gap:calc(var(--u)*.25)}
@@ -2741,7 +2746,7 @@ const HOME_CSS = `
   .empty{font-size:max(12.5px,calc(var(--u)*1.05));color:var(--secondary-text-color)}
   .grid[data-mode=one] .tr{grid-template-columns:repeat(2,minmax(0,1fr))}
   .grid:not([data-mode=fit]) ha-card.pg{flex:none}
-  @container (max-width:370px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @container (max-width:370px){.h .hint{flex-basis:100%}.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
   @container (max-width:460px){.h,.th{flex-wrap:wrap;row-gap:2px}.h .t,.th .t{flex:1 0 auto}.hint{white-space:normal}}
   @container (max-width:230px){.tg[data-group=doors] .tile{grid-template-columns:auto minmax(0,1fr)}.tg[data-group=doors] .tile .s{grid-column:2}}
   /* a narrow tile gives its width to the words: the state is already in the colour and the text */
@@ -2750,6 +2755,11 @@ const HOME_CSS = `
   @container (max-width:560px){.tr.four{grid-template-columns:repeat(2,minmax(0,1fr))}}
   /* long light names need the width of half the card */
   @container (max-width:490px){.tg[data-group=lights] .tr{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  /* Six lights need two rows on the short landscape tablet. Preserve separate 48px targets. */
+  .grid[data-narrow] .tg.many .tr{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .grid[data-narrow] .tg.many button.tile{padding-inline:3px}
+  .grid[data-narrow] .tg.many .tile .n{-webkit-line-clamp:3;line-height:1.1}
+  .grid[data-narrow] .tg.many .tile .s{line-height:1.1}
 `;
 
 export function homeMode(width) {
@@ -2893,12 +2903,12 @@ class ThermowattHomePage extends BaseUi {
     this._keys = {};
     this._kids = [];
     // the animated flow diagram, the weather and the system strip are the shared cards, embedded compact
-    this._kids.push(this._kid("thermowatt-power-flow-card", { ...c.flow, title: c.flow.title || "Energy now", compact: true }, root.getElementById("c-energy")));
+    this._kids.push(this._kid("thermowatt-power-flow-card", { ...c.flow, title: c.flow.title || "Power now", compact: true }, root.getElementById("c-energy")));
     const wx = root.getElementById("c-wx");
     if (c.weather && c.weather.entity) this._kids.push(this._kid("thermowatt-weather-card", { timezone: c.timezone, days: 7, ...c.weather }, wx));
     else wx.insertAdjacentHTML("afterbegin", '<ha-card class="pg"><div class="empty">Weather is not configured.</div></ha-card>');
     if (c.cost) {
-      root.getElementById("c-cost").insertAdjacentHTML("beforeend", `<ha-card class="pg money" id="money" data-nav="${escapeHtml(c.cost.path || "energy")}" tabindex="0" role="link" aria-label="Electricity bill. Open the Energy page"></ha-card>`);
+      root.getElementById("c-cost").insertAdjacentHTML("beforeend", `<ha-card class="pg money" id="money" data-nav="${escapeHtml(c.cost.path || "energy")}" tabindex="0" role="link" aria-label="Electricity costs. Open the Energy page"></ha-card>`);
     }
     if (c.health && c.health.template) this._kids.push(this._kid("thermowatt-attention-strip", { template: c.health.template, path: c.health.path }, root.getElementById("c-strip")));
     if (!this._wired) {
@@ -3000,7 +3010,7 @@ class ThermowattHomePage extends BaseUi {
     if (this._keys.money === key) return;
     this._keys.money = key;
     card.innerHTML =
-      `<div class="h">${iconHtml("mdi:cash-multiple")}<div class="t">Electricity bill</div><span class="hint" data-money="yesterday">${model.yesterday ? `Yesterday <b class="${model.yesterday.cls}">${escapeHtml(model.yesterday.text)}</b> ` : ""}›</span></div>` +
+      `<div class="h">${iconHtml("mdi:cash-multiple")}<div class="t">Electricity costs</div><span class="hint" data-money="yesterday">${model.yesterday ? `Yesterday <b class="${model.yesterday.cls}">${escapeHtml(model.yesterday.text)}</b> ` : ""}›</span></div>` +
       `<div class="figs">${model.items.map((i) => `<div class="fig${i.id === "total" ? " main" : ""}" data-money="${i.id}"><div class="k">${escapeHtml(i.label)}</div><div class="v ${i.cls}">${escapeHtml(i.text)}</div><div class="s">${escapeHtml(i.sub)}</div></div>`).join("")}</div>` +
       (model.note ? `<div class="warn">${escapeHtml(model.note)}</div>` : "");
     this._fit();
@@ -3571,6 +3581,7 @@ function recordedHours(buckets) {
     const h = Math.floor(b.start / HOUR_MS) * HOUR_MS;
     const step = 5 * 60e3;
     const entry = map.get(h) || { whole: null, fine: new Map() };
+    if ((entry.whole && b.start === h && b.end === h + HOUR_MS) || entry.fine.has(b.start)) entry.duplicate = true;
     if (b.start === h && b.end === h + HOUR_MS) entry.whole = b;
     else if (b.start % step === 0 && b.end === b.start + step) entry.fine.set(b.start, b);
     map.set(h, entry);
@@ -3581,7 +3592,7 @@ function recordedHours(buckets) {
   let first = Infinity;
   for (const [h, e] of map) {
     const parts = e.whole ? [e.whole] : e.fine.size === 12 ? [...e.fine.values()] : [];
-    if (!parts.length) continue;
+    if (!parts.length || e.duplicate) continue;
     observed.add(h);
     if (parts.every((b) => b.checked)) checked.add(h);
     first = Math.min(first, h);
@@ -3970,6 +3981,7 @@ function listHtml(rows, sort, tz, narrow, openIds, selected = null) {
       const open = openIds.has(r.deviceId) ? " open" : "";
       const flags = (r.estimated ? ' <span class="est" title="No energy counter: estimated from measured power">est.</span>' : "") + (r.todayFrom ? ' <span class="part" title="Today starts later than midnight for this device">partial</span>' : "");
       const detail = [];
+      if (r.raw) detail.push(`<p class="note">All recorded intervals including partial hours · Today ${kwh(r.raw.today?.kwh)} · Month ${kwh(r.raw.month?.kwh)}. Costs and individual charts use these intervals.</p>`);
       detail.push(
         `<div class="dl-facts"><div><span>Cost today</span><b>${r.today ? fmtMoney(r.today.cost, r.today.assumed) : "—"}</b></div><div><span>Cost this month</span><b>${r.month ? fmtMoney(r.month.cost, r.month.assumed) : "—"}</b></div><div><span>Monitoring began</span><b>${r.lifetimeFrom ? escapeHtml(sinceLabel(r.lifetimeFrom)) : "unknown"}</b></div>${r.electrical.map((e) => `<div><span>${ELECTRICAL_LABELS[e.kind] || e.kind}</span><b>${escapeHtml(String(Math.round(e.value * 100) / 100))} ${escapeHtml(e.unit)}</b></div>`).join("")}</div>`
       );
@@ -3988,7 +4000,7 @@ function listHtml(rows, sort, tz, narrow, openIds, selected = null) {
       return `<details class="dl-row" data-id="${escapeHtml(r.deviceId)}"${open}><summary${extra ? " class=\"sel\"" : ""}><span class="n">${escapeHtml(r.name)}${flags}</span><span>${fmtPowerKw(r.powerKw)}</span>${extra ? `<span class="c-sel"><b>${kwh(r.selected && r.selected.kwh)}</b></span>` : ""}<span>${kwh(r.today && r.today.kwh)}</span><span>${kwh(r.month && r.month.kwh)}</span><span class="c-life">${kwh(r.lifetimeKwh)}</span></summary><div class="dl-body">${detail.join("")}</div></details>`;
     })
     .join("");
-  return `<div class="dl" role="table">${head}${body}</div>`;
+  return `<div class="dl" role="table">${head}${body}${otherRow(selected, extra)}</div>`;
 }
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -4112,7 +4124,11 @@ const DE_CSS = `
   .kc{font-size:12.5px;color:var(--secondary-text-color);line-height:1.3;margin-top:3px}.kc:empty{display:none}
   .rks{display:flex;flex-direction:column;gap:7px}
   .rk{display:grid;grid-template-columns:minmax(84px,1.2fr) minmax(50px,2.4fr) auto;gap:10px;align-items:center;font-size:14px}
-  .rn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .rn{overflow-wrap:anywhere}
+  .residual .rb i{background:#e6a941}
+  .residual .n,.residual .rn{color:var(--warning-color,#efad41)}
+  .residual small{display:block;color:var(--secondary-text-color)}
+  .dl-row>summary span,.dl-head button{overflow-wrap:anywhere;min-width:0}
   .rb{height:10px;border-radius:5px;background:color-mix(in srgb,var(--primary-text-color) 8%,transparent);overflow:hidden}
   .rb i{display:block;height:100%;border-radius:5px;background:var(--tw-devices,#a37ee8)}
   .rv{text-align:right;font-variant-numeric:tabular-nums;color:var(--primary-text-color);white-space:nowrap}
@@ -4694,7 +4710,40 @@ export const moneyClass = (value) => (!Number.isFinite(value) || value === null 
 
 export const COST_PERIODS = [["today", "Today"], ["yesterday", "Yesterday"], ["thisweek", "This week"], ["lastweek", "Last week"], ["month", "This month"], ["lastmonth", "Last month"], ["year", "This year"]];
 
-function makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuckets, unsupported, house }) {
+/** Match recorder buckets by UTC hour. Local dates decide the bounds (including 23/25-hour days).
+ * Keep the independent running meter readings separate, even when a day has no matched hours. */
+export function matchedUsage({ from, to, now, sources, devices, house, unsupported = 0 }) {
+  const end = Math.min(to, Math.floor((now - COMPILE_LAG_MS) / HOUR_MS) * HOUR_MS);
+  const due = hoursBetween(from, end);
+  const empty = (reason) => ({ H: null, M: null, U: null, pct: null, reason, values: new Map(), hours: 0, expected: due.length, end });
+  if (!due.length) return empty("Collecting data");
+  if (house?.battery_present !== false || unsupported || !devices.length) return empty("Incomplete data");
+  const keys = ["solar", "import", "export"];
+  const ids = [...keys.map((k) => house[k]), ...devices.map((d) => d.entityId)];
+  if (ids.some((id) => !id) || new Set(ids).size !== ids.length ||
+      new Set(devices.map((d) => d.deviceId)).size !== devices.length) return empty("Check meter mappings");
+  const records = [...keys.map((k) => recordedHours(sources[k]?.buckets)), ...devices.map((d) => recordedHours(d.buckets))];
+  const shared = due.filter((h) => records.every((rec, i) =>
+    usableHour(rec, h, devices[i - 3]?.estimated) && Number.isFinite(rec.present.get(h)) && rec.present.get(h) >= 0));
+  if (!shared.length) return empty("Incomplete data");
+  const [solar, imported, exported, ...measured] = records.map((rec) => shared.reduce((sum, h) => sum + rec.present.get(h), 0));
+  if (exported - solar > BALANCE_TOLERANCE_KWH) return empty("Check export readings");
+  const H = Math.max(0, solar - exported) + imported;
+  const M = measured.reduce((a, b) => a + b, 0);
+  const diff = H - M;
+  // A fixed resolution allowance cannot grow into several kWh on long ranges.
+  const invalid = diff < -BALANCE_TOLERANCE_KWH;
+  return {
+    H, M, U: invalid ? null : Math.max(0, diff), pct: H > 0 && M <= H ? 100 * M / H : null,
+    reason: invalid ? `Meters exceed household by ${fmtKwh(-diff)}` : "",
+    rounded: !invalid && (diff < 0 || exported > solar),
+    values: new Map(devices.map((d, i) => [d.deviceId, measured[i]])),
+    hours: shared.length, expected: due.length, end, partial: shared.length < due.length,
+    estimated: devices.some((d) => d.estimated),
+  };
+}
+
+function makePeriodFactory({ usage, now, tz, historyStart, rowsFor, sources, deviceBuckets, unsupported, house }) {
   const memo = new Map();
   return (key, custom) => {
     const id = key === "custom" ? `custom|${custom && custom.from}|${custom && custom.to}` : key;
@@ -4705,7 +4754,7 @@ function makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuck
       const rows = rowsFor(bounds.from, bounds.to);
       const total = combine(rows);
       const balance = energyBalance({ sources, devices: deviceBuckets, from: bounds.from, to: bounds.to, now, battery: house ? house.battery_present : undefined, unusableDevices: unsupported, timeZone: tz, subset: true });
-      out = { key, ...bounds, rows, total, balance, partial: Boolean((total && total.incomplete) || rows.some((r) => r.partialFrom || r.missingHours)) };
+      out = { key, ...bounds, usage: usage(bounds.from, bounds.to), rows, total, balance, partial: Boolean((total && total.incomplete) || rows.some((r) => r.partialFrom || r.missingHours)) };
     }
     memo.set(id, out);
     return out;
@@ -4919,64 +4968,63 @@ export function energyCostPart(s, selected, admin = false, custom = null) {
   return `${head}<div class="scroll"><table class="cost"><thead><tr><th></th>${bill ? "<th>Est. bill</th>" : "<th>Net energy</th>"}<th>Import</th><th>Export credit</th>${bill ? "<th>Supply</th>" : ""}<th>Solar saving</th></tr></thead><tbody>${rows}</tbody></table></div>${notes.map((n) => `<p class="note">${n}</p>`).join("")}${s.prices.tariff ? tariffPart(s, admin) : ""}`;
 }
 
+function usageNote(u) {
+  if (!u.hours) return escapeHtml(u.reason);
+  return `${u.partial ? "<b>Partial · </b>" : ""}${u.hours} of ${u.expected} completed ${u.expected === 1 ? "hour" : "hours"} matched${u.estimated ? " · includes power estimates" : ""}${u.rounded ? " · rounded within meter resolution" : ""}${u.reason ? ` · ${escapeHtml(u.reason)}` : ""}`;
+}
+
 function deviceKpisPart(s, p, asOf) {
-  const t = p.total;
-  const monitored = s.devices.length;
-  const withData = t ? t.devices : 0;
-  const b = p.balance;
-  const coverage = b && b.status === "ok" && b.monPct !== null ? `${pct(b.monPct, b.estimated ? "≈ " : b.deviceIncomplete ? "≥ " : "")} of household use` : null;
-  const kbox = (lab, value, unit, sub, extra = "") => `<div class="kbox${extra}"><div class="lab">${lab}</div><div class="val">${value}${unit ? `<span class="unit">${unit}</span>` : ""}</div><div class="sub">${sub}</div></div>`;
-  const partial = p.partial || (t && t.incomplete);
-  return (
-    `<div class="head">${iconHtml("mdi:meter-electric")}<div class="title">Device energy · ${escapeHtml(p.label)}</div><span class="chip t-idle">As of ${escapeHtml(asOf)}</span></div>` +
-    '<div class="kpis3">' +
-    kbox(`${escapeHtml(p.label)}${partial ? " (partial)" : ""}`, t ? kwhShort(t.kwh, t.kwh >= 100 ? 1 : 2) : "—", t ? "kWh" : "", `${fmtMoney(t && t.cost, Boolean(t && t.assumed))} est. at tariff rates`) +
-    kbox("Devices measured", `${withData}<span class="unit">of ${monitored}</span>`, "", withData < monitored ? `${monitored - withData} without statistics in this period` : "all report in this period") +
-    kbox("Share of household", b && b.status === "ok" && b.monPct !== null ? pct(b.monPct, b.estimated ? "≈ " : b.deviceIncomplete ? "≥ " : "") : "—", "", coverage ? "measured by these devices" : "balance not available") +
-    "</div>" +
-    `<p class="note">${p.live ? "Includes the hour in progress. " : ""}Estimated tariff-valued operating cost (consumption × peak/off-peak rate), not grid spending. ${s.withoutMonitoring ? `${s.withoutMonitoring} device${s.withoutMonitoring === 1 ? " has" : "s have"} no energy monitoring and ${s.withoutMonitoring === 1 ? "is" : "are"} not shown. ` : ""}${s.aggregates && s.aggregates.length ? `Not double counted: ${escapeHtml(s.aggregates.join(", "))} (measured through its circuits).` : ""}</p>`
-  );
+  const u = p.usage;
+  const box = (label, value, sub) => `<div class="kbox"><div class="lab">${label}</div><div class="val">${value === null ? "—" : kwhShort(value, value >= 100 ? 1 : 2) + '<span class="unit">kWh</span>'}</div><div class="sub">${sub}</div></div>`;
+  const count = s.devices.length;
+  const share = u.pct === null ? "Share unavailable" : `${pct(u.pct, u.estimated ? "≈ " : "")} of household`;
+  return `<div class="head">${iconHtml("mdi:meter-electric")}<div class="title">Device energy · ${escapeHtml(p.label)}</div><span class="chip t-idle">${count} monitored</span></div>
+    <div class="kpis3">${box("Household", u.H, "Matched hours") }${box("Monitored", u.M, share)}${box("Other", u.U, u.U === null ? escapeHtml(u.reason) : "Calculated difference")}</div>
+    <p class="note">${usageNote(u)} · refreshed ${escapeHtml(asOf)}. ${p.live ? "Excludes the current hour and hours still compiling." : ""}</p>`;
 }
 
 function rankingPart(s, p) {
-  const rows = p.rows.filter((r) => r.data?.kwh > 0).sort((a, b) => b.data.kwh - a.data.kwh);
-  const head = `<div class="head">${iconHtml("mdi:chart-bar-stacked")}<div class="title">Energy by device · ${escapeHtml(p.label)}</div></div>`;
-  if (!rows.length) return `${head}<p class="note">${p.total ? "No measured device consumption in the covered intervals." : "No device statistics for this period."}</p>`;
-  const max = Math.max(1e-9, rows[0].data.kwh);
-  const items = rows
-    .map((r) => `<div class="rk"><span class="rn">${escapeHtml(r.name)}${r.estimated ? ' <span class="est">est.</span>' : ""}${r.partialFrom || r.missingHours ? ' <span class="part">partial</span>' : ""}</span><span class="rb"><i style="width:${Math.max(1.5, (r.data.kwh / max) * 100).toFixed(1)}%"></i></span><span class="rv">${fmtKwh(r.data.kwh)}</span></div>`)
-    .join("");
-  const missing = p.rows.filter((r) => !r.data).length;
-  return `${head}<div class="rks" role="list">${items}</div>${missing ? `<p class="note">${missing} device${missing === 1 ? " has" : "s have"} no statistics in this period (not zero).</p>` : ""}`;
+  const u = p.usage;
+  const rows = p.rows.map((r) => ({ ...r, value: u.hours ? u.values.get(r.deviceId) : r.data?.kwh })).filter((r) => r.value > 0);
+  if (u.U !== null) rows.push({ name: "Other", value: u.U, other: true });
+  rows.sort((a, b) => b.value - a.value);
+  const max = Math.max(1e-9, rows[0]?.value || 0);
+  return `<div class="head">${iconHtml("mdi:chart-bar-stacked")}<div class="title">Energy by device · ${escapeHtml(p.label)}</div></div>
+    <div class="rks" role="list">${rows.map((r) => `<div class="rk${r.other ? " residual" : ""}" role="listitem"><span class="rn">${escapeHtml(r.name)}${r.estimated ? " · est." : ""}</span><span class="rb"><i style="width:${(r.value / max * 100).toFixed(2)}%"></i></span><span class="rv">${fmtKwh(r.value)}</span></div>`).join("")}</div>
+    <p class="note">${u.hours ? usageNote(u) : "Individual readings only · Other unavailable. " + escapeHtml(u.reason)}</p>`;
 }
 
 function currentLoadsPart(s, asOf) {
   const rows = s.list.filter((r) => r.powerKw > 0).sort((a, b) => b.powerKw - a.powerKw).slice(0, 3);
-  const head = `<div class="head">${iconHtml("mdi:flash")}<div class="title">Largest measured loads</div><span class="chip t-idle">${escapeHtml(asOf)}</span></div>`;
+  const head = `<div class="head">${iconHtml("mdi:flash")}<div class="title">Largest loads now</div><span class="chip t-idle">${escapeHtml(asOf)}</span></div>`;
   return head + (rows.length ? rows.map((r) => `<div class="kv"><span class="k">${escapeHtml(r.name)}</span><span class="v">${fmtPowerKw(r.powerKw)}</span></div>`).join("") :
     '<p class="note">No positive power readings from the monitored devices.</p>');
 }
 
 function reconcilePart(s, p) {
-  const b = p.balance;
-  const head = `<div class="head">${iconHtml("mdi:scale-balance")}<div class="title">Whole-house reconciliation · ${escapeHtml(p.label)}</div></div>`;
-  if (s.balanceReason) return `${head}<p class="note">Not available: ${escapeHtml(s.balanceReason)}.</p>`;
-  if (b.status !== "ok") return `${head}<p class="note">${coverageLine(s, p)}</p>`;
-  const lower = b.estimated ? "≈ " : b.deviceIncomplete ? "≥ " : "";
-  const total = Math.max(b.H, 1e-9);
-  const mw = b.M === null ? 0 : Math.min(100, (b.M / total) * 100);
-  const uw = b.U === null ? 0 : Math.min(100 - mw, (b.U / total) * 100);
-  const row = (k, v, tone) => `<div class="kv"><span class="k">${k}</span><span class="v${tone ? ` t-${tone}` : ""}">${v}</span></div>`;
-  return (
-    head +
-    (b.U !== null && b.M <= b.H ? `<div class="split" role="img" aria-label="Household use split into measured devices and unmeasured"><i class="m" style="width:${mw.toFixed(1)}%"></i><i class="u" style="width:${uw.toFixed(1)}%"></i></div>` : "") +
-    row("Household consumption", `${kwhShort(b.H)} kWh`) +
-    row("Measured devices", b.M === null ? "no device data" : `${lower}${kwhShort(b.M)} kWh · ${pct(b.monPct, lower)}`) +
-    row("Unmeasured", b.uStatus === "withheld" ? "withheld" : b.U === null ? "—" : `${b.uStatus === "upper_bound" ? "≤ " : b.estimated ? "≈ " : ""}${kwhShort(b.U)} kWh`) +
-    `<p class="note">${coverageLine(s, p)}</p>` +
-    (b.uStatus === "withheld" ? `<p class="note"><b>Check needed:</b> ${escapeHtml(b.uReason)}.</p>` : "") +
-    (b.deviceIncomplete ? `<p class="note">${b.devicesWithData} of ${b.devicesTotal} devices have complete statistics here, so the split is a bound, not a confirmed figure.</p>` : "")
-  );
+  const u = p.usage;
+  const t = p.total;
+  return `<details class="more"><summary>How Other is calculated</summary>
+    <p class="note">Solar generation + imports − exports, less the devices above. Other includes unmetered use and measurement differences. It has no power or lifetime meter. Differences within ${BALANCE_TOLERANCE_KWH.toFixed(1)} kWh can round to zero. Check overlapping circuits if meters exceed the household.</p>
+    <p class="note">Only hours with all meters reporting are compared. Partial periods omit unmatched hours. When none match, individual readings remain visible. Historical comparisons use today's devices. ${escapeHtml(s.balanceReason || "")}</p>
+    <p class="note">${s.aggregates?.length ? `Excluded parent meters: ${escapeHtml(s.aggregates.join(", "))}. ` : ""}${s.unsupported || 0} unsupported · ${s.withoutMonitoring || 0} without monitoring.</p>
+    <p class="note">All available device readings${p.partial ? " (partial)" : ""}${p.live ? ", including the current hour" : ""} · ${t ? fmtKwh(t.kwh) + " · " + fmtMoney(t.cost, t.assumed) : "—"}. Estimated at tariff rates, regardless of energy source. ${usageNote(u)}.</p></details>`;
+}
+
+function otherRow(selected, extra) {
+  if (!selected?.usage) return "";
+  const cell = (u) => u.U === null ? "—" : `${u.estimated ? "≈ " : ""}${fmtKwh(u.U)}${u.partial ? "*" : ""}`;
+  return `<details class="dl-row residual"><summary${extra ? ' class="sel"' : ""}><span class="n">Other <small>calculated</small></span><span>—</span>${extra ? `<span class="c-sel">${cell(selected.usage)}</span>` : ""}<span>${cell(selected.today)}</span><span>${cell(selected.month)}</span><span class="c-life">—</span></summary>
+   <div class="dl-body">${extra ? `${escapeHtml(selected.label)} · ${usageNote(selected.usage)}<br>` : ""}Today · ${usageNote(selected.today)}<br>This month · ${usageNote(selected.month)}</div></details>`;
+}
+
+function compared(items, narrow) {
+  if (!items.some((m) => m.usage)) return "";
+  const series = items.map(({ label, usage: u }) => ({ label: label + (u.partial ? "*" : ""), kwh: u.U, partial: u.partial }));
+  return '<h3>Other · kWh</h3>' + barsSvg(series, "kwh", "kWh", narrow, true) +
+    '<details class="more"><summary>Matched hours and totals</summary>' + items.map(({ full, label, usage: u }) =>
+      `<p class="note"><b>${escapeHtml(full || label)}</b> · ${usageNote(u)}${u.hours ? `<br>Household ${fmtKwh(u.H)} · Monitored ${fmtKwh(u.M)} · Other ${u.U === null ? "—" : fmtKwh(u.U)}` : ""}</p>`).join("") +
+    '</details><p class="note">* Partial. A dash means no reliable calculation. Device charts include all available readings.</p>';
 }
 
 const BaseElement = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
@@ -5131,7 +5179,7 @@ export async function computeState(hass, c) {
     const from = shiftMonth(now, delta, tz);
     const rows = rowsFor(from, shiftMonth(now, delta + 1, tz));
     const total = combine(rows);
-    if (total) past.push({ label: monthLabel(from, tz).slice(0, 3), full: monthLabel(from, tz), rows, total, partial: isPartial(rows, total) });
+    if (total) past.push({ from, to: shiftMonth(now, delta + 1, tz), label: monthLabel(from, tz).slice(0, 3), full: monthLabel(from, tz), rows, total, partial: isPartial(rows, total) });
   }
   past.reverse();
   const week = [];
@@ -5141,7 +5189,7 @@ export async function computeState(hass, c) {
     const rows = rowsFor(from, shiftDay(now, delta + 1, tz));
     const total = combine(rows);
     weekRows.push({ label: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][zonedParts(from, tz).weekday], rows });
-    week.push({
+    week.push({ from, to: shiftDay(now, delta + 1, tz),
       label: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][zonedParts(from, tz).weekday],
       kwh: total ? total.kwh : null,
       cost: total ? total.cost : null,
@@ -5153,13 +5201,16 @@ export async function computeState(hass, c) {
   // whole-house balance over the same complete hours of every source
   const sources = {};
   for (const key of houseDefs) sources[key] = houseItems[key].source ? { buckets: buckets.get(`house:${key}`) } : { reason: houseItems[key].reason };
-  const deviceBuckets = devices.map((d) => ({ name: d.name, estimated: d.estimated, buckets: buckets.get(d.deviceId) }));
+  const deviceBuckets = devices.map((d) => ({ deviceId: d.deviceId, entityId: d.source.entityId, name: d.name, estimated: d.estimated, buckets: buckets.get(d.deviceId) }));
   const balance = {};
   for (const [name, from, to] of [["day", dayStart, dayEnd], ["month", monthStart, monthEnd]]) {
     balance[name] = energyBalance({ sources, devices: deviceBuckets, from, to, now, battery: house ? house.battery_present : undefined, unusableDevices: unsupported, timeZone: tz });
   }
   // Any period (Today, Yesterday, 7 days, month, custom range...), computed on demand from the buckets already loaded.
-  const periods = makePeriodFactory({ now, tz, historyStart, rowsFor, sources, deviceBuckets, unsupported, house });
+  const usage = (from, to) => matchedUsage({ from, to, now, sources, devices: deviceBuckets, house, unsupported });
+  for (const m of past) m.usage = usage(m.from, m.to);
+  for (const day of week) day.usage = usage(day.from, day.to);
+  const periods = makePeriodFactory({ usage, now, tz, historyStart, rowsFor, sources, deviceBuckets, unsupported, house });
   // Import cost / export credit / net of any period, from the same buckets and prices as everything else on the page.
   const yearStart = periodBounds("year", now, tz).from;
   const billBuckets = Object.fromEntries(houseDefs.map((key) => [key, houseItems[key].source ? buckets.get(`house:${key}`) : null]));
@@ -5530,9 +5581,16 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
       else if (part === "reconcile") sections.push(reconcilePart(s, p));
       else if (part === "devicelist") {
         const byId = new Map(p.rows.map((r) => [r.deviceId, r.data]));
-        const rows = (s.list || []).map((r) => ({ ...r, selected: byId.get(r.deviceId) || null }));
+        const today = s.period("today").usage;
+        const month = s.period("month").usage;
+        const rows = (s.list || []).map((r) => {
+          const value = (u, raw) => u.hours ? { ...raw, kwh: u.values.get(r.deviceId) } : raw;
+          return { ...r, raw: r, today: value(today, r.today), month: value(month, r.month), selected: value(p.usage, byId.get(r.deviceId) || null) };
+        });
         const selectedInfo = sel === "today" || sel === "month" ? { key: sel, label: p.label, same: true } : { key: sel, label: p.label, same: false };
-        sections.push(head("mdi:format-list-bulleted", "Devices", `<span class="chip t-idle">${rows.length} monitored</span>`) + (rows.length ? listHtml(rows, this._sort.list, s.tz, narrow, this._open, selectedInfo) : "<p class=\"note\">No energy-monitoring devices found yet.</p>"));
+        Object.assign(selectedInfo, { usage: p.usage, today, month });
+        sections.push(head("mdi:format-list-bulleted", "Devices", '<span class="chip t-idle">Now · live power</span>') +
+          `<p class="note">${[["Today", today], ["Month", month]].map(([name, u]) => `${name} · ${u.hours ? `${u.hours}/${u.expected} h` : escapeHtml(u.reason)}`).join(" · ")}${today.partial || month.partial || p.usage.partial ? " · * Partial" : ""}${!today.hours || !month.hours || !p.usage.hours ? ". Unmatched columns show individual readings." : ""}</p>` + (rows.length ? listHtml(rows, this._sort.list, s.tz, narrow, this._open, selectedInfo) : "<p class=\"note\">No energy-monitoring devices found yet.</p>"));
       }
     }
     if (want("summary")) {
@@ -5557,7 +5615,7 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
     }
     if (want("balance")) sections.push(balanceHtml(s, this._balanceView, compact));
     if (part === "balancemini") sections.push(balanceMiniHtml(s, this._balanceView));
-    if (want("week")) sections.push(head("mdi:chart-bar", "Last seven days (kWh)") + barsSvg(s.week, "kwh", "kWh", narrow));
+    if (want("week")) sections.push(head("mdi:chart-bar", "Last seven days (kWh)") + "<h3>Devices · recorded</h3>" + barsSvg(s.week, "kwh", "kWh", narrow) + compared(s.week, narrow));
     if (want("list")) {
       const note = s.list && s.list.length ? "" : '<p class="note">No energy-monitoring devices found yet.</p>';
       sections.push(
@@ -5589,7 +5647,8 @@ export class ThermowattDeviceEnergyCard extends BaseElement {
     if (want("history")) {
       let block = head("mdi:chart-timeline-variant", "Monthly history");
       if (s.months.length) {
-        block += '<div class="pair"><div><h3>Monthly comparison (kWh)</h3>' + barsSvg(s.months.map((m) => ({ label: m.label, kwh: m.total.kwh, partial: m.partial })), "kwh", "kWh", narrow, true) + '</div><div><h3>Monthly comparison (est. cost)</h3>' + barsSvg(s.months.map((m) => ({ label: m.label, cost: m.total.cost, partial: m.partial, assumed: m.total.assumed })), "cost", "$", narrow, true) + "</div></div>";
+        block += '<div class="pair"><div><h3>Devices · recorded (kWh)</h3>' + barsSvg(s.months.map((m) => ({ label: m.label, kwh: m.total.kwh, partial: m.partial })), "kwh", "kWh", narrow, true) + '</div><div><h3>Devices · estimated cost</h3>' + barsSvg(s.months.map((m) => ({ label: m.label, cost: m.total.cost, partial: m.partial, assumed: m.total.assumed })), "cost", "$", narrow, true) + "</div></div>";
+        block += compared(s.months, narrow);
         block += '<details class="more"><summary>By device (kWh per month)</summary>';
         block += '<div class="scroll"><table><thead><tr><th>Device</th>' + s.months.map((m) => `<th>${escapeHtml(m.label)}</th>`).join("") + "</tr></thead><tbody>";
         for (const d of s.devices) {
@@ -6218,7 +6277,7 @@ const COMPACT_CSS = `
   .t-ok{--tw-tone:var(--tw-ok)}.t-warn{--tw-tone:var(--tw-warn)}.t-bad{--tw-tone:var(--tw-bad)}.t-info{--tw-tone:var(--tw-info)}.t-idle{--tw-tone:var(--tw-idle)}
   .head{display:flex;align-items:center;gap:10px;min-height:26px}
   .head ha-icon{--mdc-icon-size:20px;color:var(--primary-color);flex:none}
-  .title{flex:1;min-width:0;font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--secondary-text-color);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .title{flex:1;min-width:0;font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--secondary-text-color);overflow-wrap:anywhere}
   .chip{display:inline-flex;align-items:center;gap:6px;padding:3px 11px;border-radius:999px;font-size:13px;font-weight:500;white-space:nowrap;color:var(--tw-tone,var(--tw-idle));background:color-mix(in srgb,var(--tw-tone,var(--tw-idle)) 16%,transparent)}
   .chips{display:flex;flex-wrap:wrap;gap:6px}
   .note{margin:0;font-size:13.5px;line-height:1.45;color:var(--secondary-text-color)}
@@ -6429,10 +6488,227 @@ export function dailyMeterEnergy(buckets, now, timeZone = DEFAULT_TIMEZONE) {
   });
 }
 
+// Recorder history only. Keep the permission, command and meter time lines independent.
+function previousReading(rows, time) {
+  let lo = 0;
+  let hi = rows?.length || 0;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (rows[mid].t <= time) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo ? rows[lo - 1] : null;
+}
+
+function reading(rows, t, age = Infinity) {
+  const r = previousReading(rows, t);
+  if (!r || t - r.t > age || !String(r.s).trim()) return null;
+  return num(Number(r.s));
+}
+
+/** A recorder boundary may repeat an already active session. Count transitions only.
+ * ACTIVE can also be an adoption after restart, or permission for ordinary 62° heating. */
+export function boostWindows(series, from, to) {
+  const all = [];
+  const at = (k, t) => previousReading(series[k], t)?.s;
+  const state = (t) => at("status", t)?.toUpperCase();
+  const valid = (t) => state(t) === "ACTIVE" && at("operating", t) === "automatic" &&
+    at("wanted", t) === "storage" && at("mode", t) === "Manual" && reading(series.target, t) === 70;
+  const points = new Set([from, to]);
+  for (const key of ["status", "operating", "wanted", "mode", "target"]) {
+    for (const { t } of series[key] || []) if (t > from && t < to) points.add(t);
+  }
+  // A short target/mode dropout splits metering coverage but cannot create
+  // another activation. One submission can confirm at most one transition.
+  const starts = new Set();
+  const submissions = new Set();
+  let open = null;
+  for (const t of [...points].sort((a, b) => a - b)) {
+    if (t < to && valid(t)) {
+      if (open) continue;
+      const status = previousReading(series.status, t);
+      const before = state(status.t - 0.001);
+      const started = status.t >= from && t - status.t < 5000 && !starts.has(status.t) &&
+        ["WAITING", "STOPPING", "COOLDOWN"].includes(before);
+      if (started) starts.add(status.t);
+      const command = previousReading(series.command, t + 3000);
+      const sent = Date.parse(at("sent", t + 3000));
+      const confirmed = started && command?.s.startsWith("Manual:70@") && Math.abs(command.t - t) <= 3000 &&
+        sent <= t && t - sent < 10 * 60e3 && !submissions.has(sent) && at("result", t + 3000) === "confirmed";
+      if (confirmed) submissions.add(sent);
+      open = { from: t, started, confirmed: Boolean(confirmed) };
+    } else if (open) {
+      all.push({ ...open, to: t });
+      open = null;
+    }
+  }
+  return all;
+}
+
+/** Allocate the dedicated counter's minute deltas in proportion to measured element
+ * watt-seconds within each interval. Never assign standby energy or whole-home PV.
+ * Net import meets the marginal heater load first. Solar cannot exceed concurrent PV. */
+export function boostMeter(series, from, to, cfg) {
+  const energy = series.energy || [];
+  const totals = { seconds: 0, kwh: 0, solar: 0, grid: 0, benefit: 0 };
+  let covered = 0;
+  let priced = Boolean(cfg.tariff);
+  let split = cfg.batteryFree === true;
+  const price = ratesAt(from, cfg.rates, cfg.timezone);
+  const feed = ratesAt(from, cfg.exportRates, cfg.timezone);
+  if (!price || !feed || price.assumed || feed.assumed) priced = false;
+  for (let i = 1; i < energy.length; i += 1) {
+    const a = energy[i - 1].t;
+    const b = energy[i].t;
+    if (b <= from || a >= to || b <= a) continue;
+    const start = reading(energy, a);
+    const end = reading(energy, b);
+    if (start === null || end === null || start < 0 || end < start) return null;
+    const delta = (end - start) * cfg.energyFactor;
+    // An unchanged standby counter may be silent for minutes. Never bridge missing heating.
+    if (b - a > 180e3 && (b - a > 600e3 || delta > 0.0001)) return null;
+    const edges = new Set([a, b, Math.max(a, from), Math.min(b, to)]);
+    for (const key of ["power", "grid", "pv"]) {
+      for (const row of series[key] || []) if (row.t > a && row.t < b) edges.add(row.t);
+    }
+    let wattMs = 0;
+    const slices = [];
+    let last = a;
+    for (const t of [...edges].sort((x, y) => x - y).slice(1)) {
+      const raw = reading(series.power, last);
+      if (raw === null || raw < 0) return null;
+      const watts = raw * cfg.powerFactor;
+      const duration = t - last;
+      if (last >= from && t <= to) covered += duration;
+      // Intermediate readings during relay transitions are ambiguous. The counter
+      // cross-check below rejects sustained disagreement and silent power outages.
+      if (watts >= 2000) {
+        if (b - a > 180e3 || delta <= 0) return null;
+        wattMs += watts * duration;
+        if (last >= from && t <= to) slices.push({ t: last, watts, duration });
+      }
+      last = t;
+    }
+    if (!Number.isFinite(delta) || !Number.isFinite(wattMs) || Math.abs(wattMs / 3.6e9 - delta) > 0.012 + delta * 0.15 ||
+        (!wattMs && delta > 0.005)) return null;
+    for (const slice of slices) {
+      const { t, watts, duration } = slice;
+      const kwh = delta * watts * duration / wattMs;
+      totals.seconds += duration / 1000;
+      totals.kwh += kwh;
+      const grid = reading(series.grid, t + duration - 1, 90e3);
+      const pv = reading(series.pv, t + duration - 1, 90e3);
+      if (grid === null || pv === null || pv < 0 || !cfg.gridFactor || !cfg.pvFactor) {
+        split = false;
+        continue;
+      }
+      const imported = Math.min(watts, Math.max(0, grid * cfg.gridFactor * (cfg.exportPositive ? -1 : 1)));
+      // Unsynchronised samples can leave a residual. Keep that portion unattributed.
+      const solarKwh = kwh * Math.min(watts - imported, pv * cfg.pvFactor) / watts;
+      const gridKwh = kwh * imported / watts;
+      totals.solar += solarKwh;
+      totals.grid += gridKwh;
+      if (priced) {
+        const period = tariffAt(t, cfg.tariff, cfg.timezone);
+        // Value only the attributed portion. The alternative is the same energy off peak.
+        totals.benefit += solarKwh * (price.offpeak - feed[period]) + gridKwh * (price.offpeak - price[period]);
+      }
+    }
+  }
+  if (!covered || Math.abs(covered - (to - from)) > 1 || !(cfg.energyFactor > 0 && cfg.powerFactor > 0)) return null;
+  totals.unassigned = Math.max(0, totals.kwh - totals.solar - totals.grid);
+  if (totals.unassigned > 0.001) priced = false;
+  if (!split || totals.unassigned > 0.05 * totals.kwh) {
+    totals.unassigned = null;
+    totals.solar = totals.grid = null;
+    priced = false;
+  }
+  if (!priced || !Number.isFinite(totals.benefit)) totals.benefit = null;
+  return totals;
+}
+
+export function boostDays(series, windows, now, cfg) {
+  const tz = cfg.timezone;
+  return Array.from({ length: 8 }, (_, i) => {
+    const from = shiftDay(now, -i, tz);
+    const to = Math.min(shiftDay(now, 1 - i, tz), now);
+    const label = i === 0 ? "Today" : i === 1 ? "Yesterday" : new Date(from).toLocaleDateString("en-AU", { timeZone: tz, day: "numeric", month: "short" });
+    const during = (r) => r.t >= from && r.t < to;
+    const day = windows.filter((r) => r.to > from && r.from < to);
+    const starts = day.filter((r) => r.from >= from && r.started);
+    const wanted = (series.wanted || []).filter(during).some((r) => r.s === "storage") || previousReading(series.wanted, from)?.s === "storage";
+    const controls = ["status", "wanted", "operating", "mode", "target"];
+    const missingConfirmation = (t) => previousReading(series.status, t)?.s.toUpperCase() === "ACTIVE" &&
+      previousReading(series.wanted, t)?.s === "storage" &&
+      previousReading(series.operating, t)?.s === "automatic" &&
+      (reading(series.target, t) === null || MISSING_TEXT.has((previousReading(series.mode, t)?.s || "").toLowerCase()));
+    const gap = missingConfirmation(from) || controls.some((key) =>
+      series[key]?.some((r) => during(r) && missingConfirmation(r.t)));
+    const history = !gap && ["status", "wanted", "operating"].every((key) => {
+      const ok = (r) => r && !MISSING_TEXT.has(r.s.toLowerCase());
+      return ok(previousReading(series[key], from)) && !series[key].some((r) => during(r) && !ok(r));
+    });
+    const temps = (series.temp || []).filter(during).map((r) => reading(series.temp, r.t)).filter((x) => x !== null && x >= 0 && x <= 100);
+    const active = day.length > 0;
+    const parts = day.map((win) => boostMeter(win.meter || {}, Math.max(win.from, from), Math.min(win.to, to), cfg));
+    const total = (key) => active && !gap && parts.every((p) => Number.isFinite(p?.[key])) ? parts.reduce((n, p) => n + p[key], 0) : null;
+    const observed = Boolean(previousReading(series.status, to - 1));
+    return { label, history, observed, active, wanted, starts: starts.length, confirmed: starts.filter((r) => r.confirmed).length,
+      high: temps.length ? Math.max(...temps) : null, seconds: total("seconds"), kwh: total("kwh"), solar: total("solar"), grid: total("grid"), unassigned: total("unassigned"), benefit: total("benefit") };
+  });
+}
+
+async function loadBoost(hass, cfg, now) {
+  const from = shiftDay(now, -7, cfg.timezone) - HOUR_MS;
+  const readSeries = async (names, a, b) => {
+    const rows = await fetchHistory(hass, names.map((k) => cfg[k]), a, b);
+    return Object.fromEntries(names.map((k) => [k, rows.get(cfg[k]) || []]));
+  };
+  const series = await readSeries(["status", "wanted", "operating", "target", "mode", "command", "result", "sent", "temp"], from, now);
+  const windows = boostWindows(series, from, now);
+  // Fetch fast-changing readings only around actual sessions. Bound requests even if a
+  // faulty source chatters. A failed detail load does not erase the activation record.
+  for (const win of windows.slice(-16)) {
+    try {
+      win.meter = await readSeries(["power", "energy", "grid", "pv"], win.from - 180e3, Math.min(now, win.to + 180e3));
+    } catch { win.meter = null; }
+  }
+  const unit = (key) => String(hass.states[cfg[key]]?.attributes?.unit_of_measurement || "").toLowerCase();
+  const watts = (key) => POWER_UNITS[unit(key)] * 1000;
+  const recorded = await withRecordedTariff(hass, cfg);
+  const prices = recorded.error ? {} : resolveRates(hass.states, recorded.config, now, cfg.timezone);
+  return boostDays(series, windows, now, { ...cfg, ...prices, powerFactor: watts("power"), gridFactor: watts("grid"), pvFactor: watts("pv"), energyFactor: ENERGY_UNITS[unit("energy")] });
+}
+
+export function boostHtml(days) {
+  const kwh = (v) => v === null ? "—" : fmtKwh(v);
+  const money = (v) => v === null ? "—" : fmtMoney(v, false);
+  const row = (d) => {
+    const count = d.starts ? `${d.starts} start${d.starts === 1 ? "" : "s"}` : d.active ? "Active" : d.wanted ? "Requested" : !d.observed ? "No history" : !d.history ? "No start seen*" : "None recorded";
+    const heat = d.seconds === null ? "—" : d.seconds > 0 && d.seconds < 60 ? "<1 min" : `${Math.round(d.seconds / 60)} min`;
+    return `<details><summary><b>${escapeHtml(d.label)}</b><span>${count}</span><span>${kwh(d.kwh)}</span></summary>
+      <div class="kv">Policy requested boost<b>${d.wanted ? "Yes" : d.history ? "None recorded" : "—"}</b></div>
+      <div class="kv">Confirmed boost commands<b>${d.confirmed || (d.starts || !d.history ? "—" : "0 recorded")}</b></div>
+      <div class="kv">Element heating (est.)<b>${escapeHtml(heat)}</b></div>
+      <div class="kv">Solar / grid (est.)<b>${kwh(d.solar)} / ${kwh(d.grid)}</b></div>
+      ${d.unassigned > 0.001 ? `<div class="kv">Unattributed<b>${kwh(d.unassigned)}</b></div>` : ""}
+      <div class="kv">Benefit vs off-peak (est.)<b>${money(d.benefit)}</b></div>
+      <div class="kv">Day high · bottom<b>${d.high === null ? "—" : `${d.high.toFixed(1)} °C`}</b></div>
+      ${!d.history ? '<p class="note">* Partial controller history. Some starts may be missing.</p>' : ""}</details>`;
+  };
+  return `<h3>Solar boost history · 8 days</h3>${days.slice(0, 2).map(row).join("")}
+    <details><summary>Earlier days and method</summary>${days.slice(2).map(row).join("")}
+    <p class="note">Recorded automatic 70° sessions only. A session can resume without a new command. Heating time and energy use the dedicated circuit during confirmed sessions. The daily high uses recorded bottom readings all day.</p>
+    <p class="note">Estimated split assigns household imports to the heater first, then available solar. Benefit assumes equal off-peak heating instead, less actual tariff costs and lost export credit. It is a scenario, not a measured saving. Gaps, missing prices or unsettled intervals show —. Recorder outages can hide events.</p></details>`;
+}
+
+
 class ThermowattDailyMeterCard extends TwBase {
   setConfig(config) {
     this._config = { timezone: DEFAULT_TIMEZONE, ...config };
     this._retryAt = 0;
+    this._boost = null;
+    this._error = false;
     this._data = null;
   }
 
@@ -6454,6 +6730,13 @@ class ThermowattDailyMeterCard extends TwBase {
     const start = shiftDay(now, -6, config.timezone) - HOUR_MS;
     this._loading = true;
     this._retryAt = now + 300e3;
+    if (config.boost && !this._boostLoading) {
+      this._boostLoading = true;
+      loadBoost(this._hass, { ...config.boost, timezone: config.timezone }, now)
+        .then((days) => { if (this._config === config) this._boost = days; })
+        .catch(() => { if (this._config === config) this._boost = []; })
+        .finally(() => { this._boostLoading = false; this._render(); });
+    }
     try {
       const result = await withTimeout(this._hass.callWS({
         type: "recorder/statistics_during_period",
@@ -6483,7 +6766,15 @@ class ThermowattDailyMeterCard extends TwBase {
       !rows ? "Loading recorder history…" : rows.some((r) => r.kwh !== null) ?
         "kWh from recorded hours. Pale bars cover part of a day. A dash marks a day with no usable data." :
         "No usable hourly Shelly statistics for these seven days.";
-    this._paint(JSON.stringify([rows, message, narrow]), `<ha-card><style>${STYLE}</style>
+    const history = !this._config.boost ? "" : this._boost?.length ? boostHtml(this._boost) :
+      `<p class="note">${this._boost ? "Solar boost history unavailable" : "Loading solar boost history…"}</p>`;
+    this._paint(JSON.stringify([rows, message, narrow, history]), `<ha-card><style>${STYLE}
+      .boost summary{cursor:pointer;padding:13px 0;font-size:14px;border-top:1px solid var(--divider-color,#444)}
+      .boost summary span{float:right;margin-left:8px}
+      .boost summary span:first-of-type{float:none;margin-left:12px}
+      .boost .kv{font-size:14px;flex-wrap:wrap;gap:4px}
+      .boost summary::after{content:"";display:block;clear:both}
+    </style><div class="boost">${history}</div>
       <div class="head">${iconHtml("mdi:chart-bar")}<div class="title">Hot water energy · 7 days</div></div>
       ${!this._error && rows?.some((r) => r.kwh !== null) ? barsSvg(rows, "kwh", "kWh", narrow, true) : ""}
       <p class="note">${message}</p></ha-card>`);
@@ -6525,13 +6816,15 @@ class ThermowattPage extends TwBase {
     const root = this._shadow();
     root.innerHTML = `<style>
       :host{display:block}
-      .page{max-width:${Number(this._config.max_width) || 1800}px;margin:0 auto;padding:8px 8px 16px;display:flex;flex-direction:column;gap:12px}
+      .page{max-width:${Number(this._config.max_width) || 2220}px;margin:0 auto;padding:8px 8px 16px;display:flex;flex-direction:column;gap:12px}
       .top,.bottom{display:flex;flex-direction:column;gap:12px}
       .top:empty,.bottom:empty,.cols:empty{display:none}
       .cols{display:flex;gap:12px;align-items:flex-start}
       .col{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:12px}
       .slot{min-width:0}
-      .slot>*{display:block;min-width:0}
+      .slot>*,.slot details>*{display:block;min-width:0}
+      .slot details{border-radius:12px;background:var(--ha-card-background,var(--card-background-color))}
+      .slot details summary{display:list-item;cursor:pointer;line-height:22px;padding:13px 16px;font-weight:500}
       @media (max-width:640px){.page{padding:6px 6px max(24px,env(safe-area-inset-bottom))}}
     </style><div class="page"><div class="top"></div><div class="cols"></div><div class="bottom"></div></div>`;
     this._kids = {};
@@ -6554,7 +6847,13 @@ class ThermowattPage extends TwBase {
         const helpers = await window.loadCardHelpers();
         el = await helpers.createCardElement(cfg);
       }
-      slot.appendChild(el);
+      if (cfg.fold) {
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = cfg.fold;
+        details.append(summary, el);
+        slot.appendChild(details);
+      } else slot.appendChild(el);
       this._kids[id] = el;
       if (this._hass) el.hass = this._hass;
     } catch (error) {
@@ -7348,7 +7647,8 @@ class ThermowattOverrideCard extends TwBase {
       .warn{color:var(--tw-warn)}
     </style><div class="head">${iconHtml("mdi:water-boiler")}<div class="title">Overrides &amp; holiday</div><span class="chip${toneClass(chip[1])}">${e(chip[0])}</span></div>
     ${view.available ? "" : `<p class="note">Override details are unavailable. They need Thermann Controller 0.19.0 or later.</p>`}
-    <div class="now">${view.rows.map(([k, v]) => `<div><span>${e(k)}</span><b>${e(v)}</b></div>`).join("")}</div>${active}${scheduled}${holiday}
+    <details class="more"${a || h || view.warnings.length ? " open" : ""}><summary>Current settings and readings</summary>
+    <div class="now">${view.rows.map(([k, v]) => `<div><span>${e(k)}</span><b>${e(v)}</b></div>`).join("")}</div></details>${active}${scheduled}${holiday}
     ${view.warnings.map((w) => `<p class="note warn">${e(w)}</p>`).join("")}${view.last ? `<p class="note">${e(view.last)}</p>` : ""}
     <div class="row"><button class="mini main" data-do="now"${off}>Start now</button><button class="mini" data-do="later"${off}>Schedule</button></div>${h ? "" : `<button class="mini" data-do="holiday"${off}>Holiday</button>`}</ha-card>`);
   }
@@ -7389,7 +7689,7 @@ function towelLineFull(towelState, remainingState, switchState) {
   const manual = switchState && String(switchState.state).toLowerCase() === "on";
   const mismatch = Boolean(attrs.relay_mismatch);
   if (String(towelState.state).toLowerCase() === "on") {
-    return { text: `Heating${left ? ` · ${left} left` : ""}${manual ? " (requested)" : " (automatic)"}${mismatch ? " · relay differs from plan" : ""}`, tone: mismatch ? "warn" : "info", on: true };
+    return { text: `Drying${left ? ` · ${fmtDurationShort(seconds)} remaining` : ""}${manual ? " (requested)" : " (automatic)"}${mismatch ? " · relay differs from plan" : ""}`, tone: mismatch ? "warn" : "info", on: true };
   }
   if (waiting && left) return { text: `Waiting for off-peak · ${left} to dry`, tone: "idle", on: false };
   return { text: mismatch ? "Off · relay differs from plan" : "Off", tone: mismatch ? "warn" : "idle", on: false };
@@ -7419,7 +7719,7 @@ export function lastFanRun(fanStatusState, now = Date.now(), timeZone = DEFAULT_
 /** "Shower" while moisture is still rising, then "Drying" until the fan stops. */
 export function showerStage(shower, fanStatusState) {
   if (shower === null) return { text: "Shower unknown", tone: "idle" };
-  if (!shower) return { text: "No shower", tone: "idle" };
+  if (!shower) return { text: "No shower detected", tone: "idle" };
   const drying = fanStatusState?.attributes?.bathroom_status === "drying";
   return { text: drying ? "Drying" : "Shower", tone: "info" };
 }
@@ -7524,7 +7824,7 @@ class ThermowattBathroomCard extends TwBase {
       .chipbtn:focus-visible{outline:2px solid var(--primary-color)}
       .chart{margin-top:2px}
     </style><div class="head">${iconHtml("mdi:shower-head")}<div class="title">${escapeHtml(m.name)}</div><span class="chip${toneClass(shower.tone)}">${escapeHtml(shower.text)}</span></div>
-      <div class="nums"><div><div class="big">${escapeHtml(m.humidity ?? "—")}${m.humidity === null ? "" : '<span class="unit">%</span>'}</div><div class="lab">Humidity${m.background === null ? "" : ` · background ${Math.round(m.background)}\u00a0%`}</div></div>
+      <div class="nums"><div><div class="big">${escapeHtml(m.humidity ?? "—")}${m.humidity === null ? "" : '<span class="unit">%</span>'}</div><div class="lab">Humidity${m.background === null ? "" : ` · usual ${Number(m.background.toFixed(1))}\u00a0%`}</div></div>
       <div><div class="big">${escapeHtml(m.temperature ?? "—")}${m.temperature === null ? "" : '<span class="unit">°C</span>'}</div><div class="lab">Temperature</div></div></div>
       ${c.compact ? "" : `<div><div class="kv"><span class="k">Fan</span><span class="v${toneClass(m.fan.tone)}">${escapeHtml(m.fan.text)}</span></div><div class="kv"><span class="k">Towel rail</span><span class="v${toneClass(m.towel.tone)}">${escapeHtml(m.towel.text)}</span></div>${m.moisture && m.moisture !== "unknown" ? `<div class="kv"><span class="k">Room</span><span class="v${toneClass(m.moisture === "elevated" ? "warn" : "ok")}">${MOISTURE_TEXT[m.moisture]}</span></div>` : ""}${m.lastRun ? `<div class="kv"><span class="k">Last fan run</span><span class="v">${escapeHtml(m.lastRun)}</span></div>` : ""}</div>`}
       <div class="btns">${button(m.fanButton.kind, "data-fan", m.fanButton.label, "mdi:fan", c.compact ? { text: m.fan.on === null ? "Status unknown" : m.fan.on ? "Fan running" : "Fan is off", on: m.fan.on } : null)}${c.towel_switch ? button(m.towelButton.kind, "data-towel", m.towelButton.label, "mdi:radiator", c.compact ? { text: m.towel.short, on: m.towel.on } : null) : ""}</div>
@@ -7680,8 +7980,8 @@ class ThermowattDoorsCard extends TwBase {
         .alerts{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:10px;min-height:48px;padding:0 14px;border-radius:12px;border:1px solid var(--divider-color,#444);font-size:14.5px;color:var(--primary-text-color)}
         .alerts ha-icon{--mdc-icon-size:18px;color:var(--secondary-text-color)}.alerts .when{margin-left:auto;color:var(--secondary-text-color);white-space:nowrap}
         .alerts:focus-visible{outline:2px solid var(--primary-color)}
-      </style><div class="head">${iconHtml("mdi:shield-home")}<div class="title">Doors</div><span class="chip t-idle">Monitoring only</span></div>
-      ${c.household?.doors ? `<button class="alerts" data-alerts>${iconHtml("mdi:tune-variant")}<span>Door left open alert settings</span><span class="when">${escapeHtml(doorsHint(h, c.household, Date.now(), c.timezone).replace("monitoring only", ""))} ›</span></button>` : ""}
+      </style><div class="head">${iconHtml("mdi:shield-home")}<div class="title">Doors</div><span class="chip t-idle">Monitoring only · no controls</span></div>
+      ${c.household?.doors ? `<button class="alerts" data-alerts>${iconHtml("mdi:tune-variant")}<span>Door alert settings</span><span class="when">${escapeHtml(doorsHint(h, c.household, Date.now(), c.timezone).replace("monitoring only", ""))} ›</span></button>` : ""}
       <div class="doors">${tile("Garage door", garageTone.t === "warn" ? "mdi:garage-open-variant" : "mdi:garage-variant", garageTone, "Closed-position contact only: it does not show the door fully open or moving.", since(garage, garageTone.t !== "idle"))}${tile("Front door", "mdi:door", frontTone, "Contact only: closed does not mean locked.", since(front, frontTone.t !== "idle"))}</div>
       ${timeline ? `<h4>Last 7 days</h4>${timeline}` : ""}<h4>Recent activity</h4>${events}</ha-card>`
     );
@@ -7796,7 +8096,8 @@ class ThermowattWeatherCard extends TwBase {
         .cur .tx{flex:1;min-width:0}.cond{font-size:17px;font-weight:600}.place{font-size:13px;color:var(--secondary-text-color)}
         .cur .big{font-size:34px}
         .days{display:grid;grid-template-columns:repeat(${Math.max(1, Math.min(days.length || 1, c.days))},minmax(0,1fr));gap:4px;text-align:center}
-        .day{display:flex;flex-direction:column;align-items:center;gap:2px;padding:var(--tw-wx-day-pad,6px 2px);border-radius:10px;background:color-mix(in srgb,var(--primary-text-color) 5%,transparent)}
+        .day{display:var(--tw-wx-layout,flex);grid-template-columns:1fr 1fr;justify-items:center;line-height:var(--tw-wx-leading,inherit);flex-direction:column;align-items:center;gap:2px;padding:var(--tw-wx-day-pad,6px 2px);border-radius:10px;background:color-mix(in srgb,var(--primary-text-color) 5%,transparent)}
+        .day ha-icon,.day .dw{grid-column:1/-1}
         .day ha-icon{--mdc-icon-size:var(--tw-wx-day,26px);color:var(--secondary-text-color)}
         .dw{font-size:13px;color:var(--secondary-text-color)}.hi{font-size:16px;font-weight:600}.lo{font-size:13px;color:var(--secondary-text-color);min-height:1em}
       </style><div class="cur">${iconHtml(ok ? WEATHER_ICONS[state.state] || "mdi:weather-cloudy" : "mdi:weather-cloudy-alert")}<div class="tx"><div class="cond">${escapeHtml(ok ? WEATHER_TEXT[state.state] || niceText(state.state) : "Weather unavailable")}</div><div class="place">${escapeHtml(c.name || "")}${rain === null ? "" : `${c.name ? " · " : ""}${rain} mm`}</div></div><div class="big">${temp === null ? "—" : `${temp.toFixed(1)}<span class="unit">°C</span>`}</div></div>${forecastHtml}</ha-card>`

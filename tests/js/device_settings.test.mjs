@@ -245,7 +245,7 @@ test("bathroom popups show the controller's view of the room and offer what the 
   const status = (moisture, extra = {}) => st("shower_active", { moisture, ...extra });
   const fan = mod.sheetModel(bath({ "sensor.fan_status": status("elevated") }), { kind: "fan", bathroom }, { now: NOW });
   assert.equal(rowById(fan, "action").label, "Stop fan");
-  assert.deepEqual([rowById(fan, "moisture").value, rowById(fan, "moisture").tone], ["Still damp", "warn"]);
+  assert.deepEqual([rowById(fan, "moisture").value, rowById(fan, "moisture").tone], ["Above background", "warn"]);
   assert.equal(rowById(mod.sheetModel(bath(), { kind: "fan", bathroom }, { now: NOW }), "moisture").value, "No current reading");
   assert.equal(rowById(fan, "mode").value, "Automatic");
   assert.deepEqual(rowById(fan, "number.fan_minutes").set(25), { domain: "number", service: "set_value", data: { entity_id: "number.fan_minutes", value: 25 } });
@@ -265,10 +265,10 @@ test("tank, mode, target, element and tariff are shown as published, in househol
   const states = { "sensor.t": st("off_peak"), "sensor.p": st("0.1702"), "sensor.n": st("2026-12-02T20:00:00+00:00"), "sensor.k": st("56.4"), "sensor.a": st("7"), "sensor.m": st("automatic"), "sensor.c": st("normal_storage_62"), "sensor.x": st("none"), "sensor.b": st("Waiting"), "sensor.g": st("62"), "sensor.h": st("Manual"), "sensor.e": st("off") };
   const facts = () => mod.statusFacts({ states }, status, NOW);
   // the target is what was asked for; whether the element heats is a separate, measured fact
-  assert.deepEqual(facts().map((f) => [f.text, f.path]), [["56° · Daytime heating · set 62° · element off", "hot-water"], ["Off-peak 17c to Thu 07:00", "energy"]]);
+  assert.deepEqual(facts().map((f) => [f.text, f.path]), [["56° · Daytime plan · target 62° · not heating", "hot-water"], ["Off-peak 17c to Thu 07:00", "energy"]]);
   states["sensor.e"] = st("on");
   states["sensor.m"] = st("guest");
-  assert.equal(facts()[0].text, "56° · Manual override · set 62° · heating");
+  assert.equal(facts()[0].text, "56° · Manual override · target 62° · heating");
   states["sensor.e"] = st("unavailable"); // no meter reading: nothing is claimed about the element
   states["sensor.h"] = st("off");
   states["sensor.m"] = st("disabled");
@@ -293,10 +293,10 @@ test("tank, mode, target, element and tariff are shown as published, in househol
 test("the headings summarise schedules, changes by hand and the door alert's hours", () => {
   const hass = home();
   assert.equal(mod.lightsHint(hass, household, [{ mode: "manual" }, { mode: "auto" }], NOW), "1 by hand · Lamps until Thu 05:30 · Outside until Thu 05:30");
-  assert.equal(mod.doorsHint(hass, household, NOW), "Alert from 21:00");
-  assert.equal(mod.doorsHint(home({}, { doors: { enabled: false } }), household, NOW), "Alert off");
-  assert.equal(mod.doorsHint(home({}, { doors: { suspended: true } }), household, NOW), "Alert paused");
-  assert.equal(mod.doorsHint(home({}, { doors: { watch_until: at(3600) } }), household, NOW), "Alert until 20:15");
+  assert.equal(mod.doorsHint(hass, household, NOW), "Door alerts from 21:00");
+  assert.equal(mod.doorsHint(home({}, { doors: { enabled: false } }), household, NOW), "Door alerts off");
+  assert.equal(mod.doorsHint(home({}, { doors: { suspended: true } }), household, NOW), "Door alerts paused");
+  assert.equal(mod.doorsHint(home({}, { doors: { watch_until: at(3600) } }), household, NOW), "Door alerts until 20:15");
   assert.equal(mod.doorsHint({ states: {} }, household, NOW), "monitoring only");
   assert.equal(mod.lightsHint(hass, null, [], NOW), "");
 });
@@ -375,7 +375,7 @@ test("any schedule name works, and watching doors counts even with the schedules
     hass.states["sensor.lamps"].state = name;
     assert.equal(mod.lightMode(hass, household, "light.lamp_a", NOW).text, "Scheduled", name);
   }
-  assert.equal(mod.doorsHint(home({}, { doors: { enabled: false, watch_until: at(3600) } }), household, NOW), "Alert until 20:15");
+  assert.equal(mod.doorsHint(home({}, { doors: { enabled: false, watch_until: at(3600) } }), household, NOW), "Door alerts until 20:15");
 });
 
 test("lists and times carry the direction they were drawn for, and the pause list can end a pause", () => {
@@ -398,12 +398,12 @@ test("the hot water mode is the controller's own state, in words", () => {
   const status = { control: "sensor.c", mode: "sensor.m", fault: "sensor.x", override: "sensor.o", boost: "sensor.b", tariff: "sensor.t" };
   const mode = (control, more = {}, now = NOW) => mod.hotWaterMode({ states: { "sensor.c": st(control), "sensor.m": st("automatic"), "sensor.x": st("none"), "sensor.b": st("Waiting"), "sensor.t": st("off_peak"), ...more } }, status, now);
   const NIGHT = Date.parse("2026-12-02T14:00:00Z"); // 01:00 in Hobart
-  assert.equal(mode("baseline_45", {}, NIGHT).text, "Overnight baseline");
+  assert.equal(mode("baseline_45", {}, NIGHT).text, "Overnight plan");
   assert.equal(mode("baseline_45").text, "Baseline"); // a weekend afternoon can also hold the baseline
-  assert.equal(mode("normal_storage_62").text, "Daytime heating");
+  assert.equal(mode("normal_storage_62").text, "Daytime plan");
   assert.equal(mode("normal_storage_62", { "sensor.b": st("ACTIVE") }).text, "Solar boost");
   assert.equal(mode("storage_70").text, "Storage 70°"); // solar only when the controller says so
-  assert.equal(mode("normal_storage_62", {}, NIGHT).text, "Storage heating");
+  assert.equal(mode("normal_storage_62", {}, NIGHT).text, "Storage plan");
   assert.equal(mode("owner_override", { "sensor.m": st("holiday") }).text, "On hold"); // nothing is controlled, holiday or not
   assert.equal(mode("parked", { "sensor.t": st("peak") }).text, "Peak standby");
   assert.equal(mode("parked").text, "Standby");

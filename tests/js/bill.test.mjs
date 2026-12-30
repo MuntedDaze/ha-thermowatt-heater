@@ -317,7 +317,7 @@ test("a period whose records begin later is called what it is, not complete", ()
 test("Home: a partial day is labelled in its headline and a severe gap has no headline figure", () => {
   const home = (keep) => mod.homeMoney({ today: gappy("today", keep), yesterday: gappy("yesterday", keep) });
   const whole = home(() => true);
-  assert.deepEqual([whole.items[0].label, whole.items[0].sub, whole.items[0].cls], ["Estimated bill today", "so far", ""]);
+  assert.deepEqual([whole.items[0].label, whole.items[0].sub, whole.items[0].cls], ["Estimated cost today", "so far", ""]);
   assert.match(whole.yesterday.text, /^\$\d+\.\d\d$/);
   const some = home((h) => h !== 3);
   assert.deepEqual([some.items[0].label, some.items[0].sub, some.items[0].cls], ["Partial estimate today", "1 of 12 h missing", "part"]);

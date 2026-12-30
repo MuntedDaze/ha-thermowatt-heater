@@ -457,7 +457,7 @@ test("Home bill: the total comes first, a credit is green, unknown is a dash, pa
     rates: { reason: null, exportReason: null },
   });
   assert.deepEqual(m.items.map((i) => [i.id, i.text, i.cls]), [["total", "$1.22", ""], ["import", "$2.50", ""], ["export", "−$3.00", "pos"], ["supply", "$1.72", ""]]);
-  assert.equal(m.items[0].label, "Estimated bill today");
+  assert.equal(m.items[0].label, "Estimated cost today");
   assert.deepEqual(m.yesterday, null); // an unknown total is not shown as a figure
   assert.match(mod.homeMoney({ rates: { shortNote: "Controller price differs." } }).note, /differs/);
   assert.equal(mod.homeMoney(null).items[0].text, "—");
