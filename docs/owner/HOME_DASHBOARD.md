@@ -38,9 +38,9 @@ The old `/lights` and `/doors` addresses still work: they are hidden views that 
 | View | Contents |
 | --- | --- |
 | Home | One screen on a tablet in landscape: live energy flow with today's figures, **grid money** (today's import cost, export credit and net, yesterday's net), a seven-day forecast, household light tiles, bathroom fan and towel-rail tiles, door status and a one-line **system strip** (it never says "all normal" before the status has been read) |
-| Energy | Period chips (Last 24 h, Today, Yesterday, 7 days, month, Last month). The **household energy distribution** (Sankey: solar to household and export, grid to household, household to measured devices and unmeasured), solar used directly, independence, self-consumption and device coverage over **the same completed hours**, the live power flow, a 24 h power chart (import above zero amber, export below zero cyan), daily history of generation, household, import and export, **energy cost** (import cost, export credit only when a feed-in rate is configured, net) the three largest reporting loads, and solar **actual against the EMHASS forecast** |
+| Energy | Period chips (Last 24 h, Today, Yesterday, 7 days, month, Last month). The **household energy distribution** (Sankey: solar to household and export, grid to household, household to measured devices and unmeasured), solar used directly, independence, self-consumption and device coverage over **the same completed hours**, the expandable Live power now diagram, a 24 h power chart (import above zero amber, export below zero cyan), daily history of generation, household, import and export, **energy cost** (import cost, export credit only when a feed-in rate is configured, net) the three largest reporting loads, and solar **actual against the EMHASS forecast** |
 | Device energy | Period chips (Today, Yesterday, 7 days, this month, last month, **custom range** within the loaded history), totals with coverage, a ranking of devices, whole-house reconciliation, a sortable compact list (Now, selected period, Today, This month, Since monitoring began) whose rows expand to voltage, current, 24 h, 7 day and monthly history, and the monthly comparison. See [DEVICE_ENERGY.md](DEVICE_ENERGY.md) |
-| Hot water | Status (temperature, heater, tariff, element and meter, meter commissioning), **Everyday controls** (Automatic heater control, optional solar boost lock), **Overrides & holiday** (start, schedule, edit or cancel an override; leave now or book a holiday; what the heater has confirmed), heating plan, solar boost and controller reasons, a 48 h temperature and measured element-power chart on one aligned time axis, polling and cloud diagnostics (status age, last/next poll, interval, requests, commands, last command), **Advanced** (hold/resume, fault acknowledgement) and the settings link. Previous acknowledged faults are collapsed; a current fault is always visible |
+| Hot water | Status (temperature, heater, tariff, element and meter, meter commissioning), **Everyday controls** (Automatic heater control, optional solar boost lock), **Overrides & holiday** (start, schedule, edit or cancel an override; leave now or book a holiday; what the heater has confirmed), heating plan, eight days of boost history, solar boost and controller reasons, a 48 h temperature and measured element-power chart on one aligned time axis, polling and cloud diagnostics (status age, last/next poll, interval, requests, commands, last command), **Advanced** (hold/resume, fault acknowledgement) and the settings link. Previous acknowledged faults are collapsed; a current fault is always visible |
 | Bathrooms | Two matching columns (one on a phone): humidity, temperature, background humidity, shower detection, actual fan and towel status, compact fan and towel controls, the configured fan length and drying hours (tap to change), and humidity, temperature and relay history on **one aligned time axis** with gaps shown as gaps. One shared **Tapo Controller settings** link |
 | Lights & Doors | The household lights with brightness and an **All displayed lights off** button (only those lights), troubleshooting collapsed; doors **monitoring only**: current state and how long, a seven-day contact timeline and a named event log. A closed garage contact is not a fully-open or moving door; a closed front door is not locked |
 | System | One attention banner (actionable faults in red, unknown or stale required data in amber, nothing otherwise), then Thermowatt, Tapo, whole-house measurement (GoodWe preferred, HK1000 fallback, freshness, recovery hold), the three Shelly circuits, EMHASS forecast, and links to both integrations' settings and diagnostic reports. A previous acknowledged fault is collapsed |
@@ -222,7 +222,7 @@ Existing configuration entries, entity IDs, learned baselines, towel schedules a
 2. **Cards (one file):** replace `/config/www/thermowatt/thermowatt-power-flow-card.js` with
    `homeowner/www/thermowatt-power-flow-card.js`. It now contains the power-flow, panel, lights and Device energy
    cards. To bypass browser caches, edit the dashboard resource URL (Settings -> Dashboards -> ⋮ -> Resources)
-   to `/local/thermowatt/thermowatt-power-flow-card.js?v=15` (increment the `?v=N` suffix on every card update),
+   to `/local/thermowatt/thermowatt-power-flow-card.js?v=16` (increment the `?v=N` suffix on every card update),
    then hard-refresh desktop browsers. No Home Assistant restart is required.
    - **Android Companion app cache requirement (important):** The Home Assistant Android Companion app WebView
      can retain a stale custom-card bundle even after bumping `?v=N`, which may appear as an old layout or visual
@@ -317,3 +317,47 @@ use those same hours and display partial coverage when an individual meter is mi
 
 The Hot water page shows the dedicated circuit meter's last seven local days where that meter is mapped. Pale
 bars indicate incomplete days and a dash indicates no usable statistics. The chart uses the existing Recorder data.
+
+
+## Reading the v16 Hot water page
+
+Home Assistant chooses a policy. The heater can be in native Manual mode while automatic control is enabled.
+A confirmed target and the latest bottom reading can be much older than the circuit power reading.
+With the overnight target at 45 °C, an approximate eight-degree differential means a restart near 37 °C.
+That is a guide. Only the appliance decides when its element runs. Expand diagnostics to investigate polling and commands.
+
+### Reading solar boost history
+
+Expand today, yesterday or an earlier day. The card asks the local recorder for today and the previous seven local dates.
+It never contacts the heater. The history is limited by recorder retention, sensor availability and outages. A missing value
+is shown as a dash. A day with no starts seen during incomplete recording cannot establish that there was no boost.
+
+1. Policy wanted state `storage` is a request. Only the overlap of an ACTIVE solar session, automatic control, storage policy
+   and a reported Manual 70 °C target qualifies. This excludes manual overrides, ordinary 62 °C heating and the period before confirmation.
+   A transition into ACTIVE counts as a start. A session carried across midnight contributes usage on both days and starts on one.
+2. A confirmed command needs a matching Manual 70 command record within three seconds of activation, a submission in the prior ten minutes
+   and a confirmed result. A controller may adopt an existing setting without issuing a new command. Day high is the highest bottom
+   reading recorded that day, including outside boost. It is neither the whole-tank temperature nor proof of a boost.
+3. Heating time integrates reported circuit power above the element threshold (2 kW on this approximately 3 kW circuit).
+   Energy uses changes in the dedicated cumulative kWh meter, allocated across the interval by measured watt-seconds.
+   This excludes standby, clips the edges to the session and avoids charging the same energy twice. These are estimates from
+   discrete reports. Sites with a different element or shared meter must revalidate that threshold and mapping.
+   The calculation rejects resets, unavailable samples, counter and power disagreement and gaps over three minutes
+   except quiet standby of at most ten minutes with negligible change. A session still awaiting a closing reading can show a dash.
+4. In the battery-free profile the signed grid and PV readings use the same GoodWe and HK1000 source selection as Home.
+   The heater is the marginal load. Assign positive net import up to heater power to the heater and cap the residual by
+   simultaneous solar generation. Small unmatched quantities remain unattributed. Withhold the split for stale readings
+   (over 90 seconds), missing units or more than 5% unattributed energy. A split describes an allocation, not physical tracing.
+5. The scenario values the same heating energy at the dated off-peak rate, less grid energy at the period's rate
+   and solar energy at the forgone feed-in rate. It can be negative. It assumes equal useful heat and ignores extra storage
+   losses. Missing or assumed prices, incomplete attribution and missing records can prevent a benefit estimate.
+   Standing charges cancel. This is not a measured reduction in a bill.
+
+No extra entities are installed. Detailed readings are requested only for qualifying sessions (at most the latest 16 windows per refresh).
+A recorder outage can hide short runs. History does not substitute for commissioning.
+
+## Reading bathroom humidity
+
+Above background compares current relative humidity with the room's learned baseline at full precision.
+A rounded difference of three percentage points can exceed the idle threshold. The label alone does not detect a shower,
+request a fan start or indicate a failed relay. Active drying also accounts for humidity changes with temperature and hidden steam.

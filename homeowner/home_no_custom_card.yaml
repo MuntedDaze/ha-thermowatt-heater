@@ -231,7 +231,7 @@ views:
 
         # {{ (t | float(0) | round(1) ~ '' °C'') if t not in bad else ''—'' }}
 
-        Water temperature · {{ (''updated '' ~ (age | int(0)) ~ '' min ago'') if age not in bad else
+        Water temperature · {{ (''updated '' ~ (age | int(0)) ~ '' min ago'') if is_number(age) else
         ''age unknown'' }} · last poll {{ hhmm(last) if last not in bad else ''—'' }}
 
 
@@ -1037,7 +1037,7 @@ views:
 
         # {{ (t | float(0) | round(1) ~ '' °C'') if t not in bad else ''—'' }}
 
-        Water temperature · {{ (''updated '' ~ (age | int(0)) ~ '' min ago'') if age not in bad else
+        Water temperature · {{ (''updated '' ~ (age | int(0)) ~ '' min ago'') if is_number(age) else
         ''age unknown'' }} · last poll {{ hhmm(last) if last not in bad else ''—'' }}
 
 

@@ -1,6 +1,16 @@
 # Changelog
 
-## Dashboard: schedules, state-aware tiles and the electricity bill (not released)
+## Dashboard v16 · 31 December 2026
+
+Install the generated Home dashboard and card together. Change the resource to `?v=16`.
+This dashboard-only release keeps the heater controller, app and all heating protections unchanged.
+
+- Device energy reconciles Other, household and monitored kWh over matched complete hours, including seven-day and monthly comparisons.
+- Hot water separates automatic boost sessions, command confirmation, metered heating and estimated energy sources. See the methodology in the Home dashboard guide.
+- Refined tablet layout, status wording, collapsible live flow and diagnostics, fractional humidity background and mapped time zones in light settings.
+- Roll back by restoring the matching v15 card, YAML and resource suffix. No recorder, entity or configuration migration.
+
+## Dashboard v15 · 30 December 2026
 
 Card file and dashboard: use `?v=15`, **together with Tapo Smart Controller 0.6.0**. With an earlier controller the light and
 door settings say that they need it; everything else works.

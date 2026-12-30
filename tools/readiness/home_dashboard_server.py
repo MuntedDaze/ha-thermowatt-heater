@@ -141,7 +141,7 @@ def household(now):
                     )
                 ],
                 "next_change": {"at": later, "schedule": "o1"},
-                "lights": [],
+                "lights": [light("switch.porch"), light("switch.driveway")],
             },
         ),
         f"{prefix}_toilet_light_automation": (
@@ -214,7 +214,7 @@ def seed(hass):
             "-2923",
             power,
         ),  # import-positive: -2923 W = 2.923 kW export
-        "sensor.home_energy_source": ("inverter", {}),
+        "sensor.home_energy_source": ("inverter", {"inverter_valid": True, "hk1000_valid": True}),
         "binary_sensor.home_energy_data_valid": ("on", {}),
         "sensor.goodwe_inverter_today_s_pv_generation": (
             "12.4",
@@ -231,6 +231,9 @@ def seed(hass):
         "sensor.thermann_shadow_hot_water_operating_mode": ("automatic", {}),
         "sensor.thermann_shadow_current_tariff": ("off_peak", {}),
         "sensor.thermann_shadow_solar_boost_status": ("Waiting", {}),
+        "sensor.thermann_shadow_current_heating_plan": ("Maintain daytime storage.", {}),
+        "sensor.thermann_shadow_hot_water_meter_quality": ("verified", {}),
+        "sensor.hot_water_meter_power": ("0", {"unit_of_measurement": "W"}),
         "sensor.thermann_shadow_next_intended_action": ("normal_storage_62", {}),
         "sensor.thermann_shadow_next_cloud_poll": (later, {}),
         "sensor.home_last_successful_poll": (earlier, {}),
@@ -508,7 +511,12 @@ async def seed_device_energy(hass):
     from homeassistant.helpers import label_registry as lr
 
     label = lr.async_get(hass).async_create("show_as_light")
-    for object_id, name in (("toilet_light", "Toilet light"), ("garage", "Garage door relay")):
+    for object_id, name in (
+        ("toilet_light", "Toilet light"),
+        ("porch", "Porch outside light"),
+        ("driveway", "Driveway outside light"),
+        ("garage", "Garage door relay"),
+    ):
         relay = entities.async_get_or_create(
             "switch", "tplink", object_id, config_entry=entry, suggested_object_id=object_id
         )

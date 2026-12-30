@@ -434,7 +434,7 @@ HOT_WATER_TEMPLATE = """\
 {% set ctrl_names = {'automatic': 'Automatic', 'guest': 'Override', 'holiday': 'Holiday', 'disabled': 'Off'} %}
 {% set tariff_names = {'off_peak': 'Off-peak', 'peak': 'Peak', 'shoulder': 'Shoulder'} %}
 # {{ (t | float(0) | round(1) ~ ' °C') if t not in bad else '—' }}
-Water temperature · {{ ('updated ' ~ (age | int(0)) ~ ' min ago') if age not in bad else 'age unknown' }} · last poll {{ hhmm(last) if last not in bad else '—' }}
+Water temperature · {{ ('updated ' ~ (age | int(0)) ~ ' min ago') if is_number(age) else 'age unknown' }} · last poll {{ hhmm(last) if last not in bad else '—' }}
 
 **Heater** {{ nice(mode_r) if mode_r not in bad else '—' }} · confirmed target {{ (tgt_r | float(0) | round(0) | int ~ ' °C') if tgt_r not in bad else '—' }}{% if tgt_d not in bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0)) %} · requested {{ tgt_d | float(0) | round(0) | int }} °C{% endif %}
 **Control** {{ ctrl_names.get(ctrl, nice(ctrl)) if ctrl not in bad else '—' }} · **Tariff** {{ tariff_names.get(tariff, nice(tariff)) if tariff not in bad else '—' }} · **Solar boost** {{ ({'guest': 'Paused for the override', 'holiday': 'Paused for the holiday'}[ctrl] if ctrl in ['guest', 'holiday'] and boost != 'STOPPING' else nice(boost)) if boost not in bad else '—' }}
@@ -1067,7 +1067,7 @@ HOT_WATER_PANEL_TEMPLATE = (
 {% set s_held = state_attr('@@SURPLUS@@', 'qualified_minutes') %}
 {% set s_for = state_attr('@@SURPLUS@@', 'needed_minutes') %}
 {% set others = (state_attr('@@BREASON@@', 'blockers') or [])[1:4] %}
-{% set set_c = (tgt_r | float(0) | round(0) | int) if tgt_r not in bad else none %}
+{% set set_c = (tgt_r | float(0) | round(0) | int) if is_number(tgt_r) else none %}
 {% set b_on = states('@@BENABLED@@') %}
 {% set b_why = state_attr('@@BREASON@@', 'why') %}
 {% set c_why = state_attr('@@CREASON@@', 'why') %}
@@ -1083,7 +1083,7 @@ HOT_WATER_PANEL_TEMPLATE = (
   {'title': 'Heating element', 'rows': [
     {'label': 'Element', 'value': nice(el_state) if el_state not in bad else none, 'tone': 'info' if el_state == 'on' else 'idle'},
 @@METER_ROWS@@    {'label': 'Circuit meter', 'value': qual_names.get(qual, nice(qual)) if qual not in bad else none, 'tone': 'ok' if qual == 'verified' else 'warn'},
-    {'label': 'Heater thermostat', 'value': ('Set to ' ~ set_c ~ '\u00a0°C. Heats when the bottom falls to about ' ~ (set_c - 8) ~ '\u00a0°C') if (set_c is not none and mode_r | lower == 'manual') else ('Off' if mode_r | lower == 'off' else none)}
+    {'label': 'Heater thermostat', 'value': ('May restart near ' ~ (set_c - 8) ~ '\u00a0°C (about 8° below target). The heater decides when to run. Heating can occur between polls.') if (set_c is not none and mode_r | lower == 'manual') else ('Off' if mode_r | lower == 'off' else none)}
   ] + ([{'label': 'Protective pause', 'value': 'The heater has paused itself, usually because of hot surroundings. It resumes by itself', 'tone': 'warn'}] if is_state('@@PAUSE@@', 'yes') else [])},
   {'title': 'Solar boost', 'rows': [
     {'label': 'Optional boost', 'value': 'Allowed' if b_on == 'on' else ('Switched off' if b_on == 'off' else none)},
@@ -1097,10 +1097,10 @@ HOT_WATER_PANEL_TEMPLATE = (
     {'label': 'Why the heater is in this state', 'value': c_why if c_why else none},
   ]}
 ] %}
-{% set target = ('Confirmed target ' ~ ('%d' | format(tgt_r | float(0) | round(0)) ) ~ '\u00a0°C') if tgt_r not in bad else none %}
-{% set desired = (' · requested ' ~ ('%d' | format(tgt_d | float(0) | round(0))) ~ '\u00a0°C') if (tgt_d not in bad and tgt_r not in bad and (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0))) else '' %}
+{% set target = ('Confirmed target ' ~ ('%d' | format(tgt_r | float(0) | round(0)) ) ~ '\u00a0°C') if is_number(tgt_r) else none %}
+{% set desired = (' · requested ' ~ ('%d' | format(tgt_d | float(0) | round(0))) ~ '\u00a0°C') if (is_number(tgt_d) and (not is_number(tgt_r) or (tgt_d | float(0) | round(0)) != (tgt_r | float(0) | round(0)))) else '' %}
 {% set stats = [
-  {'label': 'Heater mode', 'value': nice(mode_r) if mode_r not in bad else none, 'detail': (target ~ desired) if target else none},
+  {'label': 'Native heater mode', 'value': nice(mode_r) if mode_r not in bad else none, 'detail': (target ~ desired) if target else ('Unconfirmed' ~ desired if desired else none)},
   {'label': 'Tariff', 'value': tariff_names.get(tariff, nice(tariff)) if tariff not in bad else none, 'tone': 'warn' if tariff == 'peak' else ('ok' if tariff == 'off_peak' else 'idle')},
   {'label': 'Solar boost', 'value': ({'guest': 'Paused for the override', 'holiday': 'Paused for the holiday'}[ctrl] if ctrl in ['guest', 'holiday'] and boost != 'STOPPING' else ('Selected, element off' if boost == 'ACTIVE' and el_state == 'off' else nice(boost))) if boost not in bad else none},
   {'label': 'Next', 'value': nice(nxt) if nxt not in bad else none, 'detail': ('Next poll ' ~ hhmm(poll)) if poll not in bad else none}
@@ -1109,9 +1109,9 @@ HOT_WATER_PANEL_TEMPLATE = (
 {{ {
   'title': 'Hot water',
   'icon': 'mdi:water-boiler',
-  'badge': {'text': 'Fault: needs acknowledgement', 'tone': 'bad'} if has_fault else {'text': ctrl_names.get(ctrl, nice(ctrl)) if ctrl not in bad else 'Status unknown', 'tone': 'warn' if ctrl == 'guest' else ('idle' if ctrl in bad else 'info')},
-  'hero': {'label': 'Water temperature', 'value': ('%.1f' | format(t | float(0))) if t not in bad else none, 'unit': '°C',
-           'caption': (('Updated ' ~ (age | int(0)) ~ ' min ago') if age not in bad else 'Age unknown') ~ ' · last poll ' ~ (hhmm(last) if last not in bad else '—')},
+  'badge': {'text': 'Fault: needs acknowledgement', 'tone': 'bad'} if has_fault else {'text': 'HA · ' ~ ctrl_names.get(ctrl, nice(ctrl)) if ctrl not in bad else 'Status unknown', 'tone': 'warn' if ctrl == 'guest' else ('idle' if ctrl in bad else 'info')},
+  'hero': {'label': 'Bottom temperature', 'value': ('%.1f' | format(t | float(0))) if is_number(t) else none, 'unit': '°C',
+           'caption': (('Updated ' ~ (age | int(0)) ~ ' min ago') if is_number(age) else 'Age unknown') ~ ' · last poll ' ~ (hhmm(last) if last not in bad else '—')},
   'stats': stats,
   'groups': groups,
   'columns': 2
@@ -1376,13 +1376,14 @@ SYSTEM_HEALTH_ENERGY = """\
 {% set src_reason = state_attr('@@SRC@@', 'reason') %}
 {% set inv_ok = state_attr('@@SRC@@', 'inverter_valid') %}
 {% set hk_ok = state_attr('@@SRC@@', 'hk1000_valid') %}
+{% set conflict = (src == 'inverter' and inv_ok == false) or (src == 'hk1000' and hk_ok == false) %}
 {% set hold_s = state_attr('@@SRC@@', 'recovery_hold_remaining_s') | float(0) %}
 {% set night = is_state('sun.sun', 'below_horizon') %}
 {% set age = states('@@AGE@@') | float(none) %}
 {% set health_groups = health_groups + [{'title': 'Energy measurement', 'rows': [
   {'label': 'Whole-house measurement',
-   'value': 'GoodWe inverter (preferred source)' if src == 'inverter' else ('HK1000 in use: a healthy fallback, measurements are valid' if src == 'hk1000' else ('No valid measurement: both sources are unavailable' if src == 'no_data' else 'Unknown')),
-   'tone': 'ok' if src == 'inverter' else ('info' if src == 'hk1000' else ('bad' if src == 'no_data' else 'idle'))},
+   'value': 'Check selected meter' if conflict else 'GoodWe inverter (preferred source)' if src == 'inverter' else ('HK1000 in use: a healthy fallback, measurements are valid' if src == 'hk1000' else ('No valid measurement: both sources are unavailable' if src == 'no_data' else 'Unknown')),
+   'tone': 'warn' if conflict else 'ok' if src == 'inverter' else ('info' if src == 'hk1000' else ('bad' if src == 'no_data' else 'idle'))},
   {'label': 'GoodWe inverter',
    'value': ('Recovering: holding fallback (' ~ ((hold_s / 60) | round(0, 'ceil') | int) ~ ' min left)' if hold_s > 0 else 'Recovering: waiting for three good reports') if src_reason == 'primary_recovering' else ('Reporting' if inv_ok == true else ('Standby overnight (expected)' if night else 'Not reporting valid data')),
    'tone': 'info' if src_reason == 'primary_recovering' else ('ok' if inv_ok == true else ('idle' if night else 'warn'))},
@@ -1393,6 +1394,7 @@ SYSTEM_HEALTH_ENERGY = """\
    'value': ((age | round(0) | int) ~ ' s') if age is not none else 'Unknown',
    'tone': 'ok' if (age is not none and age <= 120) else ('warn' if age is not none else 'idle')}
 ]}] %}
+{% if src in ['inverter', 'hk1000'] and conflict %}{% set attention.list = attention.list + [{'path': 'energy', 'text': 'Selected energy source reports invalid data', 'tone': 'warn'}] %}{% endif %}
 {% if src == 'no_data' %}{% set attention.list = attention.list + [{'path': 'energy', 'text': 'No whole-house energy measurement', 'tone': 'bad'}] %}{% elif src in bad %}{% set attention.list = attention.list + [{'path': 'energy', 'text': 'Energy measurement status unknown', 'tone': 'warn'}] %}{% elif age is not none and age > 900 %}{% set attention.list = attention.list + [{'path': 'energy', 'text': 'Energy measurement is stale', 'tone': 'warn'}] %}{% endif %}
 """
 
@@ -1646,6 +1648,7 @@ def lights_card(ent, columns=12):
     never = never_lights(ent.mapping)
     card = {
         "type": LIGHTS_CARD,
+        **_timezone(ent),
         "discover": not listed and cfg.get("discover", True) is not False,
         "exclude_label": str(cfg.get("exclude_label", "hide_from_dashboard") or ""),
         **span(columns),
@@ -2618,7 +2621,7 @@ def build_views_designed(ent):
     """
     mapping = ent.mapping
     names = [b["name"] for b in mapping["bathrooms"]]
-    flow = {**bare(power_flow_card(ent, True)), "diagram_max_width": 365}
+    flow = {**bare(power_flow_card(ent, True)), "diagram_max_width": 285, "fold": "Live power now"}
 
     # Home: ONE card in a panel view; it fits the tablet in landscape without scrolling.
     home = {"title": "Home", "path": "home", "type": "panel", "cards": [home_page_card(ent)]}
@@ -2655,17 +2658,17 @@ def build_views_designed(ent):
                 "wide": {
                     "top": ["periods"],
                     "columns": [
-                        {"cards": ["flow", "power", "loads", *fc], "flex": 1},
+                        {"cards": ["power", *fc, "loads", "flow"], "flex": 1},
                         {"cards": ["balance", "daily", "cost"], "flex": 1.3},
                     ],
                 },
                 "mid": {
                     "top": ["periods"],
-                    "columns": [["flow", "power", "loads", *fc], ["balance", "daily", "cost"]],
+                    "columns": [["power", *fc, "loads", "flow"], ["balance", "daily", "cost"]],
                 },
                 "narrow": {
                     "top": ["periods"],
-                    "columns": [["flow", "balance", "power", "cost", "daily", "loads", *fc]],
+                    "columns": [["balance", "cost", "daily", "power", *fc, "loads", "flow"]],
                 },
             },
         )
@@ -2773,6 +2776,7 @@ def build_views_designed(ent):
                 only_groups=["Solar boost", "Controller"],
                 skip=["heroes", "stats"],
                 title="Solar boost and controller",
+                fold="Solar thresholds and controller details",
                 icon="mdi:solar-power-variant",
             )
         ),
@@ -2784,7 +2788,7 @@ def build_views_designed(ent):
             hours=48,
             note="Gaps are periods with no reading, not zero.",
         ),
-        "diag": bare(hot_water_diagnostics_panel(ent)),
+        "diag": {**bare(hot_water_diagnostics_panel(ent)), "fold": "Cloud and command diagnostics"},
         "advanced": controls_card(
             [
                 native_control(hold_toggle(ent)),
@@ -2820,6 +2824,30 @@ def build_views_designed(ent):
             "entity": energy_id,
             **_timezone(ent),
         }
+        if meter.get("element_power"):
+            hot_cards["daily_energy"]["boost"] = {
+                **{
+                    key: ent.thermowatt("sensor", name)
+                    for key, name in {
+                        "status": "Solar boost status",
+                        "operating": "Hot water operating mode",
+                        "wanted": "Policy wanted state",
+                        "mode": "Thermann mode",
+                        "target": "Thermann target",
+                        "command": "Last command",
+                        "result": "Last command result",
+                        "sent": "Last command time",
+                        "temp": "Bottom temperature",
+                    }.items()
+                },
+                "power": meter["element_power"],
+                "energy": energy_id,
+                "grid": flow["grid_entity"],
+                "pv": flow["solar_entity"],
+                "exportPositive": flow["grid_export_positive"],
+                "batteryFree": (de_base.get("house") or {}).get("battery_present") is False,
+                **price_config(ent),
+            }
         meter_history = ["daily_energy"]
     ent.used[ent.thermowatt("sensor", "Automatic control state")] = "thermann_shadow"
     hot_water = page_view(
@@ -2831,25 +2859,25 @@ def build_views_designed(ent):
                 "columns": [
                     ["status", "override"],
                     ["plan", "boost", "controls", "advanced", "settings"],
-                    ["chart", *meter_history, "diag"],
+                    [*meter_history, "chart", "diag"],
                 ]
             },
             "mid": {
                 "columns": [
                     ["status", "override", "controls", "boost", "advanced"],
-                    ["plan", "chart", *meter_history, "diag", "settings"],
+                    ["plan", *meter_history, "chart", "diag", "settings"],
                 ]
             },
             "narrow": {
                 "columns": [
                     [
                         "status",
+                        *meter_history,
                         "override",
                         "controls",
                         "plan",
                         "boost",
                         "chart",
-                        *meter_history,
                         "diag",
                         "advanced",
                         "settings",

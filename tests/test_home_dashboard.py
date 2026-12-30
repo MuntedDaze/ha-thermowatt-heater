@@ -1580,17 +1580,17 @@ def test_hot_water_panel_is_large_type_plain_english(home):
     data, _ = home
     card = hot_status(data)
     m = panel_json(card, HW_STATES)
-    assert m["title"] == "Hot water" and m["badge"] == {"text": "Automatic", "tone": "info"}
+    assert m["title"] == "Hot water" and m["badge"] == {"text": "HA · Automatic", "tone": "info"}
     assert m["hero"] == {
-        "label": "Water temperature",
+        "label": "Bottom temperature",
         "value": "52.4",
         "unit": "°C",
         "caption": "Updated 7 min ago · last poll 14:05",
     }
     by_label = {s["label"]: s for s in m["stats"]}
     assert (
-        by_label["Heater mode"]["value"] == "Manual"
-        and by_label["Heater mode"]["detail"] == "Confirmed target 62\u00a0°C"
+        by_label["Native heater mode"]["value"] == "Manual"
+        and by_label["Native heater mode"]["detail"] == "Confirmed target 62\u00a0°C"
     )
     assert by_label["Tariff"]["value"] == "Off-peak" and by_label["Tariff"]["tone"] == "ok"
     assert by_label["Solar boost"]["value"] == "Idle"
@@ -1688,7 +1688,7 @@ def test_hot_water_panel_shows_solar_progress_and_the_heaters_own_thermostat(hom
     assert (
         element["Heater thermostat"]["value"]
         == (
-            "Set to 62\u00a0°C. Heats when the bottom falls to about 54\u00a0°C"  # the unit never wraps alone
+            "May restart near 54\u00a0°C (about 8° below target). The heater decides when to run. Heating can occur between polls."  # the unit never wraps alone
         )
     )
     assert "Protective pause" not in element
@@ -1736,7 +1736,7 @@ def test_hot_water_panel_reported_and_desired_targets_and_override_expiry(home):
     differ = panel_json(
         card, {**HW_STATES, "sensor.thermann_shadow_desired_thermostat_temperature": "45.0"}
     )
-    assert {s["label"]: s for s in differ["stats"]}["Heater mode"][
+    assert {s["label"]: s for s in differ["stats"]}["Native heater mode"][
         "detail"
     ] == "Confirmed target 62\u00a0°C · requested 45\u00a0°C"
     active = panel_json(
@@ -1747,7 +1747,7 @@ def test_hot_water_panel_reported_and_desired_targets_and_override_expiry(home):
             "sensor.thermann_shadow_guest_mode_ends": "2026-11-23T02:10:00+11:00",
         },
     )
-    assert active["badge"] == {"text": "Override", "tone": "warn"}
+    assert active["badge"] == {"text": "HA · Override", "tone": "warn"}
     assert {s["label"]: s for s in active["stats"]}["Override ends"]["value"] == "02:10"
     later = panel_json(
         card,
@@ -1930,7 +1930,15 @@ def test_system_panel_uses_plain_english_and_tones_without_hiding_faults(home):
 
 def test_hot_water_daily_history_uses_only_the_dedicated_energy_meter(home, generic):
     card = page(home[0], "hot-water")["cards"]["daily_energy"]
+    boost = card["boost"]
+    assert boost["energy"] == card["entity"]
+    assert boost["power"] == "sensor.hot_water_meter_power"
+    assert boost["grid"] == "sensor.home_energy_grid_power"
+    assert boost["pv"] == "sensor.home_energy_solar_power"
+    assert boost["batteryFree"] and not boost["exportPositive"]
+    assert boost["wanted"] == "sensor.thermann_shadow_policy_wanted_state"
     assert card == {
+        "boost": boost,
         "type": "custom:thermowatt-daily-meter-card",
         "entity": "sensor.hot_water_meter_energy",
         "timezone": "Australia/Hobart",
@@ -2499,3 +2507,42 @@ def test_household_automations_are_sensors_of_the_controller(home):
         ent2.mapping, ent2.used = {"household_automation": wrong}, {}
         with pytest.raises(ValueError):
             build.household_block(ent2)
+
+
+@pytest.mark.parametrize("zone", ["Australia/Hobart", "Australia/Perth", "America/New_York"])
+def test_designed_cards_use_mapped_timezone(zone):
+    mapping = build.load_mapping()
+    mapping["device_energy"]["timezone"] = zone
+    data, _ = build.build_dashboard(mapping=mapping)
+    checked = set()
+    for card in walk(data):
+        kind = card.get("type", "")
+        if kind in {
+            build.LIGHTS_CARD,
+            build.CHART_CARD,
+            build.DEVICE_ENERGY_CARD,
+            "custom:thermowatt-bathroom-card",
+            "custom:thermowatt-home-page",
+            "custom:thermowatt-doors-card",
+            "custom:thermowatt-override-card",
+            "custom:thermowatt-daily-meter-card",
+            "custom:thermowatt-power-flow-card",
+        }:
+            checked.add(kind)
+            assert card["timezone"] == zone, kind
+    assert build.LIGHTS_CARD in checked and len(checked) >= 8
+
+
+@pytest.mark.parametrize("source", ["inverter", "hk1000"])
+def test_system_warns_when_selected_meter_is_invalid(home, source):
+    model = system_model(
+        home,
+        **{
+            "sensor.home_energy_source": {
+                "state": source,
+                "attributes": {"inverter_valid": False, "hk1000_valid": False},
+            }
+        },
+    )
+    assert rows(model, "Energy measurement")["Whole-house measurement"]["tone"] == "warn"
+    assert "invalid data" in rows(model, "Needs attention")["Right now"]["value"]
