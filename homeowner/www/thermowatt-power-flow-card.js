@@ -6646,17 +6646,17 @@ export function boostDays(series, windows, now, cfg) {
 
 async function loadBoost(hass, cfg, now) {
   const from = shiftDay(now, -7, cfg.timezone) - HOUR_MS;
-  const fetch = async (names, a, b) => {
+  const readSeries = async (names, a, b) => {
     const rows = await fetchHistory(hass, names.map((k) => cfg[k]), a, b);
     return Object.fromEntries(names.map((k) => [k, rows.get(cfg[k]) || []]));
   };
-  const series = await fetch(["status", "wanted", "operating", "target", "mode", "command", "result", "sent", "temp"], from, now);
+  const series = await readSeries(["status", "wanted", "operating", "target", "mode", "command", "result", "sent", "temp"], from, now);
   const windows = boostWindows(series, from, now);
   // Fetch fast-changing readings only around actual sessions. Bound requests even if a
   // faulty source chatters. A failed detail load does not erase the activation record.
   for (const win of windows.slice(-16)) {
     try {
-      win.meter = await fetch(["power", "energy", "grid", "pv"], win.from - 180e3, Math.min(now, win.to + 180e3));
+      win.meter = await readSeries(["power", "energy", "grid", "pv"], win.from - 180e3, Math.min(now, win.to + 180e3));
     } catch { win.meter = null; }
   }
   const unit = (key) => String(hass.states[cfg[key]]?.attributes?.unit_of_measurement || "").toLowerCase();

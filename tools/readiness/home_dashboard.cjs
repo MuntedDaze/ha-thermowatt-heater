@@ -133,6 +133,14 @@ async function main() {
         if (route === "hot-water") await expect(page.locator("thermowatt-daily-meter-card svg.bars")).toBeVisible();
         const tabs = page.getByRole("tab", { name: title, exact: true });
         if (await tabs.count()) await expect(tabs.first()).toBeVisible();
+        if (route === "lights-doors") {
+          const labels = await page.locator("thermowatt-lights-card .lt-n").evaluateAll((nodes) => ({
+            count: nodes.length,
+            clipped: nodes.filter((n) => n.scrollWidth > n.clientWidth + 1 || n.scrollHeight > n.clientHeight + 1).map((n) => n.textContent),
+          }));
+          expect(labels.count).toBe(6);
+          expect(labels.clipped, `light labels at ${name}`).toEqual([]);
+        }
         const facts = await layout();
         expect(facts.width).toBeGreaterThan(width * 0.65);
         if (route === "home" && width >= 1148 && height >= 576) expect(facts.bottom, `Home fits ${name}`).toBeLessThanOrEqual(height + 1);

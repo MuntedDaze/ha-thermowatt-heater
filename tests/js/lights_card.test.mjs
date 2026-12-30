@@ -115,7 +115,7 @@ test("brightness sliders appear only for dimmable lights, stay in place disabled
   assert.equal(mod.isDimmable({ attributes: {} }), false);
 });
 
-test("horizontal rows keep power toggle separate from sliders, preserve role=switch and aria-checked, and never wrap names", () => {
+test("horizontal rows keep power toggle separate from sliders, preserve role=switch and aria-checked, and wrap long names without clipping", () => {
   const hass = homeWith({
     "light.a": light("Bubble Lamp", "on", { brightness: 179 }),
     "light.b": light("Dining room", "off"),
@@ -130,7 +130,9 @@ test("horizontal rows keep power toggle separate from sliders, preserve role=swi
   assert.match(html, /class="lt-s">On<\/span>/);
   assert.match(html, /class="sl-none"/);
   assert.match(html, /\.lights\{display:flex;flex-direction:column/);
-  assert.match(html, /\.lt-n\{[^}]*white-space:nowrap;overflow:hidden;text-overflow:ellipsis/);
+  assert.match(html, /\.lt-n\{[^}]*white-space:normal;overflow-wrap:anywhere;min-width:0/);
+  assert.doesNotMatch(html, /\.lt-n\{[^}]*text-overflow:ellipsis/);
+  assert.match(html, /Very long hallway chandelier light fixture name<\/span>/);
   assert.match(html, /input\[type=range\]:disabled\{[^}]*pointer-events:none/);
 });
 
