@@ -15,6 +15,9 @@ door settings say that they need it; everything else works.
   year, a custom range to compare with a bill, and what directly used solar saved (never part of the bill). Where recording
   began inside a period, energy and supply are both counted from that day. Just after midnight the supply charge is shown
   alone until the first reading. **A cost is now a plain amount and a minus sign means credit.**
+- **How complete the bill is:** "so far" while a period runs, "complete" when every hour is there, "Partial estimate" with the
+  number of missing hours when some are not. With a quarter of the hours or more missing no total is shown, only what is
+  known. Missing use is never counted as zero, and an hour that either meter missed counts as missing.
 - **After switching a light** a message says when automatic control resumes, with one press to change that. Tiles tell
   scheduled, automatic, by hand, paused and not responding apart.
 - **Door alerts:** switching them off or pausing them says what is lost before it happens.

@@ -168,6 +168,62 @@ async function main() {
       await expect(page.locator("[data-tw-sheet]")).toHaveCount(0);
       expect(await calls(), `opening settings commands nothing at ${name}`).toEqual([]);
 
+      // an incomplete bill is named in its headline, at the same size as a complete one and with nothing cut off
+      const money = page.locator("thermowatt-home-page ha-card.money");
+      await expect(money.locator('[data-money="total"] .v')).toContainText("$");
+      const usual = (await money.boundingBox()).height;
+      for (const [state, change, before, label, value, sub, yesterday] of [
+        ["partial", { missingHours: 2, expectedHours: 14 }, { state: "partial", missingHours: 5, expectedHours: 24 }, "Partial estimate today", /^\$\d+\.\d\d$/, "2 of 14 h missing", /Yesterday \$\d+\.\d\d \(partial\)/],
+        ["severe", { missingHours: 13, expectedHours: 14, total: null, energy: null }, { state: "severe", total: null }, "Not enough data today", /^—$/, "13 of 14 h missing", /Yesterday not enough data/],
+        ["none", { missingHours: 14, expectedHours: 14, total: null, energy: null, importKwh: null, importCost: null, exportKwh: null, exportCredit: null }, { state: "none", total: null }, "Estimated bill today", /^—$/, "no energy records today", /Yesterday no data/],
+      ]) {
+        await page.locator("thermowatt-home-page").evaluate((card, [today, yesterday]) => {
+          card._money = { ...card._money, today: { ...card._money.today, ...today }, yesterday: { ...card._money.yesterday, ...yesterday } };
+          card._paintMoney();
+        }, [{ state, ...change }, before]);
+        await expect(money.locator('[data-money="total"] .k')).toHaveText(label);
+        await expect(money.locator('[data-money="total"] .v')).toHaveText(value);
+        await expect(money.locator('[data-money="total"] .s')).toHaveText(sub);
+        await expect(money.locator('[data-money="supply"] .v')).toHaveText("$1.72"); // what is known stays
+        await expect(money.locator('[data-money="yesterday"]')).toHaveText(yesterday);
+        const cut = await money.evaluate((card) => [...card.querySelectorAll(".k,.v,.s,.t,.hint")].filter((el) => el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0 || el.getBoundingClientRect().right > card.getBoundingClientRect().right + 1).map((el) => el.textContent));
+        expect(cut, `${state} bill at ${name}`).toEqual([]);
+        expect((await money.boundingBox()).height, `${state} bill height at ${name}`).toBeLessThan(usual + 18);
+        await money.screenshot({ path: `${output}/bill-${state}-${name}.png` });
+      }
+      // the Energy page with rows that the recorder really does not return: three hours of yesterday, three days of last week
+      await page.evaluate(() => {
+        const zone = "Australia/Hobart";
+        const parts = (ms) => new Date(ms).toLocaleString("sv-SE", { timeZone: zone }).split(" ");
+        const [today] = parts(Date.now());
+        const shift = (days) => new Date(Date.parse(`${today}T12:00:00Z`) + days * 864e5);
+        const monday = -((shift(0).getUTCDay() + 6) % 7) - 7;
+        const gone = [0, 1, 2].map((n) => shift(monday + n).toISOString().slice(0, 10));
+        const yesterday = shift(-1).toISOString().slice(0, 10);
+        const lost = (row) => {
+          const [date, clock] = parts(typeof row.start === "number" ? row.start : Date.parse(row.start));
+          return gone.includes(date) || (date === yesterday && ["01", "02", "03"].includes(clock.slice(0, 2)));
+        };
+        const { connection } = document.querySelector("home-assistant").hass;
+        const send = connection.sendMessagePromise.bind(connection);
+        connection.sendMessagePromise = async (message) => {
+          const reply = await send(message);
+          if (message.type !== "recorder/statistics_during_period") return reply;
+          return Object.fromEntries(Object.entries(reply).map(([id, rows]) => [id, id.endsWith("total_energy_import") ? rows.filter((row) => !lost(row)) : rows]));
+        };
+        history.pushState(null, "", "/home-test/energy");
+        window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+      });
+      const billRow = (key) => page.locator(`tr[data-cost="${key}"]`);
+      await expect(billRow("yesterday")).toContainText(/4 of 2[345] h missing/); // and the hour after the gap, which holds its energy
+      await expect(billRow("yesterday").locator("[data-state=partial]")).toContainText("Partial estimate");
+      await expect(billRow("lastweek").locator("[data-state=severe]")).toContainText(/^—Not enough data\. Known: \$\d+\.\d\d$/);
+      await expect(billRow("lastmonth").locator("[data-state=complete],[data-state=partial]")).toContainText(/complete|Partial estimate/); // last week can lie in it
+      const energy = await layout();
+      expect(energy.overflow, `incomplete bills overflow at ${name}`).toEqual([]);
+      await billRow("today").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${output}/energy-incomplete-${name}.png` });
+
       await clear();
       await go("lights", "lights-doors");
       await go("doors", "lights-doors");

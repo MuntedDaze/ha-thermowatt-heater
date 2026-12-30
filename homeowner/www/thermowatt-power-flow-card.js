@@ -1138,7 +1138,7 @@ class ThermowattLightsCard extends BaseUi {
     if (!this._config || !this._hass) return;
     const found = discoverLights(this._hass, this._config);
     const lights = found.lights;
-    const how = (l) => (isPending(l.entityId, JSON.stringify([l.state.state])) ? "Working…" : lightMode(this._hass, this._config.household, l.entityId)?.text || "");
+    const how = (l) => (isPending(l.entityId, JSON.stringify([l.state.state])) ? "Working…" : lightMode(this._hass, this._config.household, l.entityId, Date.now(), this._config.timezone)?.text || "");
     if (this._dragging) return;
     const readoutOf = (l) => {
       const isOn = l.state.state === "on";
@@ -1380,7 +1380,7 @@ function fanFacts(hass, b) {
     on: isGood(running) && running.state === "on",
     timed: isGood(manual) && manual.state === "on",
     left: seconds,
-    automatic: ["shower_active", "stabilizing", "cooldown"].includes(status),
+    automatic: ["shower_active", "stabilizing"].includes(status), // in "cooldown" and "idle" it wants the fan off
     status,
     origin: attrsOf(running).control_origin,
     moisture: s.moisture || "unknown",
@@ -1394,6 +1394,7 @@ function fanFacts(hass, b) {
 
 /** The controller's own view of the room, in words. */
 function moistureText(f) {
+  if (f.moisture === "settling" && f.timed) return "The room is almost dry."; // the timed run goes on
   if (f.moisture === "elevated") {
     const usual = f.rh !== null && f.excess !== null && f.excess >= 5 ? ` (${Math.round(f.rh)} %, usually about ${Math.round(f.rh - f.excess)} %)` : "";
     return `The room is still damp${usual}. Stopping now leaves that moisture in the room, which encourages mould.`;
@@ -1934,7 +1935,7 @@ const MOISTURE_TEXT = { elevated: "Still damp", settling: "Almost dry", normal: 
 function bathroomSheet(hass, request, now, timeZone) {
   const b = request.bathroom;
   const towel = request.kind === "towel";
-  const planOf = (h) => (towel ? towelPlan(h, b) : fanPlan(h, b));
+  const planOf = (h) => (towel ? towelPlan(h, b, Date.now(), timeZone) : fanPlan(h, b));
   const tile = towel ? towelTile(hass, b, shortName(b.name), now, timeZone) : fanTile(hass, b, shortName(b.name));
   const observed = stateOf(hass, towel ? b.towel_heating : b.fan_running);
   const manual = stateOf(hass, towel ? b.towel_switch : b.fan_switch);
@@ -1948,7 +1949,7 @@ function bathroomSheet(hass, request, now, timeZone) {
     info("mode", "Control", unusable(manual) ? "Unknown" : requested ? "Manual request" : unusable(observed) ? "Unknown" : !towel && f.on && f.origin === "wall_switch" ? "Wall switch" : "Automatic"),
     towel ? null : info("moisture", "Room", MOISTURE_TEXT[f.moisture] || MOISTURE_TEXT.unknown, f.moisture === "elevated" ? "warn" : f.moisture === "unknown" ? "na" : ""),
     seconds ? info("left", towel ? "Drying time left" : "Manual time left", `${countdownText(Math.round(seconds))}${towel && f.offPeak ? " · waits for off-peak" : ""}`) : null,
-    { type: "button", id: "action", label: busy ? "Working…" : tile.plan.label, disabled: busy, run: (card) => runPlan(card, planOf) },
+    { type: "button", id: "action", label: busy ? "Working…" : tile.plan.label, disabled: busy, planOf, run: (card) => runPlan(card, planOf) },
   ];
   return {
     title: tile.name,
@@ -2016,6 +2017,14 @@ function doorSheet(hass, request, now, timeZone) {
   };
 }
 
+/** What to know about a period that follows the sun. The controller counts it by the day of that sunrise or sunset. */
+export function sunNote({ kind, offset = 0 }) {
+  const seasons = "Sunrise and sunset move with the seasons.";
+  if (kind === "sunrise" && offset <= -270) return `${seasons} The days are those of the sunrise: in summer this can begin late the evening before.`;
+  if (kind === "sunset" && offset >= 180) return `${seasons} The days are those of the sunset: this can begin after midnight.`;
+  return seasons;
+}
+
 /** The form for one schedule. `save` stores it and answers with a reason when it was refused. Resolves to { schedule }, { move: "up" | "down" }, { remove: true } or null. */
 export function askSchedule({ schedule, modes, first = true, last = true, save = async () => null, offWarning = "" }) {
   if (confirmationOpen || typeof document === "undefined" || !document.body?.appendChild) return Promise.resolve(null);
@@ -2079,7 +2088,7 @@ export function askSchedule({ schedule, modes, first = true, last = true, save =
       root.querySelector("[data-delay]").hidden = !FOLLOWS.includes(s.mode);
       root.querySelector("[data-note]").textContent = offWarning && schedule.enabled && !s.enabled ? offWarning : s.start.kind === "time" && s.end.kind === "time" && s.start.at && s.end.at
         ? s.start.at === s.end.at ? "The whole day, from this time until the same time the next day." : s.end.at < s.start.at ? "Ends the next day." : ""
-        : "Sunrise and sunset move with the seasons.";
+        : sunNote(s.start);
     };
     let given = null;
     const finish = (answer) => {
@@ -2260,7 +2269,7 @@ export function openSheet(card, request) {
       }
       // the same control must still be offered: a change while the question was open cancels the press
       if (done || !card.isConnected) return;
-      const now = sheetModel(card._hass, request, {}).sections.flatMap((s) => s.rows).find((r) => r.id === rowId);
+      const now = sheetModel(card._hass, request, { timeZone: card._config?.timezone || DEFAULT_TIMEZONE }).sections.flatMap((s) => s.rows).find((r) => r.id === rowId);
       if (!now || now.disabled || (now.call && (now.call.service !== command.service || now.call.data.entity_id !== command.data.entity_id))) return;
     }
     if (done || !card.isConnected) return;
@@ -2583,7 +2592,13 @@ export function statusFacts(hass, status, now = Date.now(), timeZone = DEFAULT_T
   return facts;
 }
 
-/** The Home page's bill: today's estimated total first, then what it is made of. Unknown is a dash, never zero. */
+/** "3 of 24 h missing", or an empty text. */
+const missingText = (c) => (c?.missingHours > 0 ? `${c.missingHours}${c.expectedHours ? ` of ${c.expectedHours}` : ""} h missing` : "");
+
+/**
+ * The Home page's bill: today's estimated total first, then what it is made of. Unknown is a dash, never zero. A headline
+ * figure is only shown as the estimate when it is one: with some hours missing it is called partial, with many it is left out.
+ */
 export function homeMoney(result) {
   const today = result?.today;
   const yesterday = result?.yesterday;
@@ -2594,14 +2609,22 @@ export function homeMoney(result) {
   const energyOnly = Boolean(today) && !supply; // no supply charge configured: never called a bill
   const main = !today ? null : energyOnly ? today.energy : today.total;
   const waiting = Boolean(today?.supplyOnly);
-  const soFar = waiting ? "supply charge only so far" : main !== null && Math.round(main * 100) < 0 ? "in credit so far" : "so far";
+  const total = item("total", energyOnly ? "Energy cost today" : "Estimated bill today", main, today?.totalAssumed, !today ? "loading" : waiting ? "supply charge only so far" : main !== null && Math.round(main * 100) < 0 ? "in credit so far" : "so far");
+  if (today?.state === "none") total.sub = "no energy records today";
+  else if (today?.state === "severe") Object.assign(total, { label: "Not enough data today", sub: missingText(today) });
+  else if (today?.state === "partial" && main !== null) Object.assign(total, { label: "Partial estimate today", cls: `part ${total.cls}`.trim(), sub: missingText(today) });
   const before = yesterday ? (energyOnly ? yesterday.energy : yesterday.total) : null;
+  const lacking = { severe: "not enough data", none: "no data" }[yesterday?.state];
   return {
-    yesterday: before === null || before === undefined ? null : { text: fmtBill(before, yesterday.totalAssumed), cls: billClass(before), missing: yesterday.missingHours || 0 },
+    yesterday: lacking
+      ? { text: lacking, cls: "" }
+      : before === null || before === undefined
+        ? null
+        : { text: `${fmtBill(before, yesterday.totalAssumed)}${yesterday.state === "partial" ? " (partial)" : ""}`, cls: billClass(before) },
     items: [
-      item("total", energyOnly ? "Energy cost today" : "Estimated bill today", main, today?.totalAssumed, today ? `${soFar}${part(today.missingHours)}` : "loading"),
-      item("import", "Import", today ? today.importCost : null, today?.importAssumed, today ? (waiting ? "no reading yet" : `${kwh(today.importKwh)}${part(today.importMissing)}`) : "loading"),
-      item("export", "Export credit", today && today.exportCredit !== null ? -today.exportCredit : null, today?.exportAssumed, today ? (waiting ? "no reading yet" : `${kwh(today.exportKwh)}${part(today.exportMissing)}`) : "loading"),
+      total,
+      item("import", "Import", today ? today.importCost : null, today?.importAssumed, today ? (waiting ? "no reading yet" : `${kwh(today.importKwh)}${today.importKwh === null ? "" : part(today.importMissing)}`) : "loading"),
+      item("export", "Export credit", today && today.exportCredit !== null ? -today.exportCredit : null, today?.exportAssumed, today ? (waiting ? "no reading yet" : `${kwh(today.exportKwh)}${today.exportKwh === null ? "" : part(today.exportMissing)}`) : "loading"),
       item("supply", "Supply", supply ? supply.total : null, supply?.assumed, today ? (supply ? "full day" : "not set") : "loading"),
     ],
     note: result?.rates?.reason
@@ -2674,6 +2697,7 @@ const HOME_CSS = `
   .fig .k{font-size:max(12px,calc(var(--u)*1));color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .fig .v{font-size:max(19px,calc(var(--u)*1.85));font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--primary-text-color);white-space:nowrap}
   .fig .v.pos{color:var(--success-color,#43a047)}
+  .fig .v.part{color:var(--secondary-text-color);font-weight:500}
   .fig .s{font-size:max(11.5px,calc(var(--u)*.95));color:var(--secondary-text-color);line-height:1.25}
   .warn{font-size:max(12px,calc(var(--u)*1));color:var(--warning-color,#fb8c00);line-height:1.3}
   .tg{display:flex;flex-direction:column;gap:calc(var(--u)*.35);min-height:0;flex:1 1 auto}
@@ -2947,7 +2971,7 @@ class ThermowattHomePage extends BaseUi {
     const household = this._config.tiles.household;
     const hints = {
       lights: lightsHint(this._hass, household, groups[0].tiles, Date.now(), this._config.timezone),
-      doors: doorsHint(this._hass, household),
+      doors: doorsHint(this._hass, household, Date.now(), this._config.timezone),
     };
     for (const el of card.querySelectorAll("[data-hint]")) {
       const text = [hints[el.dataset.hint], "›"].filter(Boolean).join(" ");
@@ -2976,7 +3000,7 @@ class ThermowattHomePage extends BaseUi {
     if (this._keys.money === key) return;
     this._keys.money = key;
     card.innerHTML =
-      `<div class="h">${iconHtml("mdi:cash-multiple")}<div class="t">Electricity bill</div><span class="hint" data-money="yesterday">${model.yesterday ? `Yesterday <b class="${model.yesterday.cls}">${escapeHtml(model.yesterday.text)}</b>${model.yesterday.missing ? ` (${model.yesterday.missing} h missing)` : ""} ` : ""}›</span></div>` +
+      `<div class="h">${iconHtml("mdi:cash-multiple")}<div class="t">Electricity bill</div><span class="hint" data-money="yesterday">${model.yesterday ? `Yesterday <b class="${model.yesterday.cls}">${escapeHtml(model.yesterday.text)}</b> ` : ""}›</span></div>` +
       `<div class="figs">${model.items.map((i) => `<div class="fig${i.id === "total" ? " main" : ""}" data-money="${i.id}"><div class="k">${escapeHtml(i.label)}</div><div class="v ${i.cls}">${escapeHtml(i.text)}</div><div class="s">${escapeHtml(i.sub)}</div></div>`).join("")}</div>` +
       (model.note ? `<div class="warn">${escapeHtml(model.note)}</div>` : "");
     this._fit();
@@ -4007,6 +4031,7 @@ const DE_CSS = `
   table.cost td.none{text-align:left;color:var(--secondary-text-color);font-size:13px;white-space:normal}
   table.cost .money{font-size:15.5px;font-weight:600;color:var(--primary-text-color)}
   .money.neg{color:var(--error-color,#e53935)}.money.pos{color:var(--success-color,#43a047)}
+  table.cost td[data-state=partial] .money{font-weight:500;color:var(--secondary-text-color)}table.cost td[data-state=partial] small,table.cost td[data-state=severe] small,table.cost td[data-state=none] small{color:var(--warning-color,#fb8c00)}
   table.cost td.saved .money{font-weight:500;color:var(--secondary-text-color)}
   table.cost .money.neg{color:var(--error-color,#e53935)}table.cost .money.pos{color:var(--success-color,#43a047)}
   .toggle{display:flex;gap:6px}
@@ -4501,18 +4526,23 @@ export function resolveRates(states, config, now = Date.now(), timeZone = DEFAUL
 /**
  * Variable energy money for [from, to) from the grid import and export statistics, including the hour in progress.
  * `net` = export credit − import cost (negative = money spent). A side without statistics or without a price is null.
- * `missingHours` counts completed hours without usable statistics; the figures then cover the recorded hours only.
+ * `missingHours` counts the completed hours that one of the meters did not record, of `expectedHours`; the figures then
+ * cover the recorded hours only. The hour in progress is counted as far as it is recorded and is never missing.
  */
 export function periodCost({ importBuckets, exportBuckets, from, to, now = Date.now(), tariff, rates, exportRates, timeZone = DEFAULT_TIMEZONE }) {
+  const due = hoursBetween(from, Math.min(to, Math.floor((now - COMPILE_LAG_MS) / HOUR_MS) * HOUR_MS));
+  const gaps = new Set();
   const side = (buckets, prices) => {
     if (!buckets) return { kwh: null, value: null, assumed: false, missing: 0 };
     const total = accumulate(buckets, { from, to: Math.min(to, now), tariff, rates: prices || [], timeZone });
-    const cover = coverage(buckets, from, to, now - COMPILE_LAG_MS);
+    const { present } = recordedHours(buckets);
+    const missing = due.filter((h) => !present.has(h));
+    for (const h of missing) gaps.add(h);
     return {
       kwh: total ? total.kwh : null,
       value: total && prices && prices.length ? total.cost : null,
       assumed: Boolean(total && prices && total.assumed),
-      missing: cover.expected - cover.present,
+      missing: missing.length,
     };
   };
   const imp = side(importBuckets, rates);
@@ -4528,7 +4558,8 @@ export function periodCost({ importBuckets, exportBuckets, from, to, now = Date.
     assumed: imp.assumed || exp.assumed,
     importMissing: imp.missing,
     exportMissing: exp.missing,
-    missingHours: Math.max(imp.missing, exp.missing),
+    missingHours: gaps.size,
+    expectedHours: due.length,
   };
 }
 
@@ -4561,8 +4592,31 @@ export function supplyCharge(schedule, from, to, now = Date.now(), timeZone = DE
  *    never set against days without energy figures. A gap after that is `missingHours`: its energy is left out and said.
  *    A caller that loaded only a few days cannot tell the two apart and passes `wholeHistory: false`: then it is a gap.
  *  - In the first minutes of a day there is no energy record yet: the bill is the supply charge alone (`supplyOnly`).
+ *  - `state` says how far the figures can be trusted, see `billState`. With too little data there is no total: what is known
+ *    stays in the parts and in `known`.
  *  - `avoided` is what solar used directly would have cost from the grid. It is a saving, never part of the bill.
  */
+/** From this share of missing hours on, no total is shown. */
+export const SEVERE_SHARE = 0.25;
+
+/**
+ * How complete a bill is:
+ *  "starting"  just after midnight: no energy record yet, the supply charge alone
+ *  "running"   every completed hour is there, the period goes on
+ *  "complete"  every hour of a finished period is there
+ *  "late"      nothing is missing since the records began, which was inside the period
+ *  "partial"   some hours are missing
+ *  "severe"    a quarter of the hours or more are missing
+ *  "none"      no energy record at all
+ */
+function billState({ cost, waiting, recordedFrom, ended }) {
+  if (waiting) return "starting";
+  if (cost.importKwh === null && cost.exportKwh === null) return "none";
+  if (cost.missingHours > 0) return cost.missingHours / cost.expectedHours >= SEVERE_SHARE ? "severe" : "partial";
+  if (recordedFrom !== null) return "late";
+  return ended ? "complete" : "running";
+}
+
 export function billFor({ importBuckets, exportBuckets, solarBuckets = null, from, to, now = Date.now(), tariff, rates, exportRates, supplySchedule, wholeHistory = true, timeZone = DEFAULT_TIMEZONE }) {
   const began = (buckets) => (buckets && buckets.length ? buckets.reduce((first, b) => (b.unallocated ? first : Math.min(first, b.start)), Infinity) : Infinity);
   const first = Math.max(began(importBuckets), began(exportBuckets));
@@ -4574,10 +4628,15 @@ export function billFor({ importBuckets, exportBuckets, solarBuckets = null, fro
   const waiting = Boolean(importBuckets && exportBuckets && rates && exportRates) && cost.importKwh === null && cost.exportKwh === null &&
     now >= from && coverage(importBuckets, from, to, now - COMPILE_LAG_MS).expected === 0;
   const energy = cost.net === null ? null : -cost.net;
-  const total = supply === null ? null : energy !== null ? energy + supply.total : waiting ? supply.total : null;
+  const state = billState({ cost, waiting, recordedFrom, ended: to <= now });
+  const sum = supply === null ? null : energy !== null ? energy + supply.total : waiting ? supply.total : null;
+  const total = state === "severe" ? null : sum;
+  const parts = [cost.importCost, cost.exportCredit === null ? null : -cost.exportCredit, supply && supply.total].filter((part) => part !== null);
   return {
     ...cost,
-    energy,
+    state,
+    energy: state === "severe" ? null : energy,
+    known: parts.length ? parts.reduce((all, part) => all + part, 0) : null,
     supply,
     total,
     totalAssumed: cost.assumed || Boolean(supply && supply.assumed),
@@ -4801,7 +4860,7 @@ function tariffPart(s, admin) {
   );
 }
 
-function energyCostPart(s, selected, admin = false, custom = null) {
+export function energyCostPart(s, selected, admin = false, custom = null) {
   const bill = s.prices.supplyConfigured;
   const head = `<div class="head">${iconHtml("mdi:cash-multiple")}<div class="title">${bill ? "Estimated electricity bill" : "Energy cost"}</div><span class="chip t-idle">${bill ? "Energy and supply" : "Variable energy only"}</span></div>`;
   const periods = [...COST_PERIODS];
@@ -4809,7 +4868,7 @@ function energyCostPart(s, selected, admin = false, custom = null) {
   if (selected === "week") periods.push(["week", "Last 7 days"]);
   if (selected === "custom") periods.push(["custom", periodBounds("custom", s.generatedAt, s.tz, custom)?.label || "Custom range"]);
   const usage = (kwh) => (kwh === null ? "no data" : `${kwhShort(kwh)} kWh`);
-  const money = (label, value, assumed, sub) => `<td data-label="${label}"><span class="money ${billClass(value)}">${fmtBill(value, assumed)}</span>${sub === undefined ? "" : `<small>${sub}</small>`}</td>`;
+  const money = (label, value, assumed, sub, state = "") => `<td data-label="${label}"${state ? ` data-state="${state}"` : ""}><span class="money ${billClass(value)}">${fmtBill(value, assumed)}</span>${sub === undefined ? "" : `<small>${sub}</small>`}</td>`;
   const day = (ms) => new Date(ms).toLocaleDateString("en-AU", { timeZone: s.tz, day: "numeric", month: "short" });
   let anyAssumed = false;
   let anyPartial = false;
@@ -4818,18 +4877,26 @@ function energyCostPart(s, selected, admin = false, custom = null) {
     .map(([key, label]) => {
       const c = s.costFor(key, custom);
       if (!c) return `<tr><th scope="row">${escapeHtml(label)}</th><td colspan="${bill ? 5 : 4}" class="none">${key === "custom" ? "Choose a start and an end date above" : "Outside the loaded history"}</td></tr>`;
-      const partial = c.missingHours > 0;
+      const bare = c.state === "none";
       anyAssumed = anyAssumed || c.totalAssumed;
-      anyPartial = anyPartial || partial;
+      anyPartial = anyPartial || c.missingHours > 0;
       anyLate = anyLate || c.recordedFrom !== null;
       const marks = [
         c.recordedFrom === null ? "" : `<small class="part">from ${day(c.recordedFrom)}</small>`,
-        partial ? `<small class="part">${c.missingHours} h missing</small>` : "",
-        c.supplyOnly ? '<small class="part">supply only so far</small>' : "",
+        bare ? '<small class="part">no energy records</small>' : c.missingHours > 0 ? `<small class="part">${missingText(c)}</small>` : "",
       ].join(" ");
+      const known = c.known === null ? "" : ` Known: ${fmtBill(c.known, c.totalAssumed)}`;
+      const main = bill ? c.total : c.energy;
+      const says = bare
+        ? `No total.${known}`
+        : c.state === "severe"
+          ? `Not enough data.${known}`
+          : main === null
+            ? undefined
+            : { starting: "supply charge only", running: "so far", complete: "complete", late: `since ${c.recordedFrom === null ? "" : day(c.recordedFrom)}`, partial: "Partial estimate" }[c.state];
       return (
         `<tr data-cost="${key}" class="${key === selected ? "sel" : ""}"><th scope="row">${escapeHtml(label)}${marks}</th>` +
-        (bill ? money("Est. bill", c.total, c.totalAssumed) : money("Net energy", c.energy, c.assumed)) +
+        money(bill ? "Est. bill" : "Net energy", main, bill ? c.totalAssumed : c.assumed, says, c.state) +
         money("Import", c.importCost, c.importAssumed, usage(c.importKwh)) +
         money("Export credit", c.exportCredit === null ? null : -c.exportCredit, c.exportAssumed, usage(c.exportKwh)) +
         (bill ? money("Supply", c.supply ? c.supply.total : null, Boolean(c.supply && c.supply.assumed), c.supply ? `${+c.supply.days.toFixed(1)} day${c.supply.days === 1 ? "" : "s"}` : undefined) : "") +
@@ -4845,7 +4912,7 @@ function energyCostPart(s, selected, admin = false, custom = null) {
   notes.push(`${bill ? "Est. bill = import − export credit + one supply charge for each day, counted in full from the start of the day." : "No daily supply charge is configured, so no bill is estimated. Net energy = import − export credit."} A minus sign is a credit. Today includes the hour in progress.`);
   notes.push("Solar saving is what solar used directly in the house would have cost from the grid. It is already left out of the bill and is not subtracted from it.");
   if (anyLate) notes.push("<b>from</b> a date: Home Assistant has no energy record before it, so energy and supply are both counted from that day only.");
-  if (anyPartial) notes.push("<b>h missing</b>: hours without a record. Their energy is not included, so the real bill is probably different.");
+  if (anyPartial) notes.push("<b>h missing</b>: completed hours without a record. Their energy is not included and not counted as zero use, so the real bill is different: with some hours missing the figure is a <b>partial estimate</b>, with a quarter or more missing there is no total. <b>Known</b> is what the recorded hours and the supply charges come to.");
   const from = s.prices.tariff && s.prices.tariff.confirmedFrom;
   if (anyAssumed) notes.push(`≈ uses a price that is not confirmed for that date.${from ? ` Confirmed prices start ${new Date(`${from}T12:00:00Z`).toLocaleDateString("en-AU", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" })}; earlier days are estimates at those prices.` : ""}`);
   if (bill) notes.push("An estimate, not your retailer's bill: payments, rebates, concessions and account credit are not included. To compare with a bill, choose Custom range above and enter the bill's first and last day.");
@@ -7598,7 +7665,7 @@ class ThermowattDoorsCard extends TwBase {
     } else if (this._error) events = `<p class="note">Door history is unavailable (${escapeHtml(this._error)}).</p>`;
     else events = '<p class="note">Loading door history…</p>';
     const tile = (name, icon, tone, note, elapsed) => `<div class="door${toneClass(tone.t)}"><div class="dn">${iconHtml(icon)}<span>${name}</span></div><div class="ds">${escapeHtml(tone.v)}${elapsed ? `<span class="el"> · ${escapeHtml(elapsed)}</span>` : ""}</div><div class="dd">${escapeHtml(note)}</div></div>`;
-    const key = JSON.stringify([c.household?.doors ? doorsHint(h, c.household) : "", garageTone, frontTone, width, this._loadedAt, this._error, since(garage, garageTone.t !== "idle"), since(front, frontTone.t !== "idle")]);
+    const key = JSON.stringify([c.household?.doors ? doorsHint(h, c.household, Date.now(), c.timezone) : "", garageTone, frontTone, width, this._loadedAt, this._error, since(garage, garageTone.t !== "idle"), since(front, frontTone.t !== "idle")]);
     const painted = this._paint(
       key,
       `<ha-card class="fill"><style>${COMPACT_CSS}${CHART_CSS}
@@ -7614,7 +7681,7 @@ class ThermowattDoorsCard extends TwBase {
         .alerts ha-icon{--mdc-icon-size:18px;color:var(--secondary-text-color)}.alerts .when{margin-left:auto;color:var(--secondary-text-color);white-space:nowrap}
         .alerts:focus-visible{outline:2px solid var(--primary-color)}
       </style><div class="head">${iconHtml("mdi:shield-home")}<div class="title">Doors</div><span class="chip t-idle">Monitoring only</span></div>
-      ${c.household?.doors ? `<button class="alerts" data-alerts>${iconHtml("mdi:tune-variant")}<span>Door left open alert settings</span><span class="when">${escapeHtml(doorsHint(h, c.household).replace("monitoring only", ""))} ›</span></button>` : ""}
+      ${c.household?.doors ? `<button class="alerts" data-alerts>${iconHtml("mdi:tune-variant")}<span>Door left open alert settings</span><span class="when">${escapeHtml(doorsHint(h, c.household, Date.now(), c.timezone).replace("monitoring only", ""))} ›</span></button>` : ""}
       <div class="doors">${tile("Garage door", garageTone.t === "warn" ? "mdi:garage-open-variant" : "mdi:garage-variant", garageTone, "Closed-position contact only: it does not show the door fully open or moving.", since(garage, garageTone.t !== "idle"))}${tile("Front door", "mdi:door", frontTone, "Contact only: closed does not mean locked.", since(front, frontTone.t !== "idle"))}</div>
       ${timeline ? `<h4>Last 7 days</h4>${timeline}` : ""}<h4>Recent activity</h4>${events}</ha-card>`
     );

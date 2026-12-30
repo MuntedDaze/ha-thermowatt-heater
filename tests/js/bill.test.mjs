@@ -205,7 +205,8 @@ test("Home loads only two days: an outage across midnight is a gap, never a comp
   const args = { from: b.from, to: b.to, now, importBuckets: loaded, exportBuckets: loaded };
   const home = bill({ ...args, wholeHistory: false });
   assert.deepEqual([home.missingHours, home.recordedFrom], [9, null]);
-  assert.equal(mod.homeMoney({ today: home, yesterday: home }).yesterday.missing, 9);
+  assert.equal(home.state, "severe");
+  assert.equal(mod.homeMoney({ today: home, yesterday: home }).yesterday.text, "not enough data");
   assert.equal(bill(args).missingHours, 0); // with the whole history loaded, recording really began there
 });
 
@@ -236,4 +237,118 @@ test("solar saving compares whole hours however they were recorded, and says whi
   const gap = bill({ ...args, solarBuckets: solar.filter((x) => x.start < b.from + 8 * HOUR || x.start >= b.from + 14 * HOUR) }).avoided;
   assert.equal(gap.missing, 6);
   near(gap.kwh, 27);
+});
+
+// ------------------------------------------------------------------ how complete an estimate is
+const NOW = at("2026-12-20 12:30"); // a Sunday
+const CUSTOM = { from: "2026-11-02", to: "2026-12-01" };
+const PERIODS = [["today", true], ["yesterday", false], ["thisweek", true], ["lastweek", false], ["month", true], ["lastmonth", false], ["year", true], ["custom", false]];
+/** A period with one hour left out of every `every` hours, or only one hour in `every` recorded. */
+const gappy = (key, keep) => {
+  const b = mod.periodBounds(key, NOW, TZ, CUSTOM);
+  const end = Math.floor(NOW / HOUR) * HOUR;
+  const rows = (kwh) => hours(b.from - 48 * HOUR, end, kwh).filter((x) => x.start < b.from || keep((x.start - b.from) / HOUR));
+  return bill({ from: b.from, to: b.to, now: NOW, importBuckets: rows(1), exportBuckets: rows(0.5) });
+};
+const lengthOf = (key) => {
+  const b = mod.periodBounds(key, NOW, TZ, CUSTOM);
+  return (Math.min(b.to, Math.floor(NOW / HOUR) * HOUR) - b.from) / HOUR;
+};
+
+test("every period says whether it is complete, still running, partial, or has too little data", () => {
+  for (const [key, running] of PERIODS) {
+    const whole = gappy(key, () => true);
+    assert.deepEqual([whole.state, whole.missingHours, whole.expectedHours], [running ? "running" : "complete", 0, lengthOf(key)], key);
+
+    const some = gappy(key, (h) => h % 10 !== 3);
+    assert.equal(some.state, "partial", key);
+    assert.ok(some.missingHours > 0 && some.missingHours / some.expectedHours < 0.2, key);
+    near(some.total, some.importCost - some.exportCredit + some.supply.total); // known costs and every supply charge
+    assert.equal(some.importKwh, some.expectedHours - some.missingHours, key); // nothing is made up for the rest
+
+    const little = gappy(key, (h) => h % 10 === 3);
+    assert.equal(little.state, "severe", key);
+    assert.equal(little.total, null, key); // no figure that could be read as the bill
+    near(little.known, little.importCost - little.exportCredit + little.supply.total);
+    assert.equal(little.supply.days, whole.supply.days, key);
+
+    const nothing = gappy(key, () => false);
+    assert.deepEqual([nothing.state, nothing.total, nothing.importCost, nothing.importKwh, nothing.exportKwh], ["none", null, null, null, null], key);
+    assert.equal(nothing.missingHours, nothing.expectedHours, key);
+    assert.equal(nothing.supply.days, whole.supply.days, key); // the supply charge is owed all the same
+  }
+});
+
+test("a quarter of the hours missing is too much for a total", () => {
+  const five = gappy("yesterday", (h) => h >= 5);
+  const six = gappy("yesterday", (h) => h >= 6);
+  assert.deepEqual([five.state, five.missingHours, five.expectedHours], ["partial", 5, 24]);
+  assert.deepEqual([six.state, six.missingHours, six.total], ["severe", 6, null]);
+});
+
+test("an hour is missing when either meter missed it, so different gaps add up", () => {
+  const b = mod.periodBounds("yesterday", NOW, TZ);
+  const rows = (kwh, skip) => hours(b.from - 48 * HOUR, b.to, kwh).filter((x) => !skip.includes((x.start - b.from) / HOUR));
+  const out = bill({ from: b.from, to: b.to, now: NOW, importBuckets: rows(1, [2, 3]), exportBuckets: rows(0.5, [3, 4, 5]) });
+  assert.deepEqual([out.missingHours, out.importMissing, out.exportMissing], [4, 2, 3]);
+});
+
+test("the hour in progress, and one just being written, are never missing", () => {
+  const b = mod.periodBounds("today", at("2026-12-20 12:30"), TZ);
+  const make = (now, last) => {
+    const rows = [...hours(b.from - 48 * HOUR, at("2026-12-20 12:00"), 1), ...hours(at("2026-12-20 12:00"), last, 1 / 12, FIVE)];
+    return bill({ from: b.from, to: b.to, now, importBuckets: rows, exportBuckets: rows });
+  };
+  const during = make(at("2026-12-20 12:30"), at("2026-12-20 12:25"));
+  assert.deepEqual([during.state, during.missingHours, during.expectedHours], ["running", 0, 12]);
+  near(during.importKwh, 12 + 5 / 12); // counted as far as it is recorded
+  const after = make(at("2026-12-20 13:05"), at("2026-12-20 12:55"));
+  assert.deepEqual([after.state, after.missingHours], ["running", 0]);
+  const late = make(at("2026-12-20 14:30"), at("2026-12-20 12:25"));
+  assert.deepEqual([late.state, late.missingHours, late.expectedHours], ["partial", 2, 14]);
+});
+
+test("a period whose records begin later is called what it is, not complete", () => {
+  const b = period("lastmonth", NOW, { began: at("2026-11-10 14:00") });
+  assert.deepEqual([b.state, b.missingHours], ["late", 0]);
+  assert.equal(period("month", NOW, { began: at("2026-12-10 14:00") }).state, "late");
+});
+
+test("Home: a partial day is labelled in its headline and a severe gap has no headline figure", () => {
+  const home = (keep) => mod.homeMoney({ today: gappy("today", keep), yesterday: gappy("yesterday", keep) });
+  const whole = home(() => true);
+  assert.deepEqual([whole.items[0].label, whole.items[0].sub, whole.items[0].cls], ["Estimated bill today", "so far", ""]);
+  assert.match(whole.yesterday.text, /^\$\d+\.\d\d$/);
+  const some = home((h) => h !== 3);
+  assert.deepEqual([some.items[0].label, some.items[0].sub, some.items[0].cls], ["Partial estimate today", "1 of 12 h missing", "part"]);
+  assert.match(some.items[0].text, /^\$/);
+  assert.match(some.yesterday.text, /^\$\d+\.\d\d \(partial\)$/);
+  const little = home((h) => h === 0);
+  assert.deepEqual([little.items[0].label, little.items[0].text, little.items[0].sub], ["Not enough data today", "—", "11 of 12 h missing"]);
+  assert.deepEqual([little.items[1].text, little.items[3].text], ["$0.17", "$1.72"]); // what is known stays
+  assert.equal(little.yesterday.text, "not enough data");
+  const nothing = home(() => false);
+  assert.deepEqual([nothing.items[0].text, nothing.items[0].sub, nothing.items[1].text, nothing.items[1].sub, nothing.items[3].text], ["—", "no energy records today", "—", "no data", "$1.72"]);
+  assert.equal(nothing.yesterday.text, "no data");
+});
+
+test("Energy: every row says how complete it is, how much is missing, and what is known", () => {
+  const states = {
+    today: gappy("today", () => true), yesterday: gappy("yesterday", () => true), thisweek: gappy("thisweek", (h) => h % 10 !== 3),
+    lastweek: gappy("lastweek", (h) => h % 10 === 3), month: gappy("month", () => false), lastmonth: period("lastmonth", NOW, { began: at("2026-11-10 14:00") }),
+    year: period("today", at("2026-12-20 00:01")), custom: gappy("custom", (h) => h > 100),
+  };
+  const s = { tz: TZ, generatedAt: NOW, costFor: (key) => states[key], prices: { supplyConfigured: true, notes: [] } };
+  const html = mod.energyCostPart(s, "custom", false, CUSTOM);
+  const row = (key) => html.split(`data-cost="${key}"`)[1].split("</tr>")[0].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+  assert.match(row("today"), /\$\d+\.\d\d so far/);
+  assert.match(row("yesterday"), /\$\d+\.\d\d complete/);
+  assert.match(row("thisweek"), /1\d of 156 h missing \$\d+\.\d\d Partial estimate/);
+  assert.match(row("lastweek"), /1\d\d of 168 h missing — Not enough data\. Known: \$\d+\.\d\d/);
+  assert.match(row("month"), /no energy records — No total\. Known: \$\d+\.\d\d/);
+  assert.match(row("lastmonth"), /from 10 Nov \$\d+\.\d\d since 10 Nov/);
+  assert.match(row("year"), /\$1\.72 supply charge only/);
+  assert.match(row("custom"), /101 of 720 h missing \$\d+\.\d\d Partial estimate/);
+  assert.match(html, /is not included and not counted as zero use/);
+  assert.match(html, /a quarter or more/);
 });

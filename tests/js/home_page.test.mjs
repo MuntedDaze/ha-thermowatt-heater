@@ -300,6 +300,28 @@ test("a timed run can be stopped or made longer, and automatic drying can carry 
   assert.match(both.ask.text, /stays off until the next shower/);
 });
 
+test("only a fan that is drying by itself is said to be drying by itself: cooldown and idle are not", () => {
+  const manual = st("on", { remaining_seconds: 19 * 60 });
+  const now = (status, attrs, origin, request = manual) => ({ "binary_sensor.f": st("on", { control_origin: origin }), "sensor.fs": st(status, attrs), "switch.fm": request });
+  for (const [status, attrs, automatic] of [["shower_active", DAMP, true], ["stabilizing", { moisture: "settling" }, true], ["cooldown", DRY, false], ["idle", DRY, false], ["manual_on", DRY, false], ["max_runtime_stopped", DRY, false], ["manual_off", DRY, false]]) {
+    const ask = fan(now(status, attrs, "manual_override")).ask;
+    assert.equal(/automatic drying/.test(ask.text), automatic, status);
+    assert.equal(/until the next shower/.test(ask.text), automatic, status);
+    // one way to stop it, unless there really are two things running
+    assert.deepEqual(ask.options.map((o) => o.id), [...(automatic ? ["end"] : []), "stop", "more10", "more30"], status);
+    assert.match(ask.text, automatic ? /has 19 min left/ : /^19 min left\. The room is dry\.$/, status);
+    // the room may be nearly dry, but a timed run does not end "in a few minutes"
+    assert.doesNotMatch(ask.text, /stop by itself in a few minutes/, status);
+  }
+  // switched on at the wall during the cooldown: said so on the tile and in the question
+  const wall = now("cooldown", DRY, "wall_switch", st("off"));
+  assert.equal(tiles(wall)["Main Bathroom:fan"].sub, "Wall switch");
+  assert.match(fan(wall).ask.text, /switched on by hand/);
+  assert.equal(tiles(now("stabilizing", { moisture: "settling" }, "automatic", st("off")))["Main Bathroom:fan"].sub, "Auto · drying");
+  // off during the cooldown: a tap starts a run at once, as at any other time
+  assert.equal(fan({ "sensor.fs": st("cooldown", DRY) }).action.service, "turn_on");
+});
+
 test("a rail asks only where there is something to lose or to know", () => {
   const room = { ...ROOM, tariff: "sensor.tariff", tariff_next: "sensor.next", towel_cancel: "button.c" };
   const NOW = Date.UTC(2026, 11, 2, 8, 15); // 19:15 in Hobart
@@ -402,14 +424,14 @@ test("a second tap sends nothing until the device has answered or 12 seconds hav
 test("old, failed or previous-day money is never shown as current", () => {
   const now = Date.UTC(2026, 11, 2, 3, 0);
   const dayStart = mod.startOfLocalDay(now, "Australia/Hobart");
-  const result = { dayStart, today: { importCost: 2, exportCredit: 1, energy: 1, total: 2.7, supply: { total: 1.7 }, importKwh: 5, exportKwh: 2, missingHours: 10, importMissing: 10, exportMissing: 0 }, yesterday: { total: 0.5, missingHours: 24 } };
+  const result = { dayStart, today: { importCost: 2, exportCredit: 1, energy: 1, total: 2.7, supply: { total: 1.7 }, importKwh: 5, exportKwh: 2, missingHours: 10, expectedHours: 48, state: "partial", importMissing: 10, exportMissing: 0 }, yesterday: { total: null, known: 0.5, missingHours: 23, expectedHours: 24, state: "severe" } };
   const view = (extra) => mod.moneyView(result, { now, loadedAt: now - 60e3, timeZone: "Australia/Hobart", ...extra });
   const fresh = view();
   assert.equal(fresh.items[0].text, "$2.70");
-  assert.match(fresh.items[0].sub, /10 h missing/);
+  assert.deepEqual([fresh.items[0].label, fresh.items[0].sub], ["Partial estimate today", "10 of 48 h missing"]);
   assert.match(fresh.items[1].sub, /10 h missing/);
   assert.doesNotMatch(fresh.items[2].sub, /missing/);
-  assert.deepEqual(fresh.yesterday, { text: "$0.50", cls: "", missing: 24 });
+  assert.deepEqual(fresh.yesterday, { text: "not enough data", cls: "" }); // 23 of 24 hours missing is no bill
   assert.match(view({ failed: true }).note, /refresh failed; figures from \d\d:\d\d/);
   for (const stale of [view({ loadedAt: now - 16 * 60e3 }), view({ now: dayStart + 25 * 3600e3, loadedAt: dayStart + 25 * 3600e3 })]) {
     assert.ok(stale.items.every((i) => i.text === "—"));

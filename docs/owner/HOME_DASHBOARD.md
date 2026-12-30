@@ -82,7 +82,9 @@ The Home card measures the space it has and sizes itself to it: two columns from
   Solar today, **Used directly** (a dash until the Home energy package has a complete day, never a guess), Imported
   today and Exported today (a figure that does not cover the whole day is shown as a lower bound, `≥`).
 * **Electricity bill:** today's estimated total first, then import, export credit and the daily supply charge, and
-  yesterday's total. A minus sign is a credit. `≈` marks a price not confirmed for that date, and missing hours are stated.
+  yesterday's total. A minus sign is a credit. `≈` marks a price not confirmed for that date.
+  With hours missing the headline says **Partial estimate today** and how many; with a quarter or more missing it shows no
+  total, only the parts that are known. The Energy page has the details.
   An estimate, not the retailer's bill. See [Costs](DEVICE_ENERGY.md#tariffs).
 * **Status line:** **System** with a green tick, or the worst problem by name and how many more there are. "System" opens the
   System page; the problems open a window with all of them, critical ones first, and a way to each affected page. Then the tank's

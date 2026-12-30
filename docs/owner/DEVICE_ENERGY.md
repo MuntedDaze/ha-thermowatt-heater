@@ -273,7 +273,19 @@ once a day, also on the 23 and 25 hour days when the clocks change. Import, expo
 Payments, rebates, concessions and account credit are not included.
 
 * Where recording began inside a period ("from 10 Dec"), energy **and** supply are counted from that day.
-* Hours without a record are named and left out. Nothing is filled in.
+* Hours without a record are counted and left out. Nothing is filled in, and they are never taken as zero use. An hour that
+  either meter missed counts as missing. The hour in progress is counted as far as it is recorded and is never "missing".
+* **How complete a figure is** stands under it:
+
+  | It says | Meaning |
+  |---|---|
+  | complete | Every hour of a finished period is recorded |
+  | so far | Nothing is missing; the period is still running |
+  | since 10 Dec | Nothing is missing, but the records began inside the period |
+  | Partial estimate, 5 of 24 h missing | Recorded costs and all supply charges. The real bill is different |
+  | Not enough data. Known: $1.89 | A quarter of the hours or more are missing: no total. *Known* is what was recorded plus supply |
+  | No total, no energy records | Only the supply charge is known |
+  | supply charge only | The first minutes after midnight |
 * In the first minutes after midnight there is no energy reading yet: today is the supply charge alone, and says so. If there is
   still nothing after the first hour, the total is withheld.
 * *Solar saving* is generation minus export, at the import price of that hour. It is not in the bill and not subtracted from it.

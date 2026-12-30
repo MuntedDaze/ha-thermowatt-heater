@@ -448,3 +448,9 @@ test("when a change by hand ends is said the same way everywhere", () => {
   assert.equal(until({ hold: "next_change" }), "until Thu 05:30");
   assert.equal(until({ hold: "manual" }), "until you resume it");
 });
+
+test("a period that begins on the other side of midnight says which day counts", () => {
+  assert.match(mod.sunNote({ kind: "sunrise", offset: -360 }), /days are those of the sunrise.*evening before/);
+  assert.match(mod.sunNote({ kind: "sunset", offset: 240 }), /days are those of the sunset.*after midnight/);
+  for (const start of [{ kind: "sunrise", offset: -60 }, { kind: "sunset", offset: -30 }, { kind: "time" }]) assert.equal(mod.sunNote(start), "Sunrise and sunset move with the seasons.");
+});
